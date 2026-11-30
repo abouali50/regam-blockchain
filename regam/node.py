@@ -1,0 +1,206 @@
+"""A node: chain + mempool + the validator's consensus behaviour.
+
+The voting rules are the Tendermint ones:
+  - prevote a valid proposal, unless locked on a different block;
+  - on a prevote quorum ("polka") for a block, lock on it and precommit it;
+  - a lock is only released by a newer polka for another block;
+  - never sign two different votes for the same height/round/step.
+
+What a validator has signed and what it is locked on is written to disk before
+the vote leaves the node, so a crash and restart cannot make it contradict itself.
+"""
+from __future__ import annotations
+
+import json
+import os
+
+from .block import NIL, PRECOMMIT, PREVOTE, Block, Commit, Evidence, Proposal, Vote, proposal_hash
+from .chain import BlockError, Blockchain, Genesis
+from .consensus import make_vote, quorum, select_proposer, tally
+from .crypto import KeyPair, verify
+from .mempool import Mempool, MempoolError
+from .transaction import Transaction
+
+
+class Node:
+    def __init__(self, genesis: Genesis, keypair: KeyPair | None = None, store=None,
+                 name: str = "", sign_state_path: str | None = None) -> None:
+        self.name = name
+        self.chain = Blockchain(genesis, store)
+        self.mempool = Mempool(self.chain)
+        self.kp = keypair
+        self.address = keypair.address if keypair else None
+        self.signed: dict[tuple, bytes] = {}       # double-sign guard
+        self.seen: dict[tuple, Vote] = {}          # votes observed, to detect equivocation
+        self.evidence: dict[bytes, Evidence] = {}  # validator -> proof of double-signing
+        self.sign_state_path = sign_state_path
+        self._reset_height()
+        self._load_sign_state()
+
+    def _reset_height(self) -> None:
+        self.locked_hash: bytes | None = None
+        self.locked_round = -1
+        self.valid_block: Block | None = None
+        self.valid_round = -1
+        self.valid_polka: tuple = ()
+
+    @property
+    def is_validator(self) -> bool:
+        return self.address is not None and self.address in self.chain.validators
+
+    # ------------------------------------------------------------- transactions
+    def submit_tx(self, tx: Transaction) -> None:
+        self.mempool.add(tx)
+
+    def submit_many(self, txs) -> int:
+        """Admit a batch; signatures are verified in parallel. Returns how many were accepted."""
+        self.chain.warm_sig_cache(txs)
+        accepted = 0
+        for tx in txs:
+            try:
+                self.mempool.add(tx)
+                accepted += 1
+            except MempoolError:
+                pass
+        return accepted
+
+    # ----------------------------------------------------- durable signing state
+    def _load_sign_state(self) -> None:
+        path = self.sign_state_path
+        if not path or not os.path.exists(path):
+            return
+        with open(path) as f:
+            data = json.load(f)
+        height = self.chain.height
+        self.signed = {(h, r, k): bytes.fromhex(v) for h, r, k, v in data["signed"] if h > height}
+        if data["height"] == height + 1 and data["locked_hash"]:
+            self.locked_hash = bytes.fromhex(data["locked_hash"])
+            self.locked_round = data["locked_round"]
+
+    def _save_sign_state(self) -> None:
+        path = self.sign_state_path
+        if not path:
+            return
+        data = {
+            "height": self.chain.height + 1,
+            "locked_hash": self.locked_hash.hex() if self.locked_hash else None,
+            "locked_round": self.locked_round,
+            "signed": [[h, r, k, v.hex()] for (h, r, k), v in self.signed.items()],
+        }
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+
+    # ----------------------------------------------------------------- consensus
+    def _sign(self, height: int, round_: int, kind: int, block_hash: bytes) -> Vote | None:
+        if not self.is_validator:
+            return None
+        key = (height, round_, kind)
+        if self.signed.get(key, block_hash) != block_hash:
+            return None   # would be a double-sign: refuse
+        if key not in self.signed:
+            self.signed[key] = block_hash
+            self._save_sign_state()
+        return make_vote(self.kp, self.chain.params.chain_id, height, round_, kind, block_hash)
+
+    def sign_nil(self, round_: int, kind: int) -> Vote | None:
+        return self._sign(self.chain.height + 1, round_, kind, NIL)
+
+    def _has_quorum(self, votes, round_: int, kind: int, block_hash: bytes) -> bool:
+        c = self.chain
+        stake = tally(votes, c.params.chain_id, c.height + 1, round_, kind, block_hash,
+                      c.validators, c.pubkeys)
+        return stake >= quorum(sum(c.validators.values()))
+
+    def propose(self, round_: int, now_ms: int) -> Proposal:
+        c = self.chain
+        height = c.height + 1
+        if self.valid_block is not None:
+            # A block already gathered a prevote quorum this height: re-propose it.
+            block, pol_round, pol = self.valid_block, self.valid_round, self.valid_polka
+        else:
+            c.drop_pending()
+            candidates = self.mempool.select(c.next_base_fee(), c.params.max_block_txs)
+            block = c.build_block(candidates, list(self.evidence.values()), self.address,
+                                  max(now_ms, c.tip.timestamp_ms + 1))
+            pol_round, pol = -1, ()
+        sig = self.kp.sign(proposal_hash(c.params.chain_id, height, round_, block.hash, pol_round))
+        return Proposal(height, round_, block, pol_round, tuple(pol), self.address, sig)
+
+    def check_proposal(self, p: Proposal) -> bool:
+        """Is this proposal signed by the legitimate proposer of its round?"""
+        c = self.chain
+        height = c.height + 1
+        if p.height != height or not c.validators:
+            return False
+        expected = select_proposer(c.validators, c.tip_hash, height, p.round)
+        digest = proposal_hash(c.params.chain_id, height, p.round, p.block.hash, p.pol_round)
+        return p.proposer == expected and verify(c.pubkeys[expected], digest, p.signature)
+
+    def on_proposal(self, p: Proposal, now_ms: int | None = None) -> Vote | None:
+        c = self.chain
+        if not self.is_validator or not self.check_proposal(p):
+            return None
+        ok = True
+        if now_ms is not None and \
+                p.block.header.timestamp_ms > now_ms + c.params.max_clock_drift_ms:
+            ok = False
+        if ok and self.locked_hash is not None and self.locked_hash != p.block.hash:
+            ok = (self.locked_round < p.pol_round < p.round
+                  and self._has_quorum(p.pol, p.pol_round, PREVOTE, p.block.hash))
+        if ok:
+            try:
+                c.execute_pending(p.block)
+            except BlockError:
+                ok = False
+        return self._sign(c.height + 1, p.round, PREVOTE, p.block.hash if ok else NIL)
+
+    def on_polka(self, block: Block, round_: int, prevotes) -> Vote | None:
+        if not self.is_validator or not self._has_quorum(prevotes, round_, PREVOTE, block.hash):
+            return None
+        try:
+            self.chain.execute_pending(block)
+        except BlockError:
+            return None
+        self.locked_hash, self.locked_round = block.hash, round_
+        self.valid_block, self.valid_round, self.valid_polka = block, round_, tuple(prevotes)
+        return self._sign(self.chain.height + 1, round_, PRECOMMIT, block.hash)
+
+    def on_commit(self, block: Block, commit: Commit) -> None:
+        self.chain.commit_block(block, commit)
+        height = self.chain.height
+        self._reset_height()
+        self.mempool.prune(tx.sender for tx in block.txs)
+        self.signed = {k: v for k, v in self.signed.items() if k[0] > height}
+        self.seen = {k: v for k, v in self.seen.items() if k[1] > height}
+        self.evidence = {a: e for a, e in self.evidence.items()
+                         if not self.chain.state.get(a).jailed}
+
+    def observe_vote(self, vote: Vote) -> bool:
+        """Record a vote seen on the network; keep proof if a validator signed twice.
+        Returns True when the vote is from a current validator and correctly signed."""
+        c = self.chain
+        pub = c.pubkeys.get(vote.validator)
+        if pub is None or vote.chain_id != c.params.chain_id:
+            return False
+        if not verify(pub, vote.sign_hash, vote.signature):
+            return False
+        key = (vote.validator, vote.height, vote.round, vote.kind)
+        prev = self.seen.get(key)
+        if prev is None:
+            self.seen[key] = vote
+        elif prev.block_hash != vote.block_hash:
+            self.evidence[vote.validator] = Evidence(prev, vote)
+        return True
+
+    def sync_from(self, peer: "Node") -> int:
+        """Catch up from a peer, re-verifying every block and finality certificate."""
+        done = 0
+        for height in range(self.chain.height + 1, peer.chain.height + 1):
+            raw_block, raw_commit = peer.chain.store.get(height)
+            self.on_commit(Block.decode(raw_block), Commit.decode(raw_commit))
+            done += 1
+        return done

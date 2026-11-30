@@ -1,0 +1,188 @@
+"""Blocks, votes, commit certificates and proposals."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import cached_property
+
+from .codec import CodecError, Reader, Writer
+from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, merkle_root
+from .transaction import Transaction
+
+NIL = ZERO_HASH          # a vote for "no block this round"
+PREVOTE, PRECOMMIT = 1, 2
+
+
+@dataclass(frozen=True)
+class Header:
+    chain_id: int
+    height: int
+    parent_hash: bytes
+    tx_root: bytes
+    evidence_root: bytes
+    state_root: bytes
+    timestamp_ms: int
+    proposer: bytes
+    base_fee: int
+    tx_count: int
+
+    def encode(self) -> bytes:
+        w = Writer()
+        w.u32(self.chain_id).u64(self.height).raw(self.parent_hash).raw(self.tx_root)
+        w.raw(self.evidence_root).raw(self.state_root).u64(self.timestamp_ms)
+        w.raw(self.proposer).u64(self.base_fee).u32(self.tx_count)
+        return w.done()
+
+    @classmethod
+    def decode(cls, data: bytes) -> "Header":
+        r = Reader(data)
+        hdr = cls(r.u32(), r.u64(), r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN),
+                  r.raw(HASH_LEN), r.u64(), r.raw(ADDR_LEN), r.u64(), r.u32())
+        r.end()
+        return hdr
+
+    @cached_property
+    def hash(self) -> bytes:
+        return h(b"regam/header", self.encode())
+
+
+def vote_hash(chain_id: int, height: int, round_: int, kind: int, block_hash: bytes) -> bytes:
+    w = Writer().u32(chain_id).u64(height).u32(round_).u8(kind).raw(block_hash)
+    return h(b"regam/vote", w.done())
+
+
+@dataclass(frozen=True)
+class Vote:
+    chain_id: int
+    height: int
+    round: int
+    kind: int
+    block_hash: bytes
+    validator: bytes
+    signature: bytes
+
+    @cached_property
+    def sign_hash(self) -> bytes:
+        return vote_hash(self.chain_id, self.height, self.round, self.kind, self.block_hash)
+
+    def encode(self) -> bytes:
+        w = Writer().u32(self.chain_id).u64(self.height).u32(self.round).u8(self.kind)
+        return w.raw(self.block_hash).raw(self.validator).raw(self.signature).done()
+
+    @classmethod
+    def read(cls, r: Reader) -> "Vote":
+        return cls(r.u32(), r.u64(), r.u32(), r.u8(), r.raw(HASH_LEN),
+                   r.raw(ADDR_LEN), r.raw(64))
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """Two different votes signed by one validator for the same height/round/step."""
+    vote_a: Vote
+    vote_b: Vote
+
+    def encode(self) -> bytes:
+        return self.vote_a.encode() + self.vote_b.encode()
+
+    @classmethod
+    def decode(cls, data: bytes) -> "Evidence":
+        r = Reader(data)
+        ev = cls(Vote.read(r), Vote.read(r))
+        r.end()
+        return ev
+
+
+@dataclass(frozen=True)
+class Block:
+    header: Header
+    txs: tuple
+    evidence: tuple = ()
+
+    @property
+    def hash(self) -> bytes:
+        return self.header.hash
+
+    @staticmethod
+    def tx_root(txs) -> bytes:
+        return merkle_root([tx.hash + tx.signature for tx in txs])
+
+    @staticmethod
+    def evidence_root(evidence) -> bytes:
+        return merkle_root([ev.encode() for ev in evidence])
+
+    def encode(self) -> bytes:
+        w = Writer().var(self.header.encode()).u32(len(self.txs))
+        for tx in self.txs:
+            w.var(tx.encode())
+        w.u32(len(self.evidence))
+        for ev in self.evidence:
+            w.var(ev.encode())
+        return w.done()
+
+    @classmethod
+    def decode(cls, data: bytes) -> "Block":
+        r = Reader(data)
+        header = Header.decode(r.var())
+        txs = tuple(Transaction.decode(r.var()) for _ in range(r.u32()))
+        evidence = tuple(Evidence.decode(r.var()) for _ in range(r.u32()))
+        r.end()
+        return cls(header, txs, evidence)
+
+
+@dataclass(frozen=True)
+class Commit:
+    """Finality certificate: precommits from more than 2/3 of the stake."""
+    height: int
+    round: int
+    block_hash: bytes
+    votes: tuple
+
+    def encode(self) -> bytes:
+        w = Writer().u64(self.height).u32(self.round).raw(self.block_hash).u32(len(self.votes))
+        for v in self.votes:
+            w.raw(v.encode())
+        return w.done()
+
+    @classmethod
+    def decode(cls, data: bytes) -> "Commit":
+        r = Reader(data)
+        height, round_, block_hash = r.u64(), r.u32(), r.raw(HASH_LEN)
+        votes = tuple(Vote.read(r) for _ in range(r.u32()))
+        r.end()
+        return cls(height, round_, block_hash, votes)
+
+
+def proposal_hash(chain_id: int, height: int, round_: int, block_hash: bytes,
+                  pol_round: int) -> bytes:
+    w = Writer().u32(chain_id).u64(height).u32(round_).raw(block_hash).u32(pol_round + 1)
+    return h(b"regam/proposal", w.done())
+
+
+@dataclass(frozen=True)
+class Proposal:
+    height: int
+    round: int
+    block: Block
+    pol_round: int      # round of the prevote quorum justifying a re-proposal, or -1
+    pol: tuple          # those prevotes
+    proposer: bytes
+    signature: bytes
+
+    def encode(self) -> bytes:
+        w = Writer().u64(self.height).u32(self.round).var(self.block.encode())
+        w.u32(self.pol_round + 1).u32(len(self.pol))
+        for v in self.pol:
+            w.raw(v.encode())
+        return w.raw(self.proposer).raw(self.signature).done()
+
+    @classmethod
+    def decode(cls, data: bytes) -> "Proposal":
+        r = Reader(data)
+        height, round_, block = r.u64(), r.u32(), Block.decode(r.var())
+        pol_round = r.u32() - 1
+        n = r.u32()
+        if n > 10_000:
+            raise CodecError("too many votes in proposal")
+        pol = tuple(Vote.read(r) for _ in range(n))
+        proposal = cls(height, round_, block, pol_round, pol, r.raw(ADDR_LEN), r.raw(64))
+        r.end()
+        return proposal
