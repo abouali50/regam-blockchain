@@ -1,7 +1,8 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin (RGC)**. Version 0.6.1 — le code applique les règles du white paper v0.2 :
+**REGAM Coin (RGC)**. Version 0.6.1 — le code applique les règles du
+[white paper v0.2](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
 tourner plusieurs ensemble. Voir « Écarts avec le white paper » et « Limites » pour ce qui
@@ -233,8 +234,8 @@ API (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
 
 ## Écarts avec le white paper v0.2
 
-Le code suit le white paper, sauf sur ces points. Les trois premiers sont des constats faits
-en l'écrivant, à reporter dans le white paper.
+Le code suit le [white paper](WHITEPAPER.md), sauf sur ces points. Les points 1, 2, 7 et 8
+sont repris dans son chapitre 15, « Constats du testnet ».
 
 1. **Coût de vérification du puzzle.** Vérifier un ticket coûte autant qu'un essai du mineur :
    environ 0,8 seconde et 256 Mo avec le réglage du white paper. Un nœud ne pourrait donc
