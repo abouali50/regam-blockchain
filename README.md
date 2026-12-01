@@ -58,7 +58,7 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 84 tests (dont 10 sur de vrais nœuds en localhost)
+python -m pytest            # 86 tests (dont 10 sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
@@ -236,32 +236,38 @@ API (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
 ## Écarts avec le white paper v0.3
 
 Le code suit le [white paper v0.3](WHITEPAPER.md), sauf sur les points ci-dessous. La v0.3
-a repris dans son texte ce que le testnet avait montré : le comité est tiré parmi les
-candidats qui font tourner un nœud, et un bloc est final avec plus de 2/3 des votes (15 voix
-sur 21). Son chapitre 15 garde la trace de ces constats, et
-`simulations/committee_sim.py --v02` redonne les chiffres de l'ancienne règle.
+a repris dans son texte ce que le testnet avait montré : seuls les candidats qui font tourner
+un nœud entrent au comité, et un bloc est final avec plus de 2/3 des voix. Son chapitre 15
+garde la trace de ces constats, et `simulations/committee_sim.py --v02` redonne les chiffres
+de l'ancienne règle.
 
-1. **Coût de vérification du puzzle.** Le white paper vise un puzzle de 256 Mo et 100 000
+1. **Comité : le code est en retard.** Le white paper donne une voix par tranche de 1 000 RGC
+   bloquée, fait siéger tous les candidats jusqu'à 201, puis tire 201 voix au sort. Le code
+   donne encore un siège par identité, fait siéger tous les candidats jusqu'à 101 et attend
+   21 candidats pour renouveler le comité (4 sur le testnet). Avec cette ancienne règle, un
+   siège coûte le dépôt minimum : 11 fausses identités arrêtent une chaîne de 21 validateurs
+   honnêtes (white paper, chapitre 14). À aligner dans la prochaine version ; le format de
+   la chaîne changera, donc le testnet devra être réinstallé.
+2. **Coût de vérification du puzzle.** Le white paper vise un puzzle de 256 Mo et 100 000
    identités. Or vérifier un ticket coûte autant qu'un essai du mineur : environ 0,8 seconde
    et 256 Mo avec ce réglage, soit quelques milliers de tickets par heure pour un nœud.
    Le testnet utilise un puzzle plus léger (scrypt, 16 Mo, quelques secondes à résoudre) et
    limite à 8 les tickets par bloc, soit 14 400 par époque au plus. Atteindre l'objectif
    demandera un puzzle coûteux à résoudre mais bon marché à vérifier (white paper,
    chapitres 4 et 10).
-2. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
+3. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
    même famille de fonctions à mémoire intensive, sans dépendance de plus.
-3. **Part des validateurs.** Elle va au validateur qui propose le bloc. Comme les membres du
+4. **Part des validateurs.** Elle va au validateur qui propose le bloc. Comme les membres du
    comité proposent à tour de rôle au hasard, elle se répartit entre eux dans la durée.
-4. **Taille minimale du comité.** 21 sièges dans les paramètres par défaut ; un testnet de 4
-   validateurs fixe ce minimum à 4.
 5. **Pas encore dans le code** : groupes de minage, gouvernance par vote (les paramètres sont
    fixés à la genèse), chiffrement du Hidden Mode (les transactions portent déjà le champ
    `payload_type`), points de contrôle pour nœuds légers, élagage de l'état.
 6. **Ticker.** Le white paper signale que « RGC » est déjà utilisé par d'autres projets ; le
    code l'utilise encore, et la décision reste à prendre (chapitre 10).
-7. **Shards.** Le code y est préparé (section « Shards ») et le white paper le décrit
-   (chapitre 3). La chaîne de coordination, la répartition des validateurs et la sécurité
-   par shard restent à concevoir (chapitre 10) avant d'être construites.
+7. **Shards.** Le code y est préparé (section « Shards »). Le white paper propose leur
+   conception au chapitre 16 : chaîne de coordination, voix réparties au sort entre les
+   shards, contrôle des comptes de chaque shard. Rien de cela n'est encore dans le code, et
+   la proposition reste à simuler et à auditer.
 
 ## Protocole réseau chiffré
 
@@ -402,6 +408,13 @@ qu'un réseau réel atteindra.
   RGC. Sur un testnet sans valeur, n'importe qui disposant de RGC d'essai peut entrer au comité.
 - Un membre du comité qui ne vote pas n'est pas pénalisé ; il perd seulement son siège au
   tirage suivant s'il ne mine plus.
+- **Un comité bloqué ne repart pas seul.** Si un tiers des sièges cessent de voter, la chaîne
+  s'arrête jusqu'à leur retour : une époque se compte en blocs, donc le comité n'est pas
+  remplacé entre-temps.
+- **Deux blocs finals** sont possibles si un peu plus d'un tiers des sièges votent deux fois
+  (9 sur 21) ; ces votes se prouvent et coûtent le dépôt. Jamais reproduit sur le testnet.
+- La graine du tirage du comité est le hash du dernier bloc de l'époque : son proposeur peut
+  l'influencer. Sans effet tant que tous les candidats siègent.
 - **Pas de protection contre la saturation** : nombre de connexions borné (64), mais pas de
   limitation de débit ni de bannissement par pair. Un pare-feu reste nécessaire.
 - **Pairs fixes** (pas de découverte automatique). Un observateur du réseau voit quels nœuds

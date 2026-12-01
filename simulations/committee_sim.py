@@ -1,8 +1,9 @@
-"""REGAM - committee simulator (white paper chapters 4, 7, 11 and 14).
+"""REGAM - committee simulator (white paper chapters 4, 7, 11, 14 and 15).
 
 Checks, by exact calculation AND by Monte Carlo, how often a randomly drawn
-validator committee is blocked (attackers can stop the vote) or forged
-(attackers alone can finalize a block), and what an attack costs in locked capital.
+validator committee is blocked (attackers can stop the vote), split (attackers
+who vote twice can have two blocks finalized) or forged (attackers alone can
+finalize a block), and what an attack costs in locked capital.
 
 Run:  python3 simulations/committee_sim.py
       python3 simulations/committee_sim.py --trials 200000 --seed 7
@@ -14,7 +15,8 @@ By default a block needs MORE than 2/3 of the votes: the rule the code applies
 figures of its chapters 11 and 14. With --v02 a block needs "2/3 of the votes
 or more", as the white paper v0.2 worded it; its chapter 15 compares the two.
 They differ when the committee size is a multiple of 3 (21 and 51 seats): with
-the rule of the code, one seat less is enough to block.
+the rule of the code, one seat less is enough to block. --v02 also prints the
+table of v0.2 on identities sharing one seat each.
 
 Author: Aziz Mernissi
 """
@@ -22,7 +24,7 @@ import argparse
 import random
 from math import ceil, comb
 
-COMMITTEE_SIZES = (21, 51, 101)
+COMMITTEE_SIZES = (21, 51, 101, 201, 301, 501)
 ATTACKER_SHARES = (0.10, 0.20, 0.25, 0.30)
 SPLITS = (5, 10, 25, 100)
 
@@ -33,6 +35,36 @@ def thresholds(n: int, strict: bool = True):
     halt_at = n - need + 1         # attackers >= this many seats block the chain
     forge_at = need                # attackers >= this many seats can forge
     return halt_at, forge_at
+
+
+def fork_at(n: int, strict: bool = True) -> int:
+    """Seats that two finality certificates of one height always share. Members
+    holding that many seats, if they vote twice, can have two different blocks
+    finalized (and lose their deposit: a double vote is provable)."""
+    _, need = thresholds(n, strict)
+    return 2 * need - n
+
+
+def seat_cost(honest_validators: int = 21, honest_deposit: int = 100_000,
+              min_deposit: int = 1_000, max_entries: int = 100) -> dict:
+    """Deposit (in RGC) an attacker must lock to block the chain, or to finalize
+    a block alone, when every candidate sits (no draw), under two voting rules:
+    one seat per identity (white paper v0.2) or one vote per `min_deposit` locked."""
+    def smallest(honest: int, alone: bool) -> int:
+        k = 1
+        while True:
+            halt_at, forge_at = thresholds(honest + k)
+            if k >= (forge_at if alone else halt_at):
+                return k
+            k += 1
+    votes = honest_validators * min(honest_deposit // min_deposit, max_entries)
+    return {
+        "honest": honest_validators * honest_deposit,
+        "seat_block": smallest(honest_validators, False) * min_deposit,
+        "seat_forge": smallest(honest_validators, True) * min_deposit,
+        "share_block": smallest(votes, False) * min_deposit,
+        "share_forge": smallest(votes, True) * min_deposit,
+    }
 
 
 def binom_tail(n: int, p: float, k: int) -> float:
@@ -115,31 +147,46 @@ def main():
     print("=" * 76)
     print("1. Comité bloqué ou falsifié pendant une époque (calcul exact | simulation)")
     print("=" * 76)
-    print(f"{'comité':>7} {'attaquant':>10} {'sièges pour bloquer':>20} {'bloqué (exact)':>15} "
-          f"{'bloqué (simulé)':>16} {'falsifié (exact)':>17}")
+    print(f"{'comité':>7} {'attaquant':>10} {'voix pour bloquer':>18} {'bloqué (exact)':>15} "
+          f"{'bloqué (simulé)':>16} {'deux blocs (exact)':>19} {'falsifié (exact)':>17}")
     for n in COMMITTEE_SIZES:
         halt_at, forge_at = thresholds(n, strict)
         for p in ATTACKER_SHARES:
             exact_h = binom_tail(n, p, halt_at)
+            exact_2 = binom_tail(n, p, fork_at(n, strict))
             exact_f = binom_tail(n, p, forge_at)
             mc_h, _ = monte_carlo(n, p, args.trials, rng, strict)
-            print(f"{n:>7} {_pct(p, 0):>10} {halt_at:>20} {_pct(exact_h, 4):>15} "
-                  f"{_pct(mc_h, 4):>16} {_pct(exact_f, 5):>17}")
+            print(f"{n:>7} {_pct(p, 0):>10} {halt_at:>18} {_pct(exact_h, 4):>15} "
+                  f"{_pct(mc_h, 4):>16} {_pct(exact_2, 4):>19} {_pct(exact_f, 5):>17}")
         print()
 
     print("=" * 76)
-    print("2. L'attaquant détient 25 % des mises, réparties sur k identités")
-    print("   (un siège par identité, tirage pondéré par la mise, 2 000 identités)")
+    print("2. Sans tirage : dépôt qu'un attaquant doit bloquer quand tous les candidats")
+    print("   siègent, face à 21 validateurs honnêtes de 100 000 RGC chacun")
     print("=" * 76)
-    print(f"{'comité':>7} " + " ".join(f"{'k=' + str(k):>10}" for k in SPLITS))
-    for n in COMMITTEE_SIZES:
-        cells = [whale_case(n, args.whale_trials, rng, whale_count=k, strict=strict)
-                 for k in SPLITS]
-        print(f"{n:>7} " + " ".join(f"{_pct(c, 2):>10}" for c in cells))
-    print("Lecture : avec un siège par identité, quelques grosses identités ne peuvent pas")
-    print("bloquer un comité (k sièges au plus). Répartir les mises sur plus d'identités")
-    print("augmente le risque : d'où le dépôt minimum et le puzzle par identité.")
+    c = seat_cost()
+    print(f"{'règle de vote':>32} {'pour bloquer':>16} {'pour finaliser seul':>21}")
+    print(f"{'un siège par identité (v0.2)':>32} {_count(c['seat_block']) + ' RGC':>16} "
+          f"{_count(c['seat_forge']) + ' RGC':>21}")
+    print(f"{'une voix par part de dépôt':>32} {_count(c['share_block']) + ' RGC':>16} "
+          f"{_count(c['share_forge']) + ' RGC':>21}")
+    print(f"Lecture : les validateurs honnêtes ont bloqué {_count(c['honest'])} RGC. Avec un siège par")
+    print("identité, un siège coûte le dépôt minimum. Avec une voix par part de dépôt, il")
+    print("faut bloquer la moitié des dépôts honnêtes pour arrêter la chaîne, et plus du")
+    print("double pour finaliser seul.")
     print()
+
+    if args.v02:
+        print("=" * 76)
+        print("2 bis. White paper v0.2 : 25 % des mises réparties sur k identités")
+        print("   (un siège par identité, tirage pondéré par la mise, 2 000 identités)")
+        print("=" * 76)
+        print(f"{'comité':>7} " + " ".join(f"{'k=' + str(k):>10}" for k in SPLITS))
+        for n in (21, 51, 101):
+            cells = [whale_case(n, args.whale_trials, rng, whale_count=k, strict=strict)
+                     for k in SPLITS]
+            print(f"{n:>7} " + " ".join(f"{_pct(c, 2):>10}" for c in cells))
+        print()
 
     print("=" * 76)
     print("3. Coût pour détenir 1/3 du poids des identités (100 000 identités honnêtes)")
