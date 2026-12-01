@@ -134,7 +134,10 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
         assert refused.returncode != 0 and "montant" in refused.stderr
     wait_for(lambda: json.loads(get(base + 9, f"/account/{dest}")[2])["balance"] == "1250000000")
     shown = regam("balance", dest, "--rpc", f"http://127.0.0.1:{base + 9}").stdout
-    assert "solde 12,5 RGC" in shown
+    lines = shown.splitlines()
+    assert lines[0].startswith("Solde") and lines[0].endswith(": 12,5 RGC")
+    assert lines[1].startswith("Mise en jeu") and lines[1].endswith(": 0 RGC")
+    assert lines[-1].startswith("Transactions envoyées") and lines[-1].endswith(": 0")
     # the read-only node refuses the CLI's transaction with a clear message
     refused = regam("send", "--rpc", f"http://127.0.0.1:{status_port}",
                     "--key", os.path.join(net, "faucet.json"), "--to", dest, "--amount", "1",

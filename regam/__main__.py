@@ -378,8 +378,12 @@ def show_status(rpc: str) -> None:
 
 def show_balance(rpc: str, address: str) -> None:
     acc = _rpc(rpc, f"/account/{address}")
-    print(f"solde {_amount(int(acc['balance']))}  mise {_amount(int(acc['stake']))}  "
-          f"nonce {acc['nonce']}")
+    print(f"Solde                 : {_amount(int(acc['balance']))}")
+    print(f"Mise en jeu           : {_amount(int(acc['stake']))}")
+    pending = sum(int(u["amount"]) for u in acc.get("unbonding", []))
+    if pending:
+        print(f"En cours de retrait   : {_amount(pending)}")
+    print(f"Transactions envoyées : {acc['nonce']}")
 
 
 def main() -> None:
