@@ -1,6 +1,6 @@
-# REGAM — White Paper v0.2
+# REGAM — White Paper v0.3
 
-Brouillon du 13 novembre 2026 · Projet REGAM Blockchain
+Brouillon du 1er décembre 2026 · Projet REGAM Blockchain
 
 Auteur : Aziz Mernissi
 
@@ -30,7 +30,7 @@ Bitcoin est sûr mais lent et gourmand en énergie parce que sa sécurité vient
 | Critère | Bitcoin | REGAM (objectif) |
 | --- | --- | --- |
 | Temps de bloc | environ 10 minutes | 2 secondes |
-| Finalité | probabiliste, environ 6 blocs (1 heure) | immédiate, dès 2/3 des votes du comité |
+| Finalité | probabiliste, environ 6 blocs (1 heure) | immédiate, avec plus de 2/3 des votes du comité |
 | Débit | environ 7 tx/s | 1 000+ tx/s (testnet v1) |
 | Minage | SHA-256, ASIC, course ouverte | puzzle léger à difficulté fixe, CPU |
 | Énergie | plus de 100 TWh/an (estimation approximative) | de l'ordre de 10 GWh/an avec 10 000 nœuds (chapitre 4) |
@@ -56,7 +56,18 @@ Le réseau compte quatre types de participants.
 | Validateur | vote les blocs lorsqu'il est dans le comité de l'époque |
 | Nœud complet | stocke et vérifie tout l'historique |
 | Nœud léger | vérifie seulement les signatures du comité sur les en-têtes (téléphone) |
-| Mineur léger | produit un ticket par époque avec un PC ordinaire |
+| Mineur léger | produit un ticket par époque avec un PC ordinaire ; sans nœud validateur, il ne siège pas au comité |
+
+### Shards (préparés, pas encore activés)
+
+Le testnet tourne avec un seul shard ; le code est prêt pour plusieurs. Un shard est une chaîne à part entière, avec son comité ; plusieurs shards qui partagent la même monnaie traitent leurs transactions en même temps.
+
+- Le shard d'un compte est décidé par son adresse.
+- Chaque bloc et chaque vote portent le numéro de leur shard.
+- Un transfert entre deux shards est débité au départ, puis crédité à l'arrivée sur présentation d'un reçu numéroté et de la preuve qu'il figure dans un bloc final.
+- La récompense de bloc est divisée par le nombre de shards, pour garder le calendrier d'émission du chapitre 6.
+
+Un simulateur local fait tourner plusieurs shards ensemble sur une seule machine. La chaîne de coordination, la répartition des validateurs entre shards et la sécurité de chaque shard ne sont pas encore conçues (chapitre 10) : aucun vrai shard ne sera construit avant.
 
 ## 4. Consensus et minage léger
 
@@ -65,9 +76,9 @@ Bitcoin fait deux choses en même temps : distribuer la monnaie et décider quel
 ### Le comité BFT
 
 - Une époque dure 1 800 blocs, soit 1 heure.
-- Un comité de 21 à 101 validateurs est tiré au sort parmi les porteurs de ticket, pondéré par leur dépôt bloqué.
-- À chaque bloc, un proposeur propose et le comité vote en deux tours. Le bloc est final dès 2/3 des votes, donc sans fourche.
-- Le réseau tolère jusqu'à 1/3 de validateurs en panne ou malhonnêtes. Au-delà, la chaîne s'arrête plutôt que de se diviser.
+- Un comité de 21 à 101 validateurs est tiré au sort parmi les porteurs de ticket qui se sont déclarés candidats, pondéré par leur dépôt bloqué. Seules les identités qui font tourner un nœud validateur se déclarent candidates : un mineur léger sans nœud ne siège pas, et garde sa part égale du pool de tickets.
+- À chaque bloc, un proposeur propose et le comité vote en deux tours. Le bloc est final avec plus de 2/3 des votes (15 voix sur 21), donc sans fourche.
+- Le réseau tolère moins de 1/3 de validateurs en panne ou malhonnêtes (6 sur 21). Dès que 1/3 des sièges ne votent plus, la chaîne s'arrête plutôt que de se diviser.
 
 ### Le minage léger (Proof of Light Work, PoLW)
 
@@ -77,6 +88,8 @@ Bitcoin fait deux choses en même temps : distribuer la monnaie et décider quel
 4. **Récompense** : une part égale du pool de l'époque pour chaque ticket valide.
 
 La difficulté ne monte pas quand le réseau grandit : c'est ce qui garde la consommation basse.
+
+Limite constatée sur le testnet : avec ce type de puzzle, vérifier un ticket demande de refaire un essai complet, soit environ 0,8 seconde et 256 Mo. Pour 100 000 tickets par époque, chaque validateur y consacrerait environ 22 cœurs de processeur en permanence. Le testnet utilise donc un puzzle plus léger (scrypt, 16 Mo : 2 à 6 secondes à résoudre, environ 45 millisecondes à vérifier) et accepte au plus 8 tickets par bloc, soit 14 400 par époque. Le choix définitif reste ouvert (chapitre 10).
 
 ### Groupes de minage (optionnel)
 
@@ -96,7 +109,7 @@ Pour les appareils très lents, 2 à 5 personnes peuvent former un groupe et se 
 | Nœuds | 10 000 nœuds × 100 W en continu | environ 8,8 GWh/an |
 | Bitcoin | ordre de grandeur, estimations variables | plus de 100 TWh/an |
 
-Même en comptant les nœuds, REGAM consommerait environ 10 000 fois moins que Bitcoin. Ces chiffres sont des estimations à confirmer par mesure sur le testnet.
+Même en comptant les nœuds, REGAM consommerait environ 10 000 fois moins que Bitcoin. Ces chiffres sont des estimations à confirmer par mesure sur le testnet. Celui de 100 000 identités suppose un puzzle rapide à vérifier : avec son plafond actuel, le testnet accepte 14 400 tickets par époque.
 
 ## 5. Comptes, transactions et blocs
 
@@ -124,7 +137,7 @@ REGAM utilise un modèle à comptes : chaque adresse a un solde et un compteur. 
 | tx\_root | racine de Merkle des transactions |
 | state\_root | état des comptes après le bloc |
 | proposer | validateur qui a proposé le bloc |
-| commit | signatures d'au moins 2/3 du comité |
+| commit | signatures de plus de 2/3 du comité |
 | ticket\_root | racine des tickets de minage de l'époque |
 
 Le champ nonce de Bitcoin disparaît : il servait à la course de calcul.
@@ -171,9 +184,9 @@ Aucune blockchain n'est « sans faille ». REGAM vise la résistance en profonde
 
 | Menace | Défense prévue |
 | --- | --- |
-| Contrôle du comité (plus d'1/3 bloque, plus de 2/3 falsifie) | tirage au sort par époque, dépôts bloqués et confisqués en cas de double vote |
+| Contrôle du comité (1/3 des sièges ou plus bloque, plus de 2/3 falsifie) | tirage au sort par époque, dépôts bloqués et confisqués en cas de double vote |
 | Fausses identités (Sybil) | dépôt minimum, puzzle par identité, un seul ticket par époque |
-| Double dépense | finalité immédiate à 2/3 des votes, nonce de compte |
+| Double dépense | finalité immédiate à plus de 2/3 des votes, nonce de compte |
 | Rejeu de transaction | chain\_id et nonce dans chaque transaction |
 | Spam | frais fixes, limite par compte, taille de bloc plafonnée |
 | Isolement d'un nœud (attaque d'éclipse) | plusieurs nœuds seed, connexions sortantes variées, pairs authentifiés |
@@ -208,6 +221,8 @@ Chaque phase a un critère de sortie : on ne passe à la suivante que s'il est r
 | 4 | Testnet public, audit externe, bug bounty | aucune faille critique ouverte |
 | 5 | Genesis et mainnet | validateurs externes indépendants en place |
 
+Les shards (chapitre 3) ne figurent dans aucune phase : le code y est préparé et un simulateur local existe, mais leur place dans cette feuille de route reste à fixer (chapitre 10).
+
 ## 10. Limites et questions ouvertes
 
 Ces points sont les plus importants du document : ils disent ce que ce brouillon ne prouve pas encore.
@@ -218,7 +233,11 @@ Ces points sont les plus importants du document : ils disent ce que ce brouillon
 - **Vitesse réelle.** Un bloc de 2 secondes dépend de la latence entre validateurs répartis sur plusieurs continents. Le débit annoncé est un objectif, pas une mesure.
 - **Aucune garantie de zéro faille.** On réduit le risque par audit, tests et bug bounty, sans pouvoir l'annuler.
 - **Cadre juridique.** Créer, distribuer ou vendre un token peut être réglementé selon les pays. Un réseau décentralisé n'exonère pas ses fondateurs (chapitre 12). Un avocat spécialisé doit valider ce point avant toute vente publique ou cotation.
-- **Nom du ticker.** Vérifié le 13 novembre 2026 : « RGC » est déjà utilisé par d'autres projets, dont Ringcold et RGCoin (sources en fin de chapitre 11). Il faut choisir un autre ticker et le vérifier de la même façon.
+- **Nom du ticker.** Vérifié le 13 novembre 2026 : « RGC » est déjà utilisé par d'autres projets, dont Ringcold et RGCoin (sources en fin de chapitre 11). Le testnet utilise encore « RGC ». Avant tout lancement public ou toute cotation, il faut décider : garder « RGC » en connaissance de cause, ou choisir un autre ticker et le vérifier de la même façon.
+- **Coût de vérification des tickets.** Avec un puzzle à mémoire intensive, vérifier un ticket coûte autant qu'un essai du mineur (chapitre 4). Il faut choisir : une preuve coûteuse à produire mais rapide à vérifier, ou un plafond de tickets par époque. Le nombre d'identités que le réseau peut accueillir en dépend.
+- **Taille minimale du comité.** Avec 21 sièges, un attaquant qui détient 20 % des mises bloque environ une époque sur dix (chapitre 11). Le minimum de 21 sièges du chapitre 4 est à revoir.
+- **Sièges muets.** Un membre du comité qui ne vote pas n'est pas pénalisé aujourd'hui : il garde son siège jusqu'au tirage suivant. La pénalité reste à définir.
+- **Shards.** Le code est préparé pour plusieurs shards (chapitre 3), mais leur conception n'est pas terminée. Il reste à décrire la chaîne de coordination, qui indique à chaque shard quels blocs des autres sont finals ; le tirage qui répartit les validateurs entre les shards ; la sécurité de chaque shard, dont le comité est plus petit et donc moins cher à corrompre ; le transport des reçus ; le partage des frais avec le shard d'arrivée ; le passage d'un seul shard à plusieurs sur une chaîne en marche ; et leur place dans la feuille de route.
 
 ## 11. Correspondance avec le papier de Nakamoto
 
@@ -240,16 +259,16 @@ Ce tableau suit les sections du [white paper de Bitcoin](https://bitcoin.org/bit
 
 ### Ce que la comparaison change dans REGAM
 
-**1. Seuil d'honnêteté plus strict.** Le papier de Nakamoto tient tant que les mineurs honnêtes ont plus de la moitié de la puissance de calcul. Un comité BFT demande plus des 2/3 d'honnêtes pour ne pas se bloquer. Comme le comité est tiré au sort, sa taille compte. Probabilité de blocage d'une époque (1 heure), selon la part de mises malhonnêtes (calcul binomial, approximation) :
+**1. Seuil d'honnêteté plus strict.** Le papier de Nakamoto tient tant que les mineurs honnêtes ont plus de la moitié de la puissance de calcul. Un comité BFT demande plus des 2/3 d'honnêtes pour ne pas se bloquer. Comme le comité est tiré au sort, sa taille compte : il se bloque avec 7 sièges malhonnêtes sur 21, 17 sur 51 ou 34 sur 101. Probabilité de blocage d'une époque (1 heure), selon la part de mises malhonnêtes (calcul binomial, approximation) :
 
 | Part malhonnête | Comité de 21 | Comité de 51 | Comité de 101 |
 | --- | --- | --- | --- |
-| 10 % | 0,06 % | 0,0001 % | moins de 0,0001 % |
-| 20 % | 4,3 % | 0,79 % | 0,09 % |
-| 25 % | 13,0 % | 6,6 % | 3,2 % |
-| 30 % | 27,7 % | 24,7 % | 24,1 % |
+| 10 % | 0,33 % | 0,0005 % | moins de 0,0001 % |
+| 20 % | 10,9 % | 1,8 % | 0,09 % |
+| 25 % | 25,6 % | 11,5 % | 3,2 % |
+| 30 % | 44,9 % | 35,1 % | 24,1 % |
 
-La falsification d'un bloc (2/3 du comité malhonnête) reste sous 0,06 % même à 30 % de mises malhonnêtes. Conclusion : REGAM est sûr tant que les mises malhonnêtes restent nettement sous 1/3. À 30 %, aucune taille de comité ne protège du blocage.
+La falsification d'un bloc (plus de 2/3 du comité malhonnête) reste sous 0,02 % même à 30 % de mises malhonnêtes. Conclusion : REGAM est sûr tant que les mises malhonnêtes restent nettement sous 1/3. À 30 %, aucune taille de comité ne protège du blocage, et un comité de 21 se bloque déjà environ une époque sur dix à 20 %.
 
 **2. Nœud léger trop lourd.** Chez Nakamoto (section 8), un nœud léger garde les en-têtes, environ 4,2 Mo par an. Si un nœud léger REGAM vérifiait les signatures du comité à chaque bloc, il devrait lire de 17 à 72 Go par an selon la taille du comité. Solution proposée : un point de contrôle par époque, où le comité sortant signe le comité suivant, soit de 14 à 66 Mo par an.
 
@@ -288,7 +307,7 @@ Peu de règles sont gravées pour toujours ; le reste se modifie par un vote ave
 
 | Niveau | Exemples | Qui décide | Seuil | Délai |
 | --- | --- | --- | --- | --- |
-| Gravé | plafond de 1 milliard de RGC, règle ÷2 tous les 2 ans, finalité à 2/3, clé privée jamais dans la chaîne | personne : le changer revient à créer une nouvelle chaîne | sans objet | sans objet |
+| Gravé | plafond de 1 milliard de RGC, règle ÷2 tous les 2 ans, finalité à plus de 2/3, clé privée jamais dans la chaîne | personne : le changer revient à créer une nouvelle chaîne | sans objet | sans objet |
 | Critique | taille du comité, dépôt minimum, plafond de sièges par groupe, montant des frais fixes, part brûlée | les détenteurs de dépôts bloqués, vote pondéré par le dépôt | quorum 30 %, approbation 2/3 | 14 jours entre le vote et l'application, à un début d'époque |
 | Courant | dépenses du fonds écosystème, réglages techniques (délais réseau) | vote des détenteurs + multisignature 3 sur 5 pour les paiements | quorum 20 %, majorité simple | 7 jours |
 | Urgence | faille de sécurité | comité de validateurs | 80 % | 48 heures ; le correctif est public et expire après 30 jours s'il n'est pas confirmé par un vote |
@@ -320,12 +339,12 @@ Le script `simulations/committee_sim.py` du dépôt de code recalcule ces résul
 
 ### Règle ajoutée : un siège par identité
 
-Un attaquant qui détient 25 % des mises dans seulement 5 identités ne peut pas bloquer un comité de 21 : il ne peut occuper que 5 sièges, et il en faut 8. Il faut donc qu'une identité ne puisse occuper qu'un seul siège par époque. Si l'attaquant répartit ses mises sur plus d'identités, le risque monte :
+Un attaquant qui détient 25 % des mises dans seulement 5 identités ne peut pas bloquer un comité de 21 : il ne peut occuper que 5 sièges, et il en faut 7. Il faut donc qu'une identité ne puisse occuper qu'un seul siège par époque. Si l'attaquant répartit ses mises sur plus d'identités, le risque monte :
 
 | Comité | 5 identités | 10 identités | 25 identités | 100 identités |
 | --- | --- | --- | --- | --- |
-| 21 | 0 % | 1,2 % | 6,5 % | 11,7 % |
-| 51 | 0 % | 0 % | 0,2 % | 3,9 % |
+| 21 | 0 % | 8,3 % | 15,9 % | 24,0 % |
+| 51 | 0 % | 0 % | 0,3 % | 7,3 % |
 | 101 | 0 % | 0 % | 0 % | 0,4 % |
 
 Probabilité de blocage d'une époque quand l'attaquant détient 25 % des mises (valeurs simulées, à confirmer sur un testnet).
@@ -344,15 +363,15 @@ Le travail de calcul est presque gratuit pour un attaquant : la sécurité contr
 
 ## 15. Constats du testnet (décembre 2026)
 
-Écrire et faire tourner le testnet (versions 0.5 et 0.6 du code) a fait apparaître cinq points que ce document doit corriger ou compléter. Ils sont notés ici tels qu'observés le 1er décembre 2026 ; les chapitres concernés ne sont pas encore modifiés.
+Écrire et faire tourner le testnet (versions 0.5 et 0.6 du code) a fait apparaître cinq points que la version 0.2 de ce document (13 novembre 2026) ne décrivait pas ou décrivait mal. La version 0.3 les reporte dans les chapitres concernés ; ce chapitre garde la trace de chaque constat et de ce qu'il reste à décider.
 
-| Point | Chapitre concerné | Ce qu'il reste à décider |
+| Point | Chapitres corrigés en v0.3 | Ce qu'il reste à décider |
 | --- | --- | --- |
-| 1. Vérifier un ticket coûte autant que le résoudre | 4 (minage léger, énergie) | Choisir un puzzle bon marché à vérifier, ou plafonner le nombre de tickets par époque |
-| 2. Un mineur sans nœud ne doit pas siéger au comité | 4 (comité BFT) | Reprendre la règle du code : le tirage se fait parmi les candidats qui font tourner un nœud |
-| 3. Le testnet utilise encore le ticker « RGC » | 10 (nom du ticker) | Garder ce ticker ou en changer, avant tout lancement public |
-| 4. Les shards ne sont pas décrits | 3 et 9 (architecture, feuille de route) | Décrire la coordination entre shards et la sécurité de chaque shard avant de les construire |
-| 5. Un bloc est final avec plus de 2/3 des votes, pas « dès 2/3 » | 4, 11 et 14 (comité, tableaux de blocage) | Écrire « plus de 2/3 », refaire les tableaux et revoir la taille minimale du comité |
+| 1. Vérifier un ticket coûte autant que le résoudre | 4 et 10 | Choisir un puzzle bon marché à vérifier, ou garder un plafond de tickets par époque |
+| 2. Un mineur sans nœud ne doit pas siéger au comité | 3, 4 et 10 | La pénalité d'un membre du comité qui ne vote pas |
+| 3. Le testnet utilise encore le ticker « RGC » | 10 | Garder ce ticker ou en changer, avant tout lancement public |
+| 4. Les shards n'étaient pas décrits | 3, 9 et 10 | Concevoir la coordination entre shards et la sécurité de chaque shard avant de les construire |
+| 5. Un bloc est final avec plus de 2/3 des votes, pas « dès 2/3 » | 2, 4, 5, 7, 11, 13 et 14 | La taille minimale du comité |
 
 ### 1. Vérifier un ticket coûte autant que le résoudre
 
@@ -362,25 +381,25 @@ Un cœur de processeur vérifie donc environ 4 500 tickets par heure. Pour 100 0
 
 Le testnet utilise pour l'instant un puzzle plus léger : scrypt (même famille qu'Argon2id) avec 16 Mo, 2 à 6 secondes pour le résoudre, environ 45 millisecondes pour le vérifier. Il accepte 8 tickets par bloc au plus, soit 14 400 par époque.
 
-À décider : remplacer le puzzle par une preuve coûteuse à produire mais rapide à vérifier, ou garder un plafond de tickets par époque. Le chiffre de 100 000 identités du chapitre 4 dépend de ce choix.
+Reporté en v0.3 aux chapitres 4 et 10. À décider : remplacer le puzzle par une preuve coûteuse à produire mais rapide à vérifier, ou garder un plafond de tickets par époque. Le chiffre de 100 000 identités du chapitre 4 dépend de ce choix.
 
 ### 2. Un mineur sans nœud ne doit pas siéger au comité
 
-Le chapitre 4 tire le comité au sort parmi tous les porteurs de ticket. Or un mineur léger qui n'a pas de nœud serait tiré sans jamais voter. Dès que ces sièges muets dépassent un tiers du comité, la chaîne s'arrête : un essai local du testnet s'est arrêté pour cette raison.
+La v0.2 tirait le comité au sort parmi tous les porteurs de ticket. Or un mineur léger qui n'a pas de nœud serait tiré sans jamais voter. Dès que ces sièges muets dépassent un tiers du comité, la chaîne s'arrête : un essai local du testnet s'est arrêté pour cette raison.
 
 Règle retenue dans le code : chaque ticket indique si son auteur est candidat au comité, et seules les identités qui font tourner un nœud validateur se déclarent candidates. Le tirage se fait parmi les candidats. Les mineurs légers gardent leur part égale du pool.
 
-À reporter au chapitre 4. Question encore ouverte : un membre du comité qui ne vote pas n'est pas pénalisé aujourd'hui ; il garde son siège jusqu'au tirage suivant.
+Reporté en v0.3 aux chapitres 3 et 4. Question encore ouverte (chapitre 10) : un membre du comité qui ne vote pas n'est pas pénalisé aujourd'hui ; il garde son siège jusqu'au tirage suivant.
 
 ### 3. Le testnet utilise encore le ticker « RGC »
 
-Le chapitre 10 note que « RGC » est déjà utilisé par d'autres projets et qu'il faut choisir un autre ticker. Le testnet affiche pourtant « RGC » partout : dans le code, la page d'état et la documentation. Aucune décision n'a été prise depuis.
+La v0.2 notait au chapitre 10 que « RGC » est déjà utilisé par d'autres projets et qu'il fallait choisir un autre ticker. Le testnet affiche pourtant « RGC » partout : dans le code, la page d'état et la documentation. Aucune décision n'a été prise depuis.
 
-À décider avant tout lancement public ou toute cotation : garder « RGC » en connaissance de cause, ou choisir un autre ticker et le vérifier comme au chapitre 10. Sur un testnet sans valeur, le changement reste simple : un paramètre du code et les textes qui citent le symbole.
+Reporté en v0.3 au chapitre 10. À décider avant tout lancement public ou toute cotation : garder « RGC » en connaissance de cause, ou choisir un autre ticker et le vérifier comme au chapitre 10. Sur un testnet sans valeur, le changement reste simple : un paramètre du code et les textes qui citent le symbole.
 
-### 4. Les shards ne sont pas décrits dans ce document
+### 4. Les shards n'étaient pas décrits dans ce document
 
-Ce document ne parle pas de shards, alors que le code du testnet (version 0.6) y est préparé. Un shard est une chaîne à part entière, avec son comité ; plusieurs shards qui partagent la même monnaie traitent leurs transactions en même temps.
+La v0.2 ne parlait pas de shards, alors que le code du testnet (version 0.6) y est préparé. Un shard est une chaîne à part entière, avec son comité ; plusieurs shards qui partagent la même monnaie traitent leurs transactions en même temps.
 
 Ce que le code contient déjà :
 
@@ -391,7 +410,7 @@ Ce que le code contient déjà :
 
 Un simulateur local fait tourner plusieurs shards ensemble. Avec 4 shards et 20 % de transferts entre shards, le débit total atteint 3,5 à 4 fois celui d'un seul shard, sans RGC créé ni perdu. C'est une simulation sur une seule machine, pas une mesure sur un réseau ; le testnet réel garde un seul shard.
 
-Ce que ce document doit décrire avant de construire de vrais shards :
+Reporté en v0.3 aux chapitres 3, 9 et 10. Ce qu'il reste à concevoir avant de construire de vrais shards :
 
 - la chaîne de coordination, qui indique à chaque shard quels blocs des autres sont finals ;
 - le tirage au sort qui répartit les validateurs entre les shards et les fait tourner ;
@@ -403,11 +422,11 @@ Ce que ce document doit décrire avant de construire de vrais shards :
 
 ### 5. Un bloc est final avec plus de 2/3 des votes, pas « dès 2/3 »
 
-Le chapitre 4 dit qu'un bloc est final « dès 2/3 des votes », et les tableaux des chapitres 11 et 14 comptent ainsi : 14 voix sur 21. Le code exige plus de 2/3, soit 15 voix sur 21. C'est la règle à garder : avec exactement 2/3, un attaquant qui tient un tiers des sièges pourrait faire finaliser deux blocs différents.
+La v0.2 disait au chapitre 4 qu'un bloc est final « dès 2/3 des votes », et ses tableaux des chapitres 11 et 14 comptaient ainsi : 14 voix sur 21. Le code exige plus de 2/3, soit 15 voix sur 21. C'est la règle à garder : avec exactement 2/3, un attaquant qui tient un tiers des sièges pourrait faire finaliser deux blocs différents.
 
-Conséquence : quand la taille du comité est un multiple de 3 (21 ou 51 sièges), un siège de moins suffit à bloquer la chaîne, 7 au lieu de 8 sur 21. Les probabilités de blocage des chapitres 11 et 14 sont donc trop basses pour ces tailles ; un comité de 101 n'est pas concerné.
+Conséquence : quand la taille du comité est un multiple de 3 (21 ou 51 sièges), un siège de moins suffit à bloquer la chaîne, 7 au lieu de 8 sur 21. Les probabilités de blocage de la v0.2 étaient donc trop basses pour ces tailles ; un comité de 101 n'est pas concerné.
 
-| Comité | Part malhonnête | Chapitre 11 | Avec la règle du code |
+| Comité | Part malhonnête | v0.2 | v0.3 (règle du code) |
 | --- | --- | --- | --- |
 | 21 | 10 % | 0,06 % | 0,33 % |
 | 21 | 20 % | 4,3 % | 10,9 % |
@@ -417,6 +436,6 @@ Conséquence : quand la taille du comité est un multiple de 3 (21 ou 51 sièges
 | 51 | 25 % | 6,6 % | 11,5 % |
 | 51 | 30 % | 24,7 % | 35,1 % |
 
-Probabilité de blocage d'une époque (calcul binomial). Le script `simulations/committee_sim.py` donne les deux séries : par défaut celle du chapitre 11, et celle du code avec l'option `--strict`.
+Probabilité de blocage d'une époque (calcul binomial). Le script `simulations/committee_sim.py` donne les deux séries : par défaut celle du code, et celle de la v0.2 avec l'option `--v02`.
 
-À faire : écrire « plus de 2/3 » partout où ce document dit « dès 2/3 » (chapitres 2, 4, 5 et 13), refaire les tableaux des chapitres 11 et 14 avec cette règle, et revoir la taille minimale du comité. À 21 sièges, un attaquant qui détient 20 % des mises bloque déjà environ une époque sur dix.
+Fait en v0.3 : les chapitres 2, 4, 5, 7 et 13 disent « plus de 2/3 », et les tableaux des chapitres 11 et 14 sont refaits avec cette règle. Reste à décider (chapitre 10) : la taille minimale du comité. À 21 sièges, un attaquant qui détient 20 % des mises bloque déjà environ une époque sur dix.

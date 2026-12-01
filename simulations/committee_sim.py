@@ -1,19 +1,20 @@
 """REGAM - committee simulator (white paper chapters 4, 7, 11 and 14).
 
 Checks, by exact calculation AND by Monte Carlo, how often a randomly drawn
-validator committee is blocked (attackers can stop the 2/3 vote) or forged
-(attackers reach 2/3), and what an attack costs in locked capital.
+validator committee is blocked (attackers can stop the vote) or forged
+(attackers alone can finalize a block), and what an attack costs in locked capital.
 
 Run:  python3 simulations/committee_sim.py
       python3 simulations/committee_sim.py --trials 200000 --seed 7
       python3 simulations/committee_sim.py --trials 20000 --whale-trials 300   (quick)
-      python3 simulations/committee_sim.py --strict
+      python3 simulations/committee_sim.py --v02
 
-By default a block needs "2/3 of the votes or more", as the white paper words
-it: these are the figures of its chapters 11 and 14. With --strict a block
-needs MORE than 2/3 of the votes, which is the rule the code applies
-(regam/consensus.py). The two differ when the committee size is a multiple of
-3 (21 and 51 seats): one seat less is then enough to block.
+By default a block needs MORE than 2/3 of the votes: the rule the code applies
+(regam/consensus.py) and the one of the white paper since v0.3. These are the
+figures of its chapters 11 and 14. With --v02 a block needs "2/3 of the votes
+or more", as the white paper v0.2 worded it; its chapter 15 compares the two.
+They differ when the committee size is a multiple of 3 (21 and 51 seats): with
+the rule of the code, one seat less is enough to block.
 
 Author: Aziz Mernissi
 """
@@ -26,7 +27,7 @@ ATTACKER_SHARES = (0.10, 0.20, 0.25, 0.30)
 SPLITS = (5, 10, 25, 100)
 
 
-def thresholds(n: int, strict: bool = False):
+def thresholds(n: int, strict: bool = True):
     # votes needed to finalize a block
     need = 2 * n // 3 + 1 if strict else ceil(2 * n / 3)
     halt_at = n - need + 1         # attackers >= this many seats block the chain
@@ -38,7 +39,7 @@ def binom_tail(n: int, p: float, k: int) -> float:
     return sum(comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k, n + 1))
 
 
-def monte_carlo(n: int, p: float, trials: int, rng: random.Random, strict: bool = False):
+def monte_carlo(n: int, p: float, trials: int, rng: random.Random, strict: bool = True):
     """Stake-weighted draw with replacement: each seat is an attacker with prob p."""
     halt_at, forge_at = thresholds(n, strict)
     halted = forged = 0
@@ -50,7 +51,7 @@ def monte_carlo(n: int, p: float, trials: int, rng: random.Random, strict: bool 
 
 
 def whale_case(n: int, trials: int, rng: random.Random, population=2000,
-               whale_count=5, whale_share=0.25, strict: bool = False):
+               whale_count=5, whale_share=0.25, strict: bool = True):
     """Finite population drawn WITHOUT replacement, stake-weighted, where an
     attacker controls a few whales holding `whale_share` of all stake."""
     halt_at, _ = thresholds(n, strict)
@@ -101,12 +102,13 @@ def main():
     ap.add_argument("--trials", type=int, default=100_000)
     ap.add_argument("--whale-trials", type=int, default=2_000)
     ap.add_argument("--seed", type=int, default=2026)
-    ap.add_argument("--strict", action="store_true",
-                    help="un bloc demande PLUS de 2/3 des votes (règle du code)")
+    ap.add_argument("--v02", action="store_true",
+                    help="ancienne règle du white paper v0.2 : 2/3 des votes ou plus")
     args = ap.parse_args()
     rng = random.Random(args.seed)
-    rule = "plus de 2/3 des votes (règle du code)" if args.strict else \
-        "2/3 des votes ou plus (white paper, chapitres 11 et 14)"
+    strict = not args.v02
+    rule = "plus de 2/3 des votes (code et white paper v0.3, chapitres 11 et 14)" if strict \
+        else "2/3 des votes ou plus (white paper v0.2)"
 
     print("=" * 76)
     print(f"Règle de finalité : {rule}")
@@ -116,11 +118,11 @@ def main():
     print(f"{'comité':>7} {'attaquant':>10} {'sièges pour bloquer':>20} {'bloqué (exact)':>15} "
           f"{'bloqué (simulé)':>16} {'falsifié (exact)':>17}")
     for n in COMMITTEE_SIZES:
-        halt_at, forge_at = thresholds(n, args.strict)
+        halt_at, forge_at = thresholds(n, strict)
         for p in ATTACKER_SHARES:
             exact_h = binom_tail(n, p, halt_at)
             exact_f = binom_tail(n, p, forge_at)
-            mc_h, _ = monte_carlo(n, p, args.trials, rng, args.strict)
+            mc_h, _ = monte_carlo(n, p, args.trials, rng, strict)
             print(f"{n:>7} {_pct(p, 0):>10} {halt_at:>20} {_pct(exact_h, 4):>15} "
                   f"{_pct(mc_h, 4):>16} {_pct(exact_f, 5):>17}")
         print()
@@ -131,7 +133,7 @@ def main():
     print("=" * 76)
     print(f"{'comité':>7} " + " ".join(f"{'k=' + str(k):>10}" for k in SPLITS))
     for n in COMMITTEE_SIZES:
-        cells = [whale_case(n, args.whale_trials, rng, whale_count=k, strict=args.strict)
+        cells = [whale_case(n, args.whale_trials, rng, whale_count=k, strict=strict)
                  for k in SPLITS]
         print(f"{n:>7} " + " ".join(f"{_pct(c, 2):>10}" for c in cells))
     print("Lecture : avec un siège par identité, quelques grosses identités ne peuvent pas")

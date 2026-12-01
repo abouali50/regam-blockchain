@@ -1,4 +1,4 @@
-"""Chain parameters, following the REGAM white paper v0.2.
+"""Chain parameters, following the REGAM white paper v0.3.
 
 They are hashed into the genesis block, so two nodes with different parameters
 can never end up on the same chain by accident.

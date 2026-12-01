@@ -2,7 +2,7 @@
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
 **REGAM Coin (RGC)**. Version 0.6.1 — le code applique les règles du
-[white paper v0.2](WHITEPAPER.md) :
+[white paper v0.3](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
 tourner plusieurs ensemble. Voir « Écarts avec le white paper » et « Limites » pour ce qui
@@ -58,7 +58,7 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 83 tests (dont 10 sur de vrais nœuds en localhost)
+python -m pytest            # 84 tests (dont 10 sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
@@ -233,40 +233,35 @@ autre chaîne que celle suivie remplace le nœud.
 API (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
 `GET /mining/<adresse>`, `GET /block/<hauteur>`, `POST /tx {"tx": "<hex>"}`.
 
-## Écarts avec le white paper v0.2
+## Écarts avec le white paper v0.3
 
-Le code suit le [white paper](WHITEPAPER.md), sauf sur ces points. Les points 1, 2, 7, 8 et 9
-sont repris dans son chapitre 15, « Constats du testnet ».
+Le code suit le [white paper v0.3](WHITEPAPER.md), sauf sur les points ci-dessous. La v0.3
+a repris dans son texte ce que le testnet avait montré : le comité est tiré parmi les
+candidats qui font tourner un nœud, et un bloc est final avec plus de 2/3 des votes (15 voix
+sur 21). Son chapitre 15 garde la trace de ces constats, et
+`simulations/committee_sim.py --v02` redonne les chiffres de l'ancienne règle.
 
-1. **Coût de vérification du puzzle.** Vérifier un ticket coûte autant qu'un essai du mineur :
-   environ 0,8 seconde et 256 Mo avec le réglage du white paper. Un nœud ne pourrait donc
-   vérifier que quelques milliers de tickets par heure, loin des 100 000 identités visées.
+1. **Coût de vérification du puzzle.** Le white paper vise un puzzle de 256 Mo et 100 000
+   identités. Or vérifier un ticket coûte autant qu'un essai du mineur : environ 0,8 seconde
+   et 256 Mo avec ce réglage, soit quelques milliers de tickets par heure pour un nœud.
    Le testnet utilise un puzzle plus léger (scrypt, 16 Mo, quelques secondes à résoudre) et
    limite à 8 les tickets par bloc, soit 14 400 par époque au plus. Atteindre l'objectif
-   demandera un puzzle coûteux à résoudre mais bon marché à vérifier.
-2. **Candidature au comité.** Le white paper tire le comité parmi tous les porteurs de
-   ticket. Un mineur léger sans nœud serait alors tiré au sort sans jamais voter, et il
-   suffirait d'un tiers de sièges muets pour arrêter la chaîne. Dans le code, un ticket
-   indique si son auteur est candidat ; seuls les nœuds le sont.
-3. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
+   demandera un puzzle coûteux à résoudre mais bon marché à vérifier (white paper,
+   chapitres 4 et 10).
+2. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
    même famille de fonctions à mémoire intensive, sans dépendance de plus.
-4. **Part des validateurs.** Elle va au validateur qui propose le bloc. Comme les membres du
+3. **Part des validateurs.** Elle va au validateur qui propose le bloc. Comme les membres du
    comité proposent à tour de rôle au hasard, elle se répartit entre eux dans la durée.
-5. **Taille minimale du comité.** 21 sièges dans les paramètres par défaut ; un testnet de 4
+4. **Taille minimale du comité.** 21 sièges dans les paramètres par défaut ; un testnet de 4
    validateurs fixe ce minimum à 4.
-6. **Pas encore dans le code** : groupes de minage, gouvernance par vote (les paramètres sont
+5. **Pas encore dans le code** : groupes de minage, gouvernance par vote (les paramètres sont
    fixés à la genèse), chiffrement du Hidden Mode (les transactions portent déjà le champ
    `payload_type`), points de contrôle pour nœuds légers, élagage de l'état.
-7. **Ticker.** Le white paper signale que « RGC » est déjà utilisé par d'autres projets.
-8. **Shards.** Le white paper v0.2 n'en parle pas. Le code y est préparé (section « Shards ») ;
-   la chaîne de coordination, la répartition des validateurs et la sécurité par shard restent
-   à décrire dans le white paper avant d'être construites.
-9. **Seuil de finalité.** Le white paper dit qu'un bloc est final « dès 2/3 des votes »
-   (14 voix sur 21). Le code exige plus de 2/3 (15 voix sur 21) : avec exactement 2/3, un
-   attaquant qui tient un tiers des sièges pourrait faire finaliser deux blocs différents.
-   Un comité de 21 ou de 51 sièges se bloque donc avec un siège de moins que dans les
-   tableaux des chapitres 11 et 14 ; `simulations/committee_sim.py --strict` donne les
-   chiffres avec la règle du code.
+6. **Ticker.** Le white paper signale que « RGC » est déjà utilisé par d'autres projets ; le
+   code l'utilise encore, et la décision reste à prendre (chapitre 10).
+7. **Shards.** Le code y est préparé (section « Shards ») et le white paper le décrit
+   (chapitre 3). La chaîne de coordination, la répartition des validateurs et la sécurité
+   par shard restent à concevoir (chapitre 10) avant d'être construites.
 
 ## Protocole réseau chiffré
 
