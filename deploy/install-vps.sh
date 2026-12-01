@@ -156,7 +156,8 @@ IP="$( (ip -4 route get 1.1.1.1 2>/dev/null || true) | sed -n 's/.* src \([0-9.]
 printf '\n==================================================================\n'
 printf ' REGAM TESTNET EN MARCHE : hauteur %s -> %s en 8 secondes (un bloc toutes les 2 s)\n' "$H1" "$H2"
 printf ' Page en direct : http://%s:%s/\n' "${IP:-IP_DU_SERVEUR}" "$STATUS_PORT"
-printf ' Autre serveur  : bash deploy/join-server.sh http://%s:%s\n' "${IP:-IP_DU_SERVEUR}" "$STATUS_PORT"
+printf ' Relier un autre serveur (la ligne entiere, sur cet autre serveur) :\n'
+printf '   cd /opt/regam && git pull --ff-only && bash deploy/join-server.sh http://%s:%s\n' "${IP:-IP_DU_SERVEUR}" "$STATUS_PORT"
 printf ' Commandes      : regam status\n'
 printf '                  journalctl -u regam-node@1 -f\n'
 printf '==================================================================\n'
