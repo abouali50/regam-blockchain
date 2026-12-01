@@ -235,7 +235,7 @@ API (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
 
 ## Écarts avec le white paper v0.2
 
-Le code suit le [white paper](WHITEPAPER.md), sauf sur ces points. Les points 1, 2, 7 et 8
+Le code suit le [white paper](WHITEPAPER.md), sauf sur ces points. Les points 1, 2, 7, 8 et 9
 sont repris dans son chapitre 15, « Constats du testnet ».
 
 1. **Coût de vérification du puzzle.** Vérifier un ticket coûte autant qu'un essai du mineur :
@@ -261,6 +261,12 @@ sont repris dans son chapitre 15, « Constats du testnet ».
 8. **Shards.** Le white paper v0.2 n'en parle pas. Le code y est préparé (section « Shards ») ;
    la chaîne de coordination, la répartition des validateurs et la sécurité par shard restent
    à décrire dans le white paper avant d'être construites.
+9. **Seuil de finalité.** Le white paper dit qu'un bloc est final « dès 2/3 des votes »
+   (14 voix sur 21). Le code exige plus de 2/3 (15 voix sur 21) : avec exactement 2/3, un
+   attaquant qui tient un tiers des sièges pourrait faire finaliser deux blocs différents.
+   Un comité de 21 ou de 51 sièges se bloque donc avec un siège de moins que dans les
+   tableaux des chapitres 11 et 14 ; `simulations/committee_sim.py --strict` donne les
+   chiffres avec la règle du code.
 
 ## Protocole réseau chiffré
 

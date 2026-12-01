@@ -344,7 +344,7 @@ Le travail de calcul est presque gratuit pour un attaquant : la sécurité contr
 
 ## 15. Constats du testnet (décembre 2026)
 
-Écrire et faire tourner le testnet (versions 0.5 et 0.6 du code) a fait apparaître quatre points que ce document doit corriger ou compléter. Ils sont notés ici tels qu'observés le 1er décembre 2026 ; les chapitres concernés ne sont pas encore modifiés.
+Écrire et faire tourner le testnet (versions 0.5 et 0.6 du code) a fait apparaître cinq points que ce document doit corriger ou compléter. Ils sont notés ici tels qu'observés le 1er décembre 2026 ; les chapitres concernés ne sont pas encore modifiés.
 
 | Point | Chapitre concerné | Ce qu'il reste à décider |
 | --- | --- | --- |
@@ -352,6 +352,7 @@ Le travail de calcul est presque gratuit pour un attaquant : la sécurité contr
 | 2. Un mineur sans nœud ne doit pas siéger au comité | 4 (comité BFT) | Reprendre la règle du code : le tirage se fait parmi les candidats qui font tourner un nœud |
 | 3. Le testnet utilise encore le ticker « RGC » | 10 (nom du ticker) | Garder ce ticker ou en changer, avant tout lancement public |
 | 4. Les shards ne sont pas décrits | 3 et 9 (architecture, feuille de route) | Décrire la coordination entre shards et la sécurité de chaque shard avant de les construire |
+| 5. Un bloc est final avec plus de 2/3 des votes, pas « dès 2/3 » | 4, 11 et 14 (comité, tableaux de blocage) | Écrire « plus de 2/3 », refaire les tableaux et revoir la taille minimale du comité |
 
 ### 1. Vérifier un ticket coûte autant que le résoudre
 
@@ -399,3 +400,23 @@ Ce que ce document doit décrire avant de construire de vrais shards :
 - le partage des frais avec le shard d'arrivée, qui travaille aujourd'hui sans être payé ;
 - le passage d'un seul shard à plusieurs sur une chaîne en marche ;
 - la place des shards dans la feuille de route du chapitre 9.
+
+### 5. Un bloc est final avec plus de 2/3 des votes, pas « dès 2/3 »
+
+Le chapitre 4 dit qu'un bloc est final « dès 2/3 des votes », et les tableaux des chapitres 11 et 14 comptent ainsi : 14 voix sur 21. Le code exige plus de 2/3, soit 15 voix sur 21. C'est la règle à garder : avec exactement 2/3, un attaquant qui tient un tiers des sièges pourrait faire finaliser deux blocs différents.
+
+Conséquence : quand la taille du comité est un multiple de 3 (21 ou 51 sièges), un siège de moins suffit à bloquer la chaîne, 7 au lieu de 8 sur 21. Les probabilités de blocage des chapitres 11 et 14 sont donc trop basses pour ces tailles ; un comité de 101 n'est pas concerné.
+
+| Comité | Part malhonnête | Chapitre 11 | Avec la règle du code |
+| --- | --- | --- | --- |
+| 21 | 10 % | 0,06 % | 0,33 % |
+| 21 | 20 % | 4,3 % | 10,9 % |
+| 21 | 25 % | 13,0 % | 25,6 % |
+| 21 | 30 % | 27,7 % | 44,9 % |
+| 51 | 20 % | 0,79 % | 1,8 % |
+| 51 | 25 % | 6,6 % | 11,5 % |
+| 51 | 30 % | 24,7 % | 35,1 % |
+
+Probabilité de blocage d'une époque (calcul binomial). Le script `simulations/committee_sim.py` donne les deux séries : par défaut celle du chapitre 11, et celle du code avec l'option `--strict`.
+
+À faire : écrire « plus de 2/3 » partout où ce document dit « dès 2/3 » (chapitres 2, 4, 5 et 13), refaire les tableaux des chapitres 11 et 14 avec cette règle, et revoir la taille minimale du comité. À 21 sièges, un attaquant qui détient 20 % des mises bloque déjà environ une époque sur dix.
