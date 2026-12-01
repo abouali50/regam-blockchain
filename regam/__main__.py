@@ -92,6 +92,10 @@ def _amount(v: int) -> str:
     return f"{'-' if v < 0 else ''}{text} {SYMBOL}"
 
 
+def _yes(v) -> str:
+    return "oui" if v else "non"
+
+
 def _count(v: float) -> str:
     """A whole number the French way: 12 000."""
     return f"{round(v):,}".replace(",", " ")
@@ -184,7 +188,7 @@ def demo() -> None:
     print(f"   comité de l'époque suivante : {len(chain.validators)} sièges, tirés parmi les "
           f"mineurs qui font tourner un nœud")
     print(f"   carol mine sans nœud : elle touche sa part mais ne siège pas "
-          f"(au comité : {carol.address in chain.validators})")
+          f"(au comité : {_yes(carol.address in chain.validators)})")
 
     print("\n4) Récompense divisée par 2")
     first = block_reward(params, 1, 0)
@@ -213,15 +217,16 @@ def demo() -> None:
     net.step()   # the proof is included in the block after the offence
     acc = st.get(cheater.address)
     print(f"   dépôt avant : {_amount(before)}  →  après : {_amount(acc.stake)}  "
-          f"(confisqué et brûlé, identité exclue : {acc.jailed})")
+          f"(confisqué et brûlé, identité exclue : {_yes(acc.jailed)})")
     print(f"   comité : {len(chain.validators)} sièges")
 
     print("\n7) État final")
     roots = {n.chain.state.root() for n in net.nodes}
     print(f"   hauteur {chain.height}, en circulation {_amount(st.total_supply)}, "
           f"minés {_amount(st.minted)}, brûlés {_amount(st.burned)}")
-    print(f"   comptabilité exacte (comptes + pool des mineurs = offre) : {st.check_supply()}")
-    print(f"   les {len(net.nodes)} nœuds ont la même racine d'état : {len(roots) == 1}")
+    print(f"   comptabilité exacte (comptes + pool des mineurs = offre) : "
+          f"{_yes(st.check_supply())}")
+    print(f"   les {len(net.nodes)} nœuds ont la même racine d'état : {_yes(len(roots) == 1)}")
 
 
 def bench(n_txs: int, n_validators: int, block_size: int) -> None:
@@ -350,10 +355,10 @@ def shards(n_shards: int, n_validators: int, n_txs: int, cross: float, block_siz
         return bool(first[key] and audit[key])
 
     print(f"   aucun RGC créé ni perdu (offre des shards + reçus en route = "
-          f"genèse + minés − brûlés) : {both('supply_conserved')}")
-    print(f"   chaque reçu crédité une seule fois, dans l'ordre : {both('receipts_exact')}")
-    print(f"   comptabilité exacte dans chaque shard : {both('shards_balanced')}")
-    print(f"   les nœuds d'un même shard ont la même racine d'état : {both('nodes_agree')}")
+          f"genèse + minés − brûlés) : {_yes(both('supply_conserved'))}")
+    print(f"   chaque reçu crédité une seule fois, dans l'ordre : {_yes(both('receipts_exact'))}")
+    print(f"   comptabilité exacte dans chaque shard : {_yes(both('shards_balanced'))}")
+    print(f"   les nœuds d'un même shard ont la même racine d'état : {_yes(both('nodes_agree'))}")
     if not all(both(k) for k in ("supply_conserved", "receipts_exact", "shards_balanced",
                                  "nodes_agree")):
         raise SystemExit("une vérification a échoué")

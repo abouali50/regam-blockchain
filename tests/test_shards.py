@@ -595,7 +595,8 @@ def test_shards_command_runs_and_reports_its_checks():
                           "--validators", "3", "--txs", "300", "--cross", "50"], cwd=ROOT,
                          capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stdout + out.stderr
-    assert out.stdout.count(": True") == 4 and "False" not in out.stdout
+    checks = out.stdout.split("4) Vérifications")[1]
+    assert checks.count(": oui") == 4 and ": non" not in checks
     assert "refusé (déjà crédité" in out.stdout and "refusé (il ne figure" in out.stdout
     assert "refusée (le compte de l'expéditeur vit sur un autre shard)" in out.stdout
     assert "acceptée" not in out.stdout and "accepté\n" not in out.stdout
