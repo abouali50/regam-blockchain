@@ -4,7 +4,7 @@ Brouillon du 1er décembre 2026 · Projet REGAM Blockchain
 
 Auteur : Aziz Mernissi
 
-REGAM est une blockchain indépendante de couche 1, avec sa propre monnaie, le REGAM Coin (RGC), plafonnée à 1 000 000 000 d'unités. Elle garde les idées de Bitcoin (un registre public inaltérable, une monnaie distribuée par minage) mais remplace la course à la puissance de calcul par un minage léger, un comité de validateurs qui finalise un bloc toutes les 2 secondes, et des frais fixes quasi nuls. Les chiffres de ce document sont des objectifs de conception, à valider par des tests.
+REGAM est une blockchain indépendante de couche 1, avec sa propre monnaie, le REGAM Coin (symbole REGAM), plafonnée à 1 000 000 000 d'unités. Elle garde les idées de Bitcoin (un registre public inaltérable, une monnaie distribuée par minage) mais remplace la course à la puissance de calcul par un minage léger, un comité de validateurs qui finalise un bloc toutes les 2 secondes, et des frais fixes quasi nuls. Les chiffres de ce document sont des objectifs de conception, à valider par des tests.
 
 ## 1. Résumé
 
@@ -12,13 +12,13 @@ REGAM vise une chaîne rapide, peu énergivore et peu chère, qui ne dépend d'a
 
 | Paramètre | Valeur visée |
 | --- | --- |
-| Monnaie | REGAM Coin (RGC), 9 décimales |
-| Supply total | 1 000 000 000 RGC, plafond fixé dans le code |
+| Monnaie | REGAM Coin (symbole REGAM), 9 décimales |
+| Supply total | 1 000 000 000 REGAM, plafond fixé dans le code |
 | Consensus | Comité de validateurs BFT + minage léger (PoLW) |
 | Temps de bloc | 2 secondes |
 | Finalité | 2 à 4 secondes, sans réorganisation |
 | Débit visé | 1 000+ transactions/s sur le testnet v1 |
-| Frais | 0,0001 RGC fixes, plafonnés en cas de congestion |
+| Frais | 0,0001 REGAM fixes, plafonnés en cas de congestion |
 | Signatures | Ed25519 |
 | Modèle | Comptes (et non UTXO) |
 | Confidentialité | Hidden Mode (chapitre 8), ajouté sans changer les blocs |
@@ -35,7 +35,7 @@ Bitcoin est sûr mais lent et gourmand en énergie parce que sa sécurité vient
 | Minage | SHA-256, ASIC, course ouverte | puzzle léger à difficulté fixe, CPU |
 | Énergie | plus de 100 TWh/an (estimation approximative) | de l'ordre de 10 GWh/an avec 10 000 nœuds (chapitre 4) |
 | Frais | enchère sur l'espace du bloc, variables | fixes et minuscules |
-| Supply | 21 millions de BTC | 1 milliard de RGC |
+| Supply | 21 millions de BTC | 1 milliard de REGAM |
 | Modèle | UTXO | comptes |
 | Confidentialité | pseudonyme, tout est public | public + Hidden Mode |
 
@@ -77,7 +77,7 @@ Bitcoin fait deux choses en même temps : distribuer la monnaie et décider quel
 
 - Une époque dure 1 800 blocs, soit 1 heure.
 - Les candidats au comité sont les porteurs de ticket qui se déclarent candidats : seules les identités qui font tourner un nœud validateur le font. Un mineur léger sans nœud ne siège pas, et garde sa part égale du pool de tickets.
-- Chaque tranche de 1 000 RGC bloquée par un candidat lui donne une voix, jusqu'à 100 voix par identité. C'est le dépôt qui pèse, pas le nombre d'identités.
+- Chaque tranche de 1 000 REGAM bloquée par un candidat lui donne une voix, jusqu'à 100 voix par identité. C'est le dépôt qui pèse, pas le nombre d'identités.
 - Tant qu'il y a 201 candidats ou moins, tous siègent avec toutes leurs voix : il n'y a pas de tirage, donc aucune part de hasard. Au-delà, 201 voix sont tirées au sort parmi toutes les voix des candidats.
 - À chaque bloc, un proposeur propose et le comité vote en deux tours. Le bloc est final avec plus de 2/3 des voix (135 sur 201), donc sans fourche tant que moins de 1/3 des voix sont malhonnêtes.
 - Le réseau tolère moins de 1/3 de voix en panne ou malhonnêtes. Dès que 1/3 des voix ne votent plus, la chaîne s'arrête plutôt que de se diviser. Elle ne repart qu'au retour de ces voix : une époque se compte en blocs, donc un comité bloqué n'est pas remplacé au bout d'une heure.
@@ -94,7 +94,7 @@ Sans tirage, ces seuils ne dépendent d'aucun hasard : un attaquant qui détient
 
 ### Le minage léger (Proof of Light Work, PoLW)
 
-1. **Dépôt** : bloquer au moins 1 000 RGC (paramètre à ajuster), rendus 21 jours après la sortie.
+1. **Dépôt** : bloquer au moins 1 000 REGAM (paramètre à ajuster), rendus 21 jours après la sortie.
 2. **Travail** : résoudre un puzzle à mémoire intensive (type Argon2id, 256 Mo), à difficulté fixe : environ 10 secondes sur un PC ordinaire.
 3. **Ticket** : un seul ticket par identité et par époque. Plus de matériel ne donne pas plus de tickets, donc pas de course aux ASIC.
 4. **Récompense** : une part égale du pool de l'époque pour chaque ticket valide.
@@ -133,7 +133,7 @@ REGAM utilise un modèle à comptes : chaque adresse a un solde et un compteur. 
 | --- | --- |
 | chain\_id | identifie le réseau, empêche de rejouer la transaction sur une autre chaîne |
 | from, to | adresses |
-| amount | montant, en unités de 10⁻⁹ RGC |
+| amount | montant, en unités de 10⁻⁹ REGAM |
 | fee | frais fixes |
 | nonce | compteur du compte, empêche le rejeu |
 | payload\_type | public ou hidden (chapitre 8) |
@@ -156,13 +156,13 @@ Le champ nonce de Bitcoin disparaît : il servait à la course de calcul.
 
 Pour la vitesse, les transactions qui touchent des comptes différents s'exécutent en parallèle, et les signatures sont vérifiées par lots. Un nœud léger n'a besoin que des signatures du comité pour vérifier un bloc.
 
-## 6. La monnaie RGC
+## 6. La monnaie REGAM
 
-Le supply total est de 1 000 000 000 RGC, fixé dans le code du bloc genesis : aucune fonction ne permet d'en créer davantage. Avec 9 décimales, le total tient dans un entier 64 bits. La répartition ci-dessous est une proposition à ajuster.
+Le supply total est de 1 000 000 000 REGAM, fixé dans le code du bloc genesis : aucune fonction ne permet d'en créer davantage. Avec 9 décimales, le total tient dans un entier 64 bits. La répartition ci-dessous est une proposition à ajuster.
 
 ### Répartition
 
-| Part | % | RGC | Règle |
+| Part | % | REGAM | Règle |
 | --- | --- | --- | --- |
 | Récompenses de minage et validation | 60 % | 600 000 000 | émis sur plus de 20 ans, divisés par 2 tous les 2 ans |
 | Fonds écosystème et développement | 15 % | 150 000 000 | déblocage linéaire sur 4 ans |
@@ -172,9 +172,9 @@ Le supply total est de 1 000 000 000 RGC, fixé dans le code du bloc genesis : a
 
 ### Émission
 
-Un bloc dure 2 secondes, soit 31 536 000 blocs tous les 2 ans. La récompense de départ est d'environ 9,51 RGC par bloc, divisée par 2 tous les 2 ans.
+Un bloc dure 2 secondes, soit 31 536 000 blocs tous les 2 ans. La récompense de départ est d'environ 9,51 REGAM par bloc, divisée par 2 tous les 2 ans.
 
-| Ère | Années | Récompense par bloc (RGC) | Émis (millions de RGC) | Cumul (millions de RGC) |
+| Ère | Années | Récompense par bloc (REGAM) | Émis (millions de REGAM) | Cumul (millions de REGAM) |
 | --- | --- | --- | --- | --- |
 | 1 | 0 à 2 | 9,5129 | 300 | 300 |
 | 2 | 2 à 4 | 4,7565 | 150 | 450 |
@@ -182,11 +182,11 @@ Un bloc dure 2 secondes, soit 31 536 000 blocs tous les 2 ans. La récompense de
 | 4 | 6 à 8 | 1,1891 | 37,5 | 562,5 |
 | 5 | 8 à 10 | 0,5946 | 18,75 | 581,25 |
 
-Après 10 ans, 581,25 millions de RGC sont émis, soit 96,9 % de la réserve de minage ; la série complète tend vers 600 millions sans les dépasser. Chaque récompense de bloc est partagée : 50 % pour le proposeur et le comité, 50 % pour le pool des tickets (le revenu des mineurs légers).
+Après 10 ans, 581,25 millions de REGAM sont émis, soit 96,9 % de la réserve de minage ; la série complète tend vers 600 millions sans les dépasser. Chaque récompense de bloc est partagée : 50 % pour le proposeur et le comité, 50 % pour le pool des tickets (le revenu des mineurs légers).
 
 ### Frais
 
-- Frais de base fixes : 0,0001 RGC par transfert, avec une surtaxe de congestion plafonnée à ×10.
+- Frais de base fixes : 0,0001 REGAM par transfert, avec une surtaxe de congestion plafonnée à ×10.
 - Jusqu'à l'année 10, 50 % des frais sont brûlés et 50 % vont aux validateurs ; à partir de l'année 10, tous les frais vont aux validateurs, pour compenser la baisse des récompenses sans toucher au plafond de 1 milliard. Le supply de 1 milliard est donc un plafond qui peut baisser.
 - Des frais strictement nuls ne sont pas viables : sans coût, un attaquant remplit les blocs de transactions inutiles. Des frais minuscules et fixes bloquent le spam sans pénaliser les vrais utilisateurs.
 
@@ -246,10 +246,10 @@ Ces points sont les plus importants du document : ils disent ce que ce brouillon
 - **Vitesse réelle.** Un bloc de 2 secondes dépend de la latence entre validateurs répartis sur plusieurs continents. Le débit annoncé est un objectif, pas une mesure.
 - **Aucune garantie de zéro faille.** On réduit le risque par audit, tests et bug bounty, sans pouvoir l'annuler.
 - **Cadre juridique.** Créer, distribuer ou vendre un token peut être réglementé selon les pays. Un réseau décentralisé n'exonère pas ses fondateurs (chapitre 12). Un avocat spécialisé doit valider ce point avant toute vente publique ou cotation.
-- **Nom du ticker.** Vérifié le 13 novembre 2026 : « RGC » est déjà utilisé par d'autres projets, dont Ringcold et RGCoin (sources en fin de chapitre 11). Le testnet utilise encore « RGC ». Avant tout lancement public ou toute cotation, il faut décider : garder « RGC » en connaissance de cause, ou choisir un autre ticker et le vérifier de la même façon.
+- **Nom du ticker.** Vérifié le 13 novembre 2026 : « RGC », le symbole de la v0.2, est déjà utilisé par d'autres projets, dont Ringcold et RGCoin (sources en fin de chapitre 11). Décision du 1er décembre 2026 : le symbole devient « REGAM », comme le nom du réseau ; le nom « REGAM Coin » ne change pas. Les recherches faites ce jour-là n'ont trouvé aucune cryptomonnaie portant ce symbole. Cela reste à confirmer sur CoinMarketCap et CoinGecko et, pour la marque, auprès d'un avocat, avant tout lancement public.
 - **Coût de vérification des tickets.** Avec un puzzle à mémoire intensive, vérifier un ticket coûte autant qu'un essai du mineur (chapitre 4). Il faut choisir : une preuve coûteuse à produire mais rapide à vérifier, ou un plafond de tickets par époque. Le nombre d'identités que le réseau peut accueillir en dépend. Décision du 1er décembre 2026 : on suit la feuille de route. Le testnet garde son puzzle léger et son plafond pendant les phases fermées ; le puzzle définitif se choisit avant le testnet public (phase 4).
 - **Taille du comité.** Décidée le 1er décembre 2026 : une voix par part de dépôt, tous les candidats siègent jusqu'à 201, puis 201 voix sont tirées au sort (chapitre 4). Le chiffre de 201 reste à confirmer par mesure de vitesse sur le testnet ; 301 serait plus sûr si le réseau le supporte (chapitre 11).
-- **Sièges muets.** Un membre du comité qui ne vote pas n'est pas pénalisé aujourd'hui : il garde ses voix jusqu'à la fin de l'époque. La pénalité reste à définir.
+- **Sièges muets.** Un membre du comité qui ne vote pas n'est pas pénalisé aujourd'hui : il garde ses voix jusqu'à la fin de l'époque. Décision du 1er décembre 2026 : exclusion sans amende. Un membre qui manque trop de votes d'affilée sort aussitôt du comité et n'y revient pas pendant un jour (24 époques), le double en cas de récidive ; son dépôt n'est pas touché. Le nombre de votes manqués toléré reste à régler sur le testnet, et la règle n'est pas encore dans le code.
 - **Comité bloqué.** Si 1/3 des voix cessent de voter, la chaîne s'arrête et ne repart pas seule (chapitre 4). La procédure de reprise est à écrire avant le mainnet : attendre le retour des membres, ou redémarrer avec un comité sans eux, sur décision des opérateurs de nœuds.
 - **Graine du tirage.** Elle vient aujourd'hui du hash du dernier bloc de l'époque, que son proposeur peut influencer. Avant d'activer le tirage du comité ou les shards, il faut une valeur que personne ne peut choisir, par exemple une fonction aléatoire vérifiable (VRF).
 - **Shards.** Le chapitre 16 propose leur conception. Elle reste à simuler, à tester sur testnet et à faire auditer avant toute construction.
@@ -297,22 +297,22 @@ Sources : [Bitcoin: A Peer-to-Peer Electronic Cash System (bitcoin.org)](https:/
 
 ## 12. Responsabilité des détenteurs et conversion
 
-Le RGC n'est émis ni garanti par une autorité, mais chaque personne qui le détient reste soumise aux lois de son pays.
+Le REGAM Coin n'est émis ni garanti par une autorité, mais chaque personne qui le détient reste soumise aux lois de son pays.
 
-- Chaque détenteur est responsable de ses impôts et de ses déclarations dans le pays où il réside et dans celui où il convertit ses RGC.
+- Chaque détenteur est responsable de ses impôts et de ses déclarations dans le pays où il réside et dans celui où il convertit ses REGAM.
 - La conversion vers d'autres crypto-monnaies (USDT, BTC, ETH, BNB, SOL, TRX) ou vers des monnaies d'État (dollar, euro, livre sterling, couronne suédoise, dirham marocain, riyal saoudien, dirham des Émirats, etc.) passe par des plateformes tierces, qui appliquent leurs propres règles : identification des clients, lutte contre le blanchiment, limites par pays.
-- Le projet REGAM n'exploite aucune plateforme d'échange. Il ne garantit ni la convertibilité, ni un prix, ni une liquidité. Au lancement, il n'existe aucun marché pour le RGC.
+- Le projet REGAM n'exploite aucune plateforme d'échange. Il ne garantit ni la convertibilité, ni un prix, ni une liquidité. Au lancement, il n'existe aucun marché pour le REGAM Coin.
 - Pour que la conversion soit possible, il faudra des ponts vers d'autres chaînes ou des cotations sur des plateformes. Les ponts entre chaînes ont été l'une des cibles d'attaques les plus coûteuses de la crypto : ils exigent un audit dédié.
 - Un réseau décentralisé n'exonère pas pour autant les personnes qui le créent et le promeuvent : un tribunal américain a jugé en 2023 qu'une DAO pouvait être poursuivie comme une personne ([source](https://blockchain.bakermckenzie.com/2023/06/13/court-holds-dao-may-be-sued-as-person-and-orders-the-shutdown-of-ooki-dao-website/)).
 - Ce document ne constitue ni un conseil financier, ni une offre d'investissement, ni une promesse de gain.
 
 ### Engagements de l'équipe fondatrice
 
-- L'équipe fondatrice déclare ses revenus, y compris ceux perçus en RGC, et paie ses impôts dans son pays de résidence (pour le fondateur : le Maroc), selon les règles en vigueur à ce moment-là.
+- L'équipe fondatrice déclare ses revenus, y compris ceux perçus en REGAM, et paie ses impôts dans son pays de résidence (pour le fondateur : le Maroc), selon les règles en vigueur à ce moment-là.
 - Elle suit l'évolution des lois sur les crypto-actifs dans son pays. Au Maroc, la détention et l'échange de crypto-monnaies sont interdits depuis 2017 et un projet de loi (n° 42.25) est en cours d'examen : il n'est pas encore en vigueur.
-- Aucune vente de RGC, aucune levée de fonds et aucune demande de cotation n'a lieu avant un avis écrit d'un avocat compétent.
-- Les prestataires qui touchent au RGC (plateformes d'échange, ponts vers d'autres chaînes) sont choisis parmi ceux qui sont agréés dans leur pays.
-- La légitimité du RGC ne vient pas d'une certification par un État, qui n'existe pas pour une monnaie : elle vient d'agréments obtenus par les prestataires, d'audits de sécurité indépendants et d'une gouvernance transparente.
+- Aucune vente de REGAM, aucune levée de fonds et aucune demande de cotation n'a lieu avant un avis écrit d'un avocat compétent.
+- Les prestataires qui touchent au REGAM Coin (plateformes d'échange, ponts vers d'autres chaînes) sont choisis parmi ceux qui sont agréés dans leur pays.
+- La légitimité du REGAM Coin ne vient pas d'une certification par un État, qui n'existe pas pour une monnaie : elle vient d'agréments obtenus par les prestataires, d'audits de sécurité indépendants et d'une gouvernance transparente.
 
 ## 13. Gouvernance
 
@@ -322,7 +322,7 @@ Peu de règles sont gravées pour toujours ; le reste se modifie par un vote ave
 
 | Niveau | Exemples | Qui décide | Seuil | Délai |
 | --- | --- | --- | --- | --- |
-| Gravé | plafond de 1 milliard de RGC, règle ÷2 tous les 2 ans, finalité à plus de 2/3, clé privée jamais dans la chaîne | personne : le changer revient à créer une nouvelle chaîne | sans objet | sans objet |
+| Gravé | plafond de 1 milliard de REGAM, règle ÷2 tous les 2 ans, finalité à plus de 2/3, clé privée jamais dans la chaîne | personne : le changer revient à créer une nouvelle chaîne | sans objet | sans objet |
 | Critique | taille du comité, dépôt minimum, plafond de sièges par groupe, montant des frais fixes, part brûlée | les détenteurs de dépôts bloqués, vote pondéré par le dépôt | quorum 30 %, approbation 2/3 | 14 jours entre le vote et l'application, à un début d'époque |
 | Courant | dépenses du fonds écosystème, réglages techniques (délais réseau) | vote des détenteurs + multisignature 3 sur 5 pour les paiements | quorum 20 %, majorité simple | 7 jours |
 | Urgence | faille de sécurité | comité de validateurs | 80 % | 48 heures ; le correctif est public et expire après 30 jours s'il n'est pas confirmé par un vote |
@@ -335,9 +335,9 @@ Peu de règles sont gravées pour toujours ; le reste se modifie par un vote ave
 
 ### Règles contre les abus
 
-- Les RGC encore bloqués par le calendrier de déblocage (équipe, fonds) ne votent pas.
+- Les REGAM encore bloqués par le calendrier de déblocage (équipe, fonds) ne votent pas.
 - Un changement ne peut déplacer un paramètre que de 25 % au plus par proposition, et 30 jours minimum séparent deux changements du même paramètre.
-- Déposer une proposition coûte 1 000 RGC, rendus si la participation atteint 10 % (contre le spam).
+- Déposer une proposition coûte 1 000 REGAM, rendus si la participation atteint 10 % (contre le spam).
 - Les nœuds annoncent la version qu'ils appliquent. Le dernier mot reste aux opérateurs de nœuds, qui peuvent refuser une mise à jour.
 - La gouvernance on-chain ne remplace pas une structure juridique : l'entité qui détient la marque, le code et les contrats est à choisir avec l'avocat (chapitre 12).
 
@@ -354,14 +354,14 @@ Le script `simulations/committee_sim.py` du dépôt de code recalcule ces résul
 
 ### Règle retenue : une voix par part de dépôt
 
-La v0.2 donnait un siège par identité, pour qu'un gros détenteur ne puisse pas occuper plusieurs sièges. Mais un siège coûtait alors le dépôt minimum, 1 000 RGC, quel que soit le dépôt des autres. Exemple calculé avec le code du testnet : face à 21 validateurs honnêtes qui ont bloqué 100 000 RGC chacun, 11 fausses identités suffisaient à arrêter la chaîne, et 43 à finaliser seules un bloc.
+La v0.2 donnait un siège par identité, pour qu'un gros détenteur ne puisse pas occuper plusieurs sièges. Mais un siège coûtait alors le dépôt minimum, 1 000 REGAM, quel que soit le dépôt des autres. Exemple calculé avec le code du testnet : face à 21 validateurs honnêtes qui ont bloqué 100 000 REGAM chacun, 11 fausses identités suffisaient à arrêter la chaîne, et 43 à finaliser seules un bloc.
 
 | Règle de vote | Pour arrêter la chaîne | Pour finaliser seul un faux bloc |
 | --- | --- | --- |
-| Un siège par identité (v0.2) | 11 000 RGC | 43 000 RGC |
-| Une voix par part de dépôt (retenue) | 1 050 000 RGC | 4 201 000 RGC |
+| Un siège par identité (v0.2) | 11 000 REGAM | 43 000 REGAM |
+| Une voix par part de dépôt (retenue) | 1 050 000 REGAM | 4 201 000 REGAM |
 
-Dépôt que l'attaquant doit bloquer, face à 2 100 000 RGC de dépôts honnêtes, quand tous les candidats siègent. Avec une voix par tranche de 1 000 RGC, diviser son dépôt entre plusieurs identités ne change rien : seule compte la part des dépôts.
+Dépôt que l'attaquant doit bloquer, face à 2 100 000 REGAM de dépôts honnêtes, quand tous les candidats siègent. Avec une voix par tranche de 1 000 REGAM, diviser son dépôt entre plusieurs identités ne change rien : seule compte la part des dépôts.
 
 ### Coût d'une attaque par fausses identités
 
@@ -369,11 +369,11 @@ Pour détenir 1/3 des voix face à 100 000 voix honnêtes, il faut 50 000 voix, 
 
 | Dépôt minimum | Capital bloqué | Part du supply | Travail de calcul par époque |
 | --- | --- | --- | --- |
-| 100 RGC | 5 000 000 RGC | 0,5 % | environ 139 heures de processeur |
-| 1 000 RGC | 50 000 000 RGC | 5 % | environ 139 heures de processeur |
-| 10 000 RGC | 500 000 000 RGC | 50 % | environ 139 heures de processeur |
+| 100 REGAM | 5 000 000 REGAM | 0,5 % | environ 139 heures de processeur |
+| 1 000 REGAM | 50 000 000 REGAM | 5 % | environ 139 heures de processeur |
+| 10 000 REGAM | 500 000 000 REGAM | 50 % | environ 139 heures de processeur |
 
-Le travail de calcul est presque gratuit pour un attaquant : la sécurité contre les fausses identités repose donc sur le dépôt bloqué, et seulement si le RGC a une vraie valeur. Un dépôt de 100 RGC est trop bas ; 1 000 RGC est un minimum de départ à réajuster selon le prix réel.
+Le travail de calcul est presque gratuit pour un attaquant : la sécurité contre les fausses identités repose donc sur le dépôt bloqué, et seulement si le REGAM Coin a une vraie valeur. Un dépôt de 100 REGAM est trop bas ; 1 000 REGAM est un minimum de départ à réajuster selon le prix réel.
 
 ## 15. Constats du testnet (décembre 2026)
 
@@ -382,8 +382,8 @@ Le travail de calcul est presque gratuit pour un attaquant : la sécurité contr
 | Point | Chapitres corrigés en v0.3 | Ce qu'il reste à décider |
 | --- | --- | --- |
 | 1. Vérifier un ticket coûte autant que le résoudre | 4 et 10 | Le puzzle définitif, avant le testnet public (phase 4) |
-| 2. Un mineur sans nœud ne doit pas siéger au comité | 3, 4 et 10 | La pénalité d'un membre du comité qui ne vote pas |
-| 3. Le testnet utilise encore le ticker « RGC » | 10 | Garder ce ticker ou en changer, avant tout lancement public |
+| 2. Un mineur sans nœud ne doit pas siéger au comité | 3, 4 et 10 | Rien : exclusion sans amende (chapitre 10) ; la règle reste à écrire dans le code |
+| 3. Le testnet utilisait encore le ticker « RGC » | 10 | Rien : le symbole devient « REGAM » ; à confirmer avant tout lancement public |
 | 4. Les shards n'étaient pas décrits | 3, 9, 10 et 16 | Valider la conception du chapitre 16 par simulation et audit |
 | 5. Un bloc est final avec plus de 2/3 des votes, pas « dès 2/3 » | 2, 4, 5, 7, 11, 13 et 14 | Rien |
 | 6. Deux blocs finals sont possibles avec un peu plus de 1/3 des voix | 4, 7 et 11 | Rien : le double vote coûte déjà le dépôt |
@@ -407,13 +407,13 @@ La v0.2 tirait le comité au sort parmi tous les porteurs de ticket. Or un mineu
 
 Règle retenue dans le code : chaque ticket indique si son auteur est candidat au comité, et seules les identités qui font tourner un nœud validateur se déclarent candidates. Le tirage se fait parmi les candidats. Les mineurs légers gardent leur part égale du pool.
 
-Reporté en v0.3 aux chapitres 3 et 4. Question encore ouverte (chapitre 10) : un membre du comité qui ne vote pas n'est pas pénalisé aujourd'hui ; il garde son siège jusqu'au tirage suivant.
+Reporté en v0.3 aux chapitres 3 et 4. Question encore ouverte (chapitre 10) : un membre du comité qui ne vote pas n'est pas pénalisé aujourd'hui ; il garde son siège jusqu'au tirage suivant. Décision du 1er décembre 2026 : exclusion sans amende, décrite au chapitre 10.
 
-### 3. Le testnet utilise encore le ticker « RGC »
+### 3. Le testnet utilisait encore le ticker « RGC »
 
-La v0.2 notait au chapitre 10 que « RGC » est déjà utilisé par d'autres projets et qu'il fallait choisir un autre ticker. Le testnet affiche pourtant « RGC » partout : dans le code, la page d'état et la documentation. Aucune décision n'a été prise depuis.
+La v0.2 notait au chapitre 10 que « RGC » est déjà utilisé par d'autres projets et qu'il fallait choisir un autre ticker. Le testnet affichait pourtant « RGC » partout : dans le code, la page d'état et la documentation.
 
-Reporté en v0.3 au chapitre 10. À décider avant tout lancement public ou toute cotation : garder « RGC » en connaissance de cause, ou choisir un autre ticker et le vérifier comme au chapitre 10. Sur un testnet sans valeur, le changement reste simple : un paramètre du code et les textes qui citent le symbole.
+Reporté en v0.3 au chapitre 10. Décision du 1er décembre 2026 : le symbole devient « REGAM ». Le code l'utilise depuis la version 0.7, et ce document aussi.
 
 ### 4. Les shards n'étaient pas décrits dans ce document
 
@@ -426,7 +426,7 @@ Ce que le code contient déjà :
 - un transfert entre deux shards est débité au départ, puis crédité à l'arrivée sur présentation d'un reçu numéroté et de la preuve qu'il figure dans un bloc final ;
 - la récompense de bloc est divisée par le nombre de shards, pour garder le même calendrier d'émission.
 
-Un simulateur local fait tourner plusieurs shards ensemble. Avec 4 shards et 20 % de transferts entre shards, le débit total atteint 3,5 à 4 fois celui d'un seul shard, sans RGC créé ni perdu. C'est une simulation sur une seule machine, pas une mesure sur un réseau ; le testnet réel garde un seul shard.
+Un simulateur local fait tourner plusieurs shards ensemble. Avec 4 shards et 20 % de transferts entre shards, le débit total atteint 3,5 à 4 fois celui d'un seul shard, sans REGAM créé ni perdu. C'est une simulation sur une seule machine, pas une mesure sur un réseau ; le testnet réel garde un seul shard.
 
 Reporté en v0.3 aux chapitres 3, 9 et 10. Le chapitre 16 propose une réponse à chacune de ces questions :
 
@@ -468,17 +468,17 @@ Reporté aux chapitres 4, 7 et 11, qui nomment maintenant ce cas.
 
 ### 7. Un siège par identité rendait un siège trop bon marché
 
-La v0.2 donnait un siège, donc un vote, à chaque identité du comité. Or créer une identité candidate coûte le dépôt minimum : 1 000 RGC. Face à 21 validateurs honnêtes de 100 000 RGC chacun, 11 000 RGC suffisaient à arrêter la chaîne et 43 000 RGC à en prendre le contrôle (chapitre 14).
+La v0.2 donnait un siège, donc un vote, à chaque identité du comité. Or créer une identité candidate coûte le dépôt minimum : 1 000 REGAM. Face à 21 validateurs honnêtes de 100 000 REGAM chacun, 11 000 REGAM suffisaient à arrêter la chaîne et 43 000 REGAM à en prendre le contrôle (chapitre 14).
 
 Règle retenue le 1er décembre 2026 (chapitre 4) :
 
-- une voix par tranche de 1 000 RGC bloquée, jusqu'à 100 voix par identité ;
+- une voix par tranche de 1 000 REGAM bloquée, jusqu'à 100 voix par identité ;
 - jusqu'à 201 candidats, tous siègent : aucun tirage, donc aucune part de hasard ;
 - au-delà, 201 voix sont tirées au sort parmi toutes les voix.
 
 Limite à connaître : aucune règle ne rend l'attaque impossible. Sans tirage, un attaquant qui détient moins de 1/3 des dépôts des validateurs ne peut ni arrêter ni diviser la chaîne. À partir de 1/3, aucun consensus de ce type ne résiste.
 
-Le code du testnet applique encore l'ancienne règle (21 à 101 sièges, un par identité). Le changement demande une nouvelle version du code et une réinstallation du testnet.
+Le code applique la nouvelle règle depuis la version 0.7. Cette version change le format de la chaîne : le testnet repart d'un nouveau bloc de départ.
 
 ### 8. Un comité bloqué ne repart pas tout seul
 
@@ -514,7 +514,7 @@ Proposition du 1er décembre 2026 : une chaîne de coordination, et des shards d
 2. **Rotation.** Chaque jour (24 époques), un tiers des voix de chaque shard change de shard, au sort. Un validateur dispose d'une époque pour se synchroniser avant de voter dans son nouveau shard.
 3. **Taille.** Un shard n'existe que s'il compte au moins 201 voix. Le réseau n'ouvre donc un shard de plus que lorsqu'il a assez de validateurs : 402 voix pour deux shards, 804 pour quatre.
 4. **Graine.** La répartition utilise une graine que personne ne peut choisir (chapitre 10).
-5. **Comptes des shards.** La chaîne de coordination additionne ce que chaque shard a reçu, émis et envoyé, et refuse un bloc qui ferait sortir plus de RGC que le shard n'en détient. Un comité de shard corrompu ne peut donc pas créer de monnaie pour les autres : les dégâts restent limités aux RGC de son shard.
+5. **Comptes des shards.** La chaîne de coordination additionne ce que chaque shard a reçu, émis et envoyé, et refuse un bloc qui ferait sortir plus de REGAM que le shard n'en détient. Un comité de shard corrompu ne peut donc pas créer de monnaie pour les autres : les dégâts restent limités aux REGAM de son shard.
 6. **Frais.** Un transfert entre deux shards paie deux fois les frais de base : une part pour le shard de départ, une part portée par le reçu pour le shard d'arrivée.
 7. **Nombre de shards.** Il double à chaque fois (1, 2, 4, 8…) : chaque shard se coupe en deux, sans déplacer les comptes des autres shards. Le passage se décide par un vote de niveau « critique » (chapitre 13) et s'applique à un début d'époque, une fois crédités tous les reçus en route.
 

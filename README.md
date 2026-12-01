@@ -1,7 +1,7 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin (RGC)**. Version 0.6.1 — le code applique les règles du
+**REGAM Coin (symbole REGAM)**. Version 0.7.0 — le code applique les règles du
 [white paper v0.3](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
@@ -14,22 +14,22 @@ Auteur : Aziz Mernissi
 
 | Paramètre | Valeur |
 |---|---|
-| Monnaie | REGAM Coin (RGC), 9 décimales |
-| Offre maximale | 1 000 000 000 RGC, plafond dans le code |
+| Monnaie | REGAM Coin (symbole REGAM), 9 décimales |
+| Offre maximale | 1 000 000 000 REGAM, plafond dans le code |
 | Temps de bloc | 2 secondes, finalité immédiate à 2/3 des votes du comité |
 | Époque | 1 800 blocs, soit 1 heure |
-| Récompense de bloc | 9,5129 RGC au départ, divisée par 2 tous les 2 ans (31 536 000 blocs) |
+| Récompense de bloc | 9,5129 REGAM au départ, divisée par 2 tous les 2 ans (31 536 000 blocs) |
 | Partage de la récompense | 50 % au validateur qui propose le bloc, 50 % au pool des mineurs légers |
-| Frais | 0,0001 RGC fixes, surtaxe de congestion plafonnée à ×10 |
+| Frais | 0,0001 REGAM fixes, surtaxe de congestion plafonnée à ×10 |
 | Frais brûlés | 50 % jusqu'à l'année 10, puis tout va aux validateurs |
-| Dépôt minimum | 1 000 RGC pour miner et entrer au comité, rendus 21 jours après le retrait |
-| Comité | jusqu'à 101 sièges, tirés au sort chaque époque, un siège par identité |
+| Dépôt minimum | 1 000 REGAM pour miner et entrer au comité, rendus 21 jours après le retrait |
+| Comité | une voix par tranche de 1 000 REGAM bloquée ; jusqu'à 201 validateurs tous siègent, au-delà 201 voix sont tirées au sort |
 | Double vote | dépôt confisqué (brûlé) et identité exclue |
 | Signatures, comptes | Ed25519, modèle à comptes |
 
 ### Répartition du milliard
 
-| Part | RGC | Règle dans le code |
+| Part | REGAM | Règle dans le code |
 |---|---|---|
 | Minage et validation | 600 000 000 | créés uniquement par les récompenses de bloc |
 | Fonds écosystème | 150 000 000 | déblocage linéaire sur 4 ans |
@@ -42,7 +42,7 @@ ne peuvent ni être envoyés ni être déposés avant leur date.
 
 ### Calendrier d'émission
 
-| Ère | Années | Récompense par bloc (RGC) | Émis (millions) | Cumul (millions) |
+| Ère | Années | Récompense par bloc (REGAM) | Émis (millions) | Cumul (millions) |
 |---|---|---|---|---|
 | 1 | 0 à 2 | 9,5129 | 300 | 300 |
 | 2 | 2 à 4 | 4,7565 | 150 | 450 |
@@ -58,7 +58,7 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 86 tests (dont 10 sur de vrais nœuds en localhost)
+python -m pytest            # 87 tests (dont 10 sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
@@ -83,7 +83,7 @@ fonds (`fonds/`) et un dossier par nœud : `key.json` (identité du validateur),
 (identité réseau), `config.json`. Chaque nœud y ajoute `chain.db` (blocs) et
 `sign_state.json` (ce qu'il a déjà signé). Sans `key.json`, un nœud est un observateur.
 
-Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 RGC`.
+Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 REGAM`.
 
 ## Minage léger
 
@@ -93,7 +93,7 @@ ne donne pas plus de tickets.
 
 ```bash
 regam keygen --out mineur.json                      # une identité
-regam stake --key mineur.json --amount 1000         # dépôt minimum (après avoir reçu des RGC)
+regam stake --key mineur.json --amount 1000         # dépôt minimum (après avoir reçu des REGAM)
 regam mine  --key mineur.json                       # résout le puzzle, envoie le ticket
 regam mine  --key mineur.json --loop                # recommence à chaque époque
 regam unstake --key mineur.json --amount 1000       # retrait, rendu après 21 jours
@@ -107,9 +107,10 @@ regam unstake --key mineur.json --amount 1000       # retrait, rendu après 21 j
   ticket tout seul et se déclare candidat au comité. S'il est tiré au sort, il vote les blocs
   de l'époque suivante et reçoit la part des validateurs quand il propose un bloc.
 
-Le tirage est pondéré par le dépôt (une chance par tranche de 1 000 RGC, 100 au plus par
-identité) et ne donne qu'un siège par identité. Si trop peu de candidats se présentent, le
-comité précédent garde ses sièges.
+Au comité, chaque tranche de 1 000 REGAM bloquée donne une voix (100 au plus par identité) :
+c'est le dépôt qui pèse, pas le nombre d'identités. Tant qu'il y a 201 candidats ou moins,
+tous siègent avec toutes leurs voix, sans tirage. Au-delà, 201 voix sont tirées au sort parmi
+les leurs. Si trop peu de candidats se présentent, le comité précédent reste en place.
 
 ## Shards
 
@@ -139,9 +140,9 @@ plusieurs shards demande encore les éléments listés plus bas.
    dans un bloc **final** du shard d'origine, puis crédite le compte.
 
 Les reçus entre deux shards sont numérotés et crédités dans l'ordre : aucun ne peut être
-crédité deux fois, ni sauté, ni inventé. Entre les deux temps, les RGC sont « en route » et
+crédité deux fois, ni sauté, ni inventé. Entre les deux temps, les REGAM sont « en route » et
 restent comptés : à tout moment, l'offre de tous les shards plus les reçus en route égale la
-genèse plus les RGC minés moins les RGC brûlés. Les tests le vérifient après chaque bloc.
+genèse plus les REGAM minés moins les REGAM brûlés. Les tests le vérifient après chaque bloc.
 
 ```bash
 python -m regam shards                          # 4 shards, 12 000 transactions, 20 % entre shards
@@ -169,7 +170,7 @@ validateurs par shard, avec le vrai consensus, et un relais qui porte les reçus
   peut être chargé à bas prix par les autres.
 - **Le passage d'un shard à plusieurs** sur une chaîne en marche (déplacer des comptes).
 
-Un nœud réel refuse donc une genèse à plusieurs shards : des RGC envoyés vers un autre shard
+Un nœud réel refuse donc une genèse à plusieurs shards : des REGAM envoyés vers un autre shard
 n'arriveraient jamais.
 
 ## Installer sur un serveur
@@ -210,19 +211,25 @@ récompense, pool des mineurs, derniers blocs) sur `http://<IP du serveur>:26601
 est en lecture seule : il refuse les transactions, qui passent par l'API locale des autres
 nœuds.
 
-**Faire rejoindre une autre machine** (nœud observateur, à travers Internet). Sur le serveur
-du réseau, `regam invite` affiche une invitation (une longue ligne). Puis, selon la machine :
+**Faire rejoindre une autre machine** (nœud observateur, à travers Internet). Un autre
+serveur n'a besoin que de l'adresse de la page d'état du réseau :
 
 ```bash
-cd /opt/regam && git pull --ff-only && bash deploy/join-server.sh <invitation>   # autre serveur, en root
-python3 -m regam join --home ~/regam-node --token <invitation>                   # ordinateur
+cd /opt/regam && git pull --ff-only && bash deploy/join-server.sh http://<IP du réseau>:26601
+```
+
+Le script y lit l'invitation (adresse `/invite`), que l'installation a laissée aux nœuds.
+La ligne met d'abord le code à jour (`git pull`), pour que les deux serveurs tournent sur la
+même version. On peut aussi coller l'invitation elle-même, la longue ligne qu'affiche
+`regam invite` ; c'est la seule voie pour un ordinateur :
+
+```bash
+python3 -m regam join --home ~/regam-node --token <invitation>
 python3 -m regam node --home ~/regam-node
 ```
 
-La ligne pour un autre serveur met d'abord son code à jour (`git pull`), pour que les deux
-serveurs tournent sur la même version ; `regam invite` l'affiche toute prête. Une invitation
-d'une autre version que le code du serveur est refusée avec la marche à suivre, sans rien
-modifier.
+Une invitation d'une autre version que le code du serveur est refusée avec la marche à
+suivre, sans rien modifier.
 
 `deploy/join-server.sh` installe le nœud comme service `regam-observer`, isolé et plafonné
 comme les validateurs. Le nœud observateur suit la chaîne et vérifie chaque bloc ; il n'ouvre
@@ -231,7 +238,7 @@ genèse et les pairs épinglés à leur clé réseau, aucune clé privée. Une i
 autre chaîne que celle suivie remplace le nœud.
 
 API (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
-`GET /mining/<adresse>`, `GET /block/<hauteur>`, `POST /tx {"tx": "<hex>"}`.
+`GET /mining/<adresse>`, `GET /block/<hauteur>`, `GET /invite`, `POST /tx {"tx": "<hex>"}`.
 
 ## Écarts avec le white paper v0.3
 
@@ -241,29 +248,25 @@ un nœud entrent au comité, et un bloc est final avec plus de 2/3 des voix. Son
 garde la trace de ces constats, et `simulations/committee_sim.py --v02` redonne les chiffres
 de l'ancienne règle.
 
-1. **Comité : le code est en retard.** Le white paper donne une voix par tranche de 1 000 RGC
-   bloquée, fait siéger tous les candidats jusqu'à 201, puis tire 201 voix au sort. Le code
-   donne encore un siège par identité, fait siéger tous les candidats jusqu'à 101 et attend
-   21 candidats pour renouveler le comité (4 sur le testnet). Avec cette ancienne règle, un
-   siège coûte le dépôt minimum : 11 fausses identités arrêtent une chaîne de 21 validateurs
-   honnêtes (white paper, chapitre 14). À aligner dans la prochaine version ; le format de
-   la chaîne changera, donc le testnet devra être réinstallé.
-2. **Coût de vérification du puzzle.** Le white paper vise un puzzle de 256 Mo et 100 000
+1. **Membre du comité qui ne vote pas.** Le white paper retient l'exclusion sans amende :
+   un membre qui manque trop de votes d'affilée sort du comité pour un jour. Le code ne le
+   fait pas encore ; un membre silencieux garde ses voix jusqu'à la fin de l'époque.
+2. **Renouvellement du comité.** Le code ne tire un nouveau comité que s'il y a au moins 21
+   candidats (4 sur le testnet) ; sinon le précédent reste. Le white paper n'en parle pas.
+3. **Coût de vérification du puzzle.** Le white paper vise un puzzle de 256 Mo et 100 000
    identités. Or vérifier un ticket coûte autant qu'un essai du mineur : environ 0,8 seconde
    et 256 Mo avec ce réglage, soit quelques milliers de tickets par heure pour un nœud.
    Le testnet utilise un puzzle plus léger (scrypt, 16 Mo, quelques secondes à résoudre) et
    limite à 8 les tickets par bloc, soit 14 400 par époque au plus. Atteindre l'objectif
    demandera un puzzle coûteux à résoudre mais bon marché à vérifier (white paper,
    chapitres 4 et 10).
-3. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
+4. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
    même famille de fonctions à mémoire intensive, sans dépendance de plus.
-4. **Part des validateurs.** Elle va au validateur qui propose le bloc. Comme les membres du
+5. **Part des validateurs.** Elle va au validateur qui propose le bloc. Comme les membres du
    comité proposent à tour de rôle au hasard, elle se répartit entre eux dans la durée.
-5. **Pas encore dans le code** : groupes de minage, gouvernance par vote (les paramètres sont
+6. **Pas encore dans le code** : groupes de minage, gouvernance par vote (les paramètres sont
    fixés à la genèse), chiffrement du Hidden Mode (les transactions portent déjà le champ
    `payload_type`), points de contrôle pour nœuds légers, élagage de l'état.
-6. **Ticker.** Le white paper signale que « RGC » est déjà utilisé par d'autres projets ; le
-   code l'utilise encore, et la décision reste à prendre (chapitre 10).
 7. **Shards.** Le code y est préparé (section « Shards »). Le white paper propose leur
    conception au chapitre 16 : chaîne de coordination, voix réparties au sort entre les
    shards, contrôle des comptes de chaque shard. Rien de cela n'est encore dans le code, et
@@ -302,7 +305,7 @@ reste protégé par les signatures vérifiées à l'arrivée de chaque message.
 | Malléabilité des transactions | Bitcoin avant SegWit | L'identifiant d'une transaction ne dépend pas de la signature ; signatures Ed25519 déterministes. |
 | Rejeu d'une transaction sur une autre chaîne | Ethereum / Ethereum Classic 2016 | `chain_id` dans chaque signature + compteur strictement séquentiel par compte. |
 | Débit plafonné par une chaîne unique | Bitcoin, Ethereum | Chaîne construite pour les shards : comptes répartis par adresse, transferts entre shards par reçus numérotés et prouvés. |
-| Fonds créés ou perdus sur un pont entre chaînes | ponts inter-chaînes | Un reçu n'est crédité qu'avec la preuve d'un bloc final, une seule fois et dans l'ordre ; les RGC en route restent comptés. |
+| Fonds créés ou perdus sur un pont entre chaînes | ponts inter-chaînes | Un reçu n'est crédité qu'avec la preuve d'un bloc final, une seule fois et dans l'ordre ; les REGAM en route restent comptés. |
 | Deux listes de transactions pour une même racine | Bitcoin CVE-2012-2459 | Merkle avec séparation feuille/nœud, jamais de duplication du dernier élément. |
 | Fonds envoyés à une adresse mal tapée | Bitcoin, Ethereum | Adresse avec somme de contrôle de 4 octets, vérifiée avant toute signature. |
 | Comptes vides qui gonflent l'état | Ethereum 2016 | Les comptes vides sont supprimés automatiquement. |
@@ -405,14 +408,14 @@ qu'un réseau réel atteindra.
   pas une décentralisation. Un nouveau validateur entre par dépôt et minage ; ce parcours est
   testé en localhost.
 - **Sécurité sans énergie.** Elle repose sur les dépôts bloqués, donc sur la valeur réelle du
-  RGC. Sur un testnet sans valeur, n'importe qui disposant de RGC d'essai peut entrer au comité.
-- Un membre du comité qui ne vote pas n'est pas pénalisé ; il perd seulement son siège au
-  tirage suivant s'il ne mine plus.
-- **Un comité bloqué ne repart pas seul.** Si un tiers des sièges cessent de voter, la chaîne
+  REGAM. Sur un testnet sans valeur, n'importe qui disposant de REGAM d'essai peut entrer au comité.
+- Un membre du comité qui ne vote pas n'est pas pénalisé ; il perd seulement ses voix à
+  l'époque suivante s'il ne mine plus.
+- **Un comité bloqué ne repart pas seul.** Si un tiers des voix cessent de voter, la chaîne
   s'arrête jusqu'à leur retour : une époque se compte en blocs, donc le comité n'est pas
   remplacé entre-temps.
-- **Deux blocs finals** sont possibles si un peu plus d'un tiers des sièges votent deux fois
-  (9 sur 21) ; ces votes se prouvent et coûtent le dépôt. Jamais reproduit sur le testnet.
+- **Deux blocs finals** sont possibles si un peu plus d'un tiers des voix votent deux fois ;
+  ces votes se prouvent et coûtent le dépôt. Jamais reproduit sur le testnet.
 - La graine du tirage du comité est le hash du dernier bloc de l'époque : son proposeur peut
   l'influencer. Sans effet tant que tous les candidats siègent.
 - **Pas de protection contre la saturation** : nombre de connexions borné (64), mais pas de
