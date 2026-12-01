@@ -1,0 +1,32 @@
+[Unit]
+Description=REGAM Blockchain - noeud observateur
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=regam
+Group=regam
+WorkingDirectory=@CODE_DIR@
+ExecStart=/usr/bin/env python3 -m regam node --home @DATA_DIR@
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+# Isolation : le noeud ne peut ecrire que dans son dossier de donnees et ne voit
+# ni /root ni /home. Ses ressources sont plafonnees pour ne pas gener le reste du serveur.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=@DATA_DIR@
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=1G
+CPUQuota=50%
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

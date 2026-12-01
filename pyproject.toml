@@ -1,6 +1,6 @@
 [project]
 name = "regam-blockchain"
-version = "0.4.0"
+version = "0.4.1"
 description = "REGAM Blockchain - fast-finality Proof-of-Stake BFT chain (reference implementation)"
 authors = [{ name = "Aziz Mernissi" }]
 requires-python = ">=3.10"

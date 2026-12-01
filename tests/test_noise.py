@@ -24,7 +24,7 @@ def test_handshake_authenticates_both_sides_and_encrypts():
     assert a.complete and b.complete and a.handshake_hash == b.handshake_hash
     assert a.remote_static == noise.public_bytes(b_key)
     assert b.remote_static == noise.public_bytes(a_key)
-    secret = b"transfer 100 RGM"
+    secret = b"transfer 100 RGC"
     record = a.send_cipher.encrypt(b"", secret)
     assert secret not in record and len(record) == len(secret) + 16
     assert b.recv_cipher.decrypt(b"", record) == secret

@@ -8,13 +8,14 @@ import json
 import os
 import random
 import signal
+import socket
 import time
 import urllib.error
 import urllib.request
 import zlib
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
-from . import (UNIT, SYMBOL, Genesis, KeyPair, LocalNetwork, Params, format_address,
+from . import (DECIMALS, UNIT, SYMBOL, Genesis, KeyPair, LocalNetwork, Params, format_address,
                parse_address, transfer)
 from .block import PREVOTE
 from .consensus import make_vote
@@ -30,7 +31,34 @@ DEFAULT_RPC = os.environ.get("REGAM_RPC", "http://127.0.0.1:26601")
 
 
 def _amount(v: int) -> str:
-    return f"{v / UNIT:,.4f} {SYMBOL}"
+    """French notation: spaces between thousands, comma before the decimals,
+    and no trailing zeros ("1 040 030 RGC", "12,5 RGC")."""
+    whole, frac = divmod(abs(v), UNIT)
+    text = f"{whole:,}".replace(",", " ")
+    if frac:
+        text += "," + f"{frac:0{DECIMALS}d}".rstrip("0")
+    return f"{'-' if v < 0 else ''}{text} {SYMBOL}"
+
+
+def _parse_amount(text: str) -> int:
+    """"12.5", "12,5" or "1 000" -> smallest units. Refuses what cannot be exact."""
+    try:
+        value = Decimal(text.replace(" ", "").replace(",", ".")) * UNIT
+    except InvalidOperation:
+        raise SystemExit(f"montant illisible : {text!r} (exemples : 100 ou 12,5)")
+    if value <= 0 or value != value.to_integral_value():
+        raise SystemExit(f"montant refusé : {text!r} (positif, {DECIMALS} décimales au plus)")
+    return int(value)
+
+
+def _local_ip() -> str | None:
+    """Address this machine uses to reach the Internet. No packet is sent."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("1.1.1.1", 80))
+            return s.getsockname()[0]
+    except OSError:
+        return None
 
 
 def demo() -> None:
@@ -225,8 +253,11 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
         print(f"RPC du nœud 1      :  http://127.0.0.1:{base_port + 1}")
 
 
-def invite(directory: str, host: str) -> None:
-    """Print the two commands that let another machine join this network."""
+def invite(directory: str, host: str | None) -> None:
+    """Print the commands that let another machine join this network."""
+    host = host or _local_ip()
+    if not host:
+        raise SystemExit("adresse publique introuvable : ajoute --host <adresse de ce serveur>")
     with open(os.path.join(directory, "genesis.json")) as f:
         genesis = f.read()
     peers = []
@@ -243,7 +274,10 @@ def invite(directory: str, host: str) -> None:
     Genesis.from_json(genesis)   # refuse to hand out a broken file
     blob = json.dumps({"genesis": genesis, "peers": peers}, separators=(",", ":")).encode()
     token = base64.urlsafe_b64encode(zlib.compress(blob, 9)).decode()
-    print("Sur l'autre machine, dans le dossier du code REGAM, colle ces deux lignes :\n")
+    print(f"Invitation pour rejoindre le réseau par {host} ({len(peers)} nœuds).\n")
+    print("Sur un autre serveur, en root :\n")
+    print(f"bash /opt/regam/deploy/join-server.sh {token}\n")
+    print("Sur un ordinateur, dans le dossier du code :\n")
     print(f"python3 -m regam join --home ~/regam-node --token {token}")
     print("python3 -m regam node --home ~/regam-node")
 
@@ -326,7 +360,7 @@ def send(rpc: str, key_path: str, to: str, amount: str, tip: int) -> None:
     kp = _load_key(key_path)
     status = _rpc(rpc, "/status")
     account = _rpc(rpc, f"/account/{format_address(kp.address)}")
-    value = int(Decimal(amount) * UNIT)
+    value = _parse_amount(amount)
     tx = transfer(kp, parse_address(to), value, account["pending_nonce"],
                   2 * int(status["base_fee"]) + tip, status["chain_id"], tip=tip)
     out = _rpc(rpc, "/tx", {"tx": tx.encode().hex()})
@@ -366,8 +400,8 @@ def main() -> None:
     i.add_argument("--public-status", action="store_true",
                    help="le nœud 1 sert sa page d'état en lecture seule sur toutes les interfaces")
     inv = sub.add_parser("invite", help="affiche la commande pour qu'une autre machine rejoigne")
-    inv.add_argument("--dir", default="testnet")
-    inv.add_argument("--host", required=True, help="adresse publique de cette machine")
+    inv.add_argument("--dir", default=os.environ.get("REGAM_DIR", "testnet"))
+    inv.add_argument("--host", help="adresse publique de cette machine (défaut : détectée)")
     j = sub.add_parser("join", help="crée un nœud observateur à partir d'une invitation")
     j.add_argument("--home", required=True)
     j.add_argument("--token", required=True)
@@ -376,11 +410,11 @@ def main() -> None:
     n = sub.add_parser("node", help="lance un nœud")
     n.add_argument("--home", required=True)
     n.add_argument("--genesis")
-    s = sub.add_parser("send", help="envoie des RGM")
+    s = sub.add_parser("send", help="envoie des RGC")
     s.add_argument("--rpc", default=DEFAULT_RPC)
     s.add_argument("--key", required=True, help="fichier de clé (ex. testnet/faucet.json)")
     s.add_argument("--to", required=True)
-    s.add_argument("--amount", required=True, help="en RGM, ex. 12.5")
+    s.add_argument("--amount", required=True, help="en RGC, ex. 100 ou 12,5")
     s.add_argument("--tip", type=int, default=0)
     st = sub.add_parser("status", help="état d'un nœud")
     st.add_argument("--rpc", default=DEFAULT_RPC)

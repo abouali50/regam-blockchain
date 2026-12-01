@@ -88,8 +88,9 @@ sed -e "s#@CODE_DIR@#$CODE_DIR#g" -e "s#@DATA_DIR@#$DATA_DIR#g" \
     "$CODE_DIR/deploy/regam-node@.service" > "$UNIT"
 cat > /usr/local/bin/regam <<WRAP
 #!/bin/sh
-# Raccourci : "regam status", "regam send ...", "regam invite ..."
+# Raccourci : "regam status", "regam send ...", "regam invite"
 export REGAM_RPC="\${REGAM_RPC:-http://127.0.0.1:$TX_PORT}"
+export REGAM_DIR="\${REGAM_DIR:-$DATA_DIR}"
 cd "$CODE_DIR" && exec python3 -m regam "\$@"
 WRAP
 chmod 755 /usr/local/bin/regam

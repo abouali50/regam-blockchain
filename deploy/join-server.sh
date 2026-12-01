@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# REGAM Blockchain - relie ce serveur a un reseau existant, comme noeud observateur.
+#
+#   bash deploy/join-server.sh <invitation>
+#
+# L'invitation est la longue ligne affichee par "regam invite" sur un serveur du reseau.
+# Le noeud observateur suit la chaine et verifie chaque bloc. Il n'ouvre aucun port vers
+# l'exterieur : il se connecte lui-meme aux noeuds du reseau.
+#
+#   REGAM_RESET=1 bash deploy/join-server.sh <invitation>   efface le noeud et recommence
+#   REGAM_P2P_PORT=27700 REGAM_RPC_PORT=27701 ...            si les ports 26700-26701 sont pris
+#
+# Sans invitation, le script met seulement a jour un noeud deja installe.
+set -euo pipefail
+
+CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DATA_DIR="${REGAM_OBSERVER_DATA:-/var/lib/regam-observer}"
+P2P_PORT="${REGAM_P2P_PORT:-26700}"
+RPC_PORT="${REGAM_RPC_PORT:-26701}"
+RUN_USER=regam
+UNIT=/etc/systemd/system/regam-observer.service
+TOKEN="${1:-}"
+
+step() { printf '\n== %s\n' "$*"; }
+die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }
+node_status() { (cd "$CODE_DIR" && python3 -m regam status --rpc "http://127.0.0.1:$RPC_PORT" 2>/dev/null) || true; }
+field() { node_status | sed -n "s/.*$1 \([0-9]*\).*/\1/p" | head -1; }
+
+[ "$(id -u)" = 0 ] || die "lance ce script en root"
+command -v systemctl >/dev/null || die "systemd est requis"
+command -v python3 >/dev/null || die "python3 est absent"
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
+  || die "Python 3.10 ou plus recent est requis (trouve : $(python3 -V 2>&1))"
+case "$CODE_DIR" in /root/*|/home/*) die "place le code hors de /root et /home (par exemple /opt/regam)";; esac
+
+step "1/4 Dependance Python : cryptography"
+if ! python3 -c 'import cryptography' 2>/dev/null; then
+  if command -v apt-get >/dev/null; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq python3-cryptography
+  elif command -v dnf >/dev/null; then
+    dnf install -y -q python3-cryptography
+  else
+    die "installe le paquet Python 'cryptography' puis relance"
+  fi
+fi
+python3 -c 'import cryptography; print("cryptography", cryptography.__version__)'
+
+step "2/4 Utilisateur systeme '$RUN_USER'"
+id "$RUN_USER" >/dev/null 2>&1 \
+  || useradd --system --no-create-home --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$RUN_USER"
+echo "ok"
+
+step "3/4 Noeud observateur"
+if [ "${REGAM_RESET:-0}" = 1 ] && [ -d "$DATA_DIR" ]; then
+  systemctl stop regam-observer 2>/dev/null || true
+  rm -rf "$DATA_DIR"
+  echo "ancien noeud efface"
+fi
+if [ ! -f "$DATA_DIR/config.json" ]; then
+  [ -n "$TOKEN" ] || die "donne l'invitation : bash deploy/join-server.sh <invitation>"
+  python3 - "$P2P_PORT" "$RPC_PORT" <<'PY' || die "ports deja utilises ; relance avec REGAM_P2P_PORT=27700 REGAM_RPC_PORT=27701 devant la commande"
+import socket, sys
+busy = []
+for port in map(int, sys.argv[1:]):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # only a live listener blocks
+    try:
+        s.bind(("127.0.0.1", port))
+    except OSError:
+        busy.append(port)
+    finally:
+        s.close()
+if busy:
+    print("ports occupes :", *busy)
+    sys.exit(1)
+PY
+  (cd "$CODE_DIR" && python3 -m regam join --home "$DATA_DIR" --token "$TOKEN" \
+      --p2p-port "$P2P_PORT" --rpc-port "$RPC_PORT")
+else
+  RPC_PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rpc_port"])' "$DATA_DIR/config.json")"
+  echo "noeud existant conserve ($DATA_DIR)"
+fi
+chown -R "$RUN_USER:$RUN_USER" "$DATA_DIR"
+
+step "4/4 Service et verification"
+sed -e "s#@CODE_DIR@#$CODE_DIR#g" -e "s#@DATA_DIR@#$DATA_DIR#g" \
+    "$CODE_DIR/deploy/regam-observer.service" > "$UNIT"
+if [ ! -e /usr/local/bin/regam ] || grep -q "regam-observer" /usr/local/bin/regam; then
+  cat > /usr/local/bin/regam <<WRAP
+#!/bin/sh
+# Raccourci vers le noeud observateur (regam-observer) : "regam status", "regam balance ..."
+export REGAM_RPC="\${REGAM_RPC:-http://127.0.0.1:$RPC_PORT}"
+cd "$CODE_DIR" && exec python3 -m regam "\$@"
+WRAP
+  chmod 755 /usr/local/bin/regam
+fi
+systemctl daemon-reload
+systemctl enable -q regam-observer
+systemctl restart regam-observer
+
+PEERS=""; H1=""; H2=""
+for _ in $(seq 1 20); do          # up to 40 s to connect and catch up
+  sleep 2
+  if ! systemctl is-active --quiet regam-observer; then
+    journalctl -u regam-observer -n 30 --no-pager || true
+    die "le noeud n'a pas demarre (voir les lignes ci-dessus)"
+  fi
+  PEERS="$(field pairs)"; H1="$(field hauteur)"
+  [ -n "$PEERS" ] && [ "$PEERS" -ge 1 ] && [ -n "$H1" ] && [ "$H1" -ge 1 ] && break
+done
+if [ -z "$PEERS" ] || [ "$PEERS" -lt 1 ]; then
+  journalctl -u regam-observer -n 15 --no-pager || true
+  die "aucun noeud du reseau n'a repondu : verifie que les ports P2P du reseau sont ouverts (pare-feu du serveur et de l'hebergeur)"
+fi
+sleep 6
+H2="$(field hauteur)"
+node_status
+if [ -z "$H1" ] || [ -z "$H2" ] || [ "$H2" -le "$H1" ]; then
+  die "connecte a $PEERS noeud(s) mais la chaine n'avance pas ici (hauteur $H1 puis $H2)"
+fi
+
+printf '\n==================================================================\n'
+printf ' NOEUD OBSERVATEUR RELIE AU RESEAU : %s noeuds connectes\n' "$PEERS"
+printf ' Hauteur %s -> %s en 6 secondes, chaque bloc verifie ici\n' "$H1" "$H2"
+printf ' Commandes : regam status\n'
+printf '             journalctl -u regam-observer -f\n'
+printf '==================================================================\n'

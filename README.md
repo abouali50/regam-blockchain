@@ -1,12 +1,12 @@
 # REGAM Blockchain
 
 Blockchain Proof-of-Stake à finalité immédiate, écrite de zéro en Python.
-Version 0.4.0 — le protocole complet, le réseau pair-à-pair chiffré et l'API RPC tournent et sont
+Version 0.4.1 — le protocole complet, le réseau pair-à-pair chiffré et l'API RPC tournent et sont
 testés sur un testnet local de 4 nœuds (voir « Limites » pour ce qui manque avant un mainnet).
 
 Auteur : Aziz Mernissi
 
-- Monnaie native : **RGM** (8 décimales), offre plafonnée à 1 000 000 000 RGM
+- Monnaie native : **REGAM Coin (RGC)**, 8 décimales, offre plafonnée à 1 000 000 000 RGC
 - `chain_id` : 7342
 - 1 dépendance : `cryptography` (Ed25519) ; Python 3.10 ou plus récent
 
@@ -61,7 +61,7 @@ Ensuite, sur le serveur :
 
 ```bash
 regam status
-regam send --key /var/lib/regam/faucet.json --to RG… --amount 5
+regam send --key /var/lib/regam/faucet.json --to RG… --amount 12,5
 journalctl -u regam-node@1 -f
 ```
 
@@ -69,15 +69,21 @@ journalctl -u regam-node@1 -f
 `http://<IP du serveur>:26601/`. Ce nœud est en lecture seule : il refuse les transactions,
 qui passent par l'API locale des autres nœuds.
 
-**Faire rejoindre une autre machine** (nœud observateur, à travers Internet) :
+**Faire rejoindre une autre machine** (nœud observateur, à travers Internet). Sur le serveur
+du réseau, `regam invite` affiche une invitation (une longue ligne). Puis, selon la machine :
 
 ```bash
-regam invite --dir /var/lib/regam --host <IP du serveur>     # sur le serveur
-python3 -m regam join --home ~/regam-node --token …          # sur l'autre machine
+bash /opt/regam/deploy/join-server.sh <invitation>           # autre serveur, en root
+python3 -m regam join --home ~/regam-node --token <invitation>   # ordinateur
 python3 -m regam node --home ~/regam-node
 ```
 
-L'invitation contient la genèse et les pairs épinglés à leur clé réseau, aucune clé privée.
+`deploy/join-server.sh` installe le nœud comme service `regam-observer`, isolé et plafonné
+comme les validateurs. Le nœud observateur suit la chaîne et vérifie chaque bloc ; il n'ouvre
+aucun port vers l'extérieur, il se connecte lui-même au réseau. L'invitation contient la genèse
+et les pairs épinglés à leur clé réseau, aucune clé privée.
+
+Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 RGC`.
 
 ## Protocole réseau chiffré
 

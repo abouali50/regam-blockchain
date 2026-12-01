@@ -58,8 +58,8 @@ footer { margin-top:24px; font-size:13px; color:var(--muted); overflow-wrap:anyw
     <div class="stat"><span class="label">Validateurs</span><b id="validators">—</b></div>
     <div class="stat"><span class="label">Nœuds connectés</span><b id="peers">—</b></div>
     <div class="stat"><span class="label">Transactions en attente</span><b id="mempool">—</b></div>
-    <div class="stat"><span class="label">Offre totale (RGM)</span><b id="supply">—</b></div>
-    <div class="stat"><span class="label">Brûlé (RGM)</span><b id="burned">—</b></div>
+    <div class="stat"><span class="label">Offre totale (RGC)</span><b id="supply">—</b></div>
+    <div class="stat"><span class="label">Brûlé (RGC)</span><b id="burned">—</b></div>
   </section>
   <h2>Derniers blocs</h2>
   <div class="scroll">

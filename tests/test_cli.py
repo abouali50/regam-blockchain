@@ -106,6 +106,9 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
     # a second machine joins from the invitation and follows the chain
     out = regam("invite", "--dir", net, "--host", "127.0.0.1").stdout
     token = re.search(r"--token (\S+)", out).group(1)
+    assert f"join-server.sh {token}" in out
+    auto = regam("invite", "--dir", net, check=False)     # without --host: detected, or a clear error
+    assert "join-server.sh" in auto.stdout if auto.returncode == 0 else "--host" in auto.stderr
     home = str(tmp_path / "observer")
     regam("join", "--home", home, "--token", token, "--p2p-port", str(base + 8),
           "--rpc-port", str(base + 9))
@@ -123,11 +126,15 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
     dest = regam("keygen").stdout.split()[2]
     env_rpc = f"http://127.0.0.1:{tx_port}"
     sent = regam("send", "--rpc", env_rpc, "--key", os.path.join(net, "faucet.json"),
-                 "--to", dest, "--amount", "12.5")
-    assert "envoyé" in sent.stdout
+                 "--to", dest, "--amount", "12,5")
+    assert "envoyé : 12,5 RGC" in sent.stdout
+    for bad in ("0", "-3", "abc", "0.000000001"):
+        refused = regam("send", "--rpc", env_rpc, "--key", os.path.join(net, "faucet.json"),
+                        "--to", dest, "--amount", bad, check=False)
+        assert refused.returncode != 0 and "montant" in refused.stderr
     wait_for(lambda: json.loads(get(base + 9, f"/account/{dest}")[2])["balance"] == "1250000000")
     shown = regam("balance", dest, "--rpc", f"http://127.0.0.1:{base + 9}").stdout
-    assert "12.5000 RGM" in shown
+    assert "solde 12,5 RGC" in shown
     # the read-only node refuses the CLI's transaction with a clear message
     refused = regam("send", "--rpc", f"http://127.0.0.1:{status_port}",
                     "--key", os.path.join(net, "faucet.json"), "--to", dest, "--amount", "1",

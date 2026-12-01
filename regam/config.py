@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .codec import Writer
 
-SYMBOL = "RGM"
+SYMBOL = "RGC"   # REGAM Coin
 DECIMALS = 8
 UNIT = 10 ** DECIMALS  # all amounts are integers in the smallest unit; no floats anywhere
 
