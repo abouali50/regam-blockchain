@@ -1,10 +1,11 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin (RGC)**. Version 0.5.0 — le code applique les règles du white paper v0.2 :
+**REGAM Coin (RGC)**. Version 0.6.0 — le code applique les règles du white paper v0.2 :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
-2 ans, frais fixes. Voir « Écarts avec le white paper » et « Limites » pour ce qui manque
-avant un mainnet.
+2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
+tourner plusieurs ensemble. Voir « Écarts avec le white paper » et « Limites » pour ce qui
+manque avant un mainnet.
 
 Auteur : Aziz Mernissi
 
@@ -56,9 +57,10 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 46 tests (dont 8 sur de vrais nœuds en localhost)
+python -m pytest            # 70 tests (dont 8 sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
+python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
 python -m regam keygen --out ma-cle.json
 ```
 
@@ -107,6 +109,67 @@ Le tirage est pondéré par le dépôt (une chance par tranche de 1 000 RGC, 100
 identité) et ne donne qu'un siège par identité. Si trop peu de candidats se présentent, le
 comité précédent garde ses sièges.
 
+## Shards
+
+Un shard est une chaîne à part entière, avec son comité et ses blocs. Plusieurs shards qui
+partagent la même monnaie traitent leurs transactions en même temps : c'est ce qui permet au
+débit de grandir avec le réseau au lieu de buter sur ce qu'une seule chaîne peut faire.
+
+**Où en est le code.** La chaîne est construite pour les shards, et le simulateur local en
+fait tourner plusieurs ensemble. Le testnet garde **un seul shard** : un vrai réseau à
+plusieurs shards demande encore les éléments listés plus bas.
+
+| Dans la chaîne | Règle |
+|---|---|
+| Shard d'un compte | décidé par son adresse ; un compte n'existe que sur son shard |
+| Genèse | une seule pour tout le réseau ; chaque shard démarre avec ses comptes et ses validateurs |
+| En-tête de bloc | numéro du shard, racine des reçus envoyés, racine des reçus crédités |
+| Votes | le numéro du shard est signé : un vote ne vaut que sur son shard |
+| Transactions | un compte n'est débité que sur son shard, donc aucune transaction ne peut être rejouée ailleurs |
+| Récompense | la récompense de bloc et la réserve de minage sont divisées par le nombre de shards : l'émission totale suit le même calendrier |
+| Minage et comité | chaque shard a ses tickets, son pool et son tirage |
+
+**Un transfert d'un shard à un autre** se fait en deux temps :
+
+1. sur le shard de l'expéditeur, le montant quitte son compte et le bloc inscrit un **reçu**
+   numéroté (qui, à qui, combien) ;
+2. sur le shard du destinataire, un bloc suivant présente ce reçu avec la preuve qu'il figure
+   dans un bloc **final** du shard d'origine, puis crédite le compte.
+
+Les reçus entre deux shards sont numérotés et crédités dans l'ordre : aucun ne peut être
+crédité deux fois, ni sauté, ni inventé. Entre les deux temps, les RGC sont « en route » et
+restent comptés : à tout moment, l'offre de tous les shards plus les reçus en route égale la
+genèse plus les RGC minés moins les RGC brûlés. Les tests le vérifient après chaque bloc.
+
+```bash
+python -m regam shards                          # 4 shards, 12 000 transactions, 20 % entre shards
+python -m regam shards --shards 8 --cross 50    # autre réglage
+```
+
+Le simulateur montre un transfert pas à pas, trois tentatives de fraude refusées, une mesure
+de débit et les vérifications comptables. Tout tourne dans un seul programme : un groupe de
+validateurs par shard, avec le vrai consensus, et un relais qui porte les reçus.
+
+**Ce qui manque pour un vrai réseau à plusieurs shards :**
+
+- **La chaîne de coordination.** Chaque shard doit savoir quels blocs des autres sont finals.
+  Dans le simulateur, un objet partagé joue ce rôle : il n'accepte un bloc qu'avec son
+  certificat de finalité, mais c'est le simulateur qui lui indique le comité de chaque shard.
+- **La répartition des validateurs.** Ici, un validateur valide le shard où vit son compte. Un
+  attaquant pourrait donc regrouper ses identités sur un seul shard : il faut un tirage au
+  sort qui les répartit et les fait tourner.
+- **La sécurité par shard.** Un comité de shard est plus petit que le comité d'une chaîne
+  unique. Avec N shards, corrompre un shard coûte environ N fois moins que corrompre tout
+  le réseau, sauf si la répartition aléatoire compense.
+- **Le transport des reçus** par le protocole réseau chiffré, d'un shard à l'autre.
+- **Les frais à l'arrivée.** Un transfert entre shards paie ses frais au départ ; le shard
+  d'arrivée le crédite sans rien recevoir. Ces frais devront être partagés, sinon un shard
+  peut être chargé à bas prix par les autres.
+- **Le passage d'un shard à plusieurs** sur une chaîne en marche (déplacer des comptes).
+
+Un nœud réel refuse donc une genèse à plusieurs shards : des RGC envoyés vers un autre shard
+n'arriveraient jamais.
+
 ## Installer sur un serveur
 
 En root, sur un serveur Linux avec systemd (Ubuntu, Debian…), une fois le code dans
@@ -126,7 +189,8 @@ Le script `deploy/install-vps.sh` :
 - vérifie que la chaîne avance, puis affiche l'adresse de la page en direct.
 
 Relancer la commande après un `git pull` met le code à jour en gardant la chaîne. Quand une
-version change les règles de la chaîne, le script le détecte et s'arrête sans rien modifier ;
+version change les règles de la chaîne (la genèse porte un numéro de format), le script le
+détecte et s'arrête sans rien modifier ;
 `REGAM_RESET=1 bash /opt/regam/deploy/install-vps.sh` efface alors la chaîne d'essai et
 repart d'une nouvelle genèse.
 
@@ -147,10 +211,15 @@ nœuds.
 du réseau, `regam invite` affiche une invitation (une longue ligne). Puis, selon la machine :
 
 ```bash
-bash /opt/regam/deploy/join-server.sh <invitation>               # autre serveur, en root
-python3 -m regam join --home ~/regam-node --token <invitation>   # ordinateur
+cd /opt/regam && git pull --ff-only && bash deploy/join-server.sh <invitation>   # autre serveur, en root
+python3 -m regam join --home ~/regam-node --token <invitation>                   # ordinateur
 python3 -m regam node --home ~/regam-node
 ```
+
+La ligne pour un autre serveur met d'abord son code à jour (`git pull`), pour que les deux
+serveurs tournent sur la même version ; `regam invite` l'affiche toute prête. Une invitation
+d'une autre version que le code du serveur est refusée avec la marche à suivre, sans rien
+modifier.
 
 `deploy/join-server.sh` installe le nœud comme service `regam-observer`, isolé et plafonné
 comme les validateurs. Le nœud observateur suit la chaîne et vérifie chaque bloc ; il n'ouvre
@@ -184,8 +253,11 @@ en l'écrivant, à reporter dans le white paper.
    validateurs fixe ce minimum à 4.
 6. **Pas encore dans le code** : groupes de minage, gouvernance par vote (les paramètres sont
    fixés à la genèse), chiffrement du Hidden Mode (les transactions portent déjà le champ
-   `payload_type`), points de contrôle pour nœuds légers, élagage de l'état, shards.
+   `payload_type`), points de contrôle pour nœuds légers, élagage de l'état.
 7. **Ticker.** Le white paper signale que « RGC » est déjà utilisé par d'autres projets.
+8. **Shards.** Le white paper v0.2 n'en parle pas. Le code y est préparé (section « Shards ») ;
+   la chaîne de coordination, la répartition des validateurs et la sécurité par shard restent
+   à décrire dans le white paper avant d'être construites.
 
 ## Protocole réseau chiffré
 
@@ -219,6 +291,8 @@ reste protégé par les signatures vérifiées à l'arrivée de chaque message.
 | Racine d'état recalculée sur tout l'état | chaînes naïves | Arbre de Merkle à 65 536 compartiments mis à jour seulement pour les comptes modifiés. |
 | Malléabilité des transactions | Bitcoin avant SegWit | L'identifiant d'une transaction ne dépend pas de la signature ; signatures Ed25519 déterministes. |
 | Rejeu d'une transaction sur une autre chaîne | Ethereum / Ethereum Classic 2016 | `chain_id` dans chaque signature + compteur strictement séquentiel par compte. |
+| Débit plafonné par une chaîne unique | Bitcoin, Ethereum | Chaîne construite pour les shards : comptes répartis par adresse, transferts entre shards par reçus numérotés et prouvés. |
+| Fonds créés ou perdus sur un pont entre chaînes | ponts inter-chaînes | Un reçu n'est crédité qu'avec la preuve d'un bloc final, une seule fois et dans l'ordre ; les RGC en route restent comptés. |
 | Deux listes de transactions pour une même racine | Bitcoin CVE-2012-2459 | Merkle avec séparation feuille/nœud, jamais de duplication du dernier élément. |
 | Fonds envoyés à une adresse mal tapée | Bitcoin, Ethereum | Adresse avec somme de contrôle de 4 octets, vérifiée avant toute signature. |
 | Comptes vides qui gonflent l'état | Ethereum 2016 | Les comptes vides sont supprimés automatiquement. |
@@ -237,7 +311,9 @@ regam/
   crypto.py       BLAKE2b-256, Ed25519, adresses, arbres de Merkle
   transaction.py  transfert, dépôt, retrait, ticket de minage
   polw.py         puzzle du minage léger (résolution, vérification)
-  state.py        comptes, dépôts, déblocages, époques, pool des mineurs, tirage du comité
+  shard.py        shard d'un compte, reçus des transferts entre shards et leurs preuves
+  state.py        comptes, dépôts, déblocages, époques, pool des mineurs, tirage du comité,
+                  reçus envoyés et crédités
   executor.py     planification en vagues sans conflit
   block.py        bloc, vote, certificat de finalité, proposition
   consensus.py    quorum des 2/3, choix du proposeur
@@ -252,8 +328,9 @@ regam/
   rpc.py          API HTTP JSON
   webpage.py      page d'état en direct servie par le nœud
   network.py      réseau simulé dans un processus (démo, benchmark, tests rapides)
+  multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus
 deploy/           installation sur serveur (scripts + services systemd)
-tests/            46 tests
+tests/            70 tests
 ```
 
 Vie d'un bloc : le proposeur du tour (tiré au sort dans le comité) assemble le bloc →
@@ -283,6 +360,22 @@ Le goulot du débit est la vérification des signatures ; elle est répartie sur
 donc le débit monte avec la machine. Sur le réseau, un bloc est produit toutes les 2 secondes
 quelle que soit la machine : c'est la règle, pas une limite.
 
+Simulateur multi-shards, même machine : 12 000 transferts, 4 validateurs par shard.
+
+| Mesure | Résultat |
+|---|---|
+| Les 12 000 transferts sur un seul shard | 9 000 à 11 000 tx/s |
+| 4 shards, 20 % des transferts entre shards (somme des shards) | 35 000 à 40 000 tx/s, soit ×3,5 à ×4 |
+| 4 shards, tous les transferts entre shards | 27 000 à 30 000 tx/s, soit ×2,5 à ×3,3 |
+| 8 shards, 20 % des transferts entre shards | ≈ 70 000 tx/s |
+| Délai d'un transfert entre shards | crédité au bloc suivant (2 blocs si plus de 2 000 reçus attendent) |
+
+Ces chiffres additionnent les débits des shards, chacun chronométré à part, comme si chaque
+shard avait ses propres machines. Ils viennent d'une simulation sur une seule machine et
+varient d'un essai à l'autre : ils montrent que le débit suit le nombre de shards et ce que
+coûte un transfert entre shards (un débit d'un côté, un crédit avec preuve de l'autre), pas ce
+qu'un réseau réel atteindra.
+
 ## Limites actuelles
 
 - **Consensus jamais essayé entre machines distantes.** Un nœud observateur a suivi et vérifié
@@ -309,12 +402,15 @@ quelle que soit la machine : c'est la règle, pas une limite.
 - Le proposeur est connu un bloc à l'avance ; un proposeur qui publie deux blocs n'est pas
   encore puni ; une identité exclue ne peut pas revenir.
 - Redémarrage = relecture de toute la chaîne (pas d'instantanés d'état).
+- **Shards : simulés seulement.** Le réseau réel tourne sur un seul shard ; voir la section
+  « Shards » pour ce qui manque.
 - **Aucun audit de sécurité.** Ne pas y placer de valeur réelle en l'état.
 
 ## Suite
 
-1. Préparation des shards et simulateur local multi-shards
-2. Validateurs répartis sur plusieurs serveurs ; limitation de débit, découverte de pairs
+1. Validateurs répartis sur plusieurs serveurs ; limitation de débit, découverte de pairs
+2. Shards sur le réseau réel : chaîne de coordination, répartition aléatoire des validateurs,
+   transport des reçus
 3. Groupes de minage ; puzzle bon marché à vérifier
 4. Gouvernance par vote des détenteurs de dépôts
 5. Hidden Mode au niveau transaction

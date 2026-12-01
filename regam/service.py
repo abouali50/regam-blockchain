@@ -45,6 +45,10 @@ class NodeService:
                  timing: Timing | None = None, name: str = "", log=None,
                  allowed_peers=None, max_peers: int = 64, rpc_allow_tx: bool = True,
                  mine: bool = True) -> None:
+        if genesis.params.shard_count != 1:
+            # Receipts between shards are not carried by the network protocol yet:
+            # coins sent to another shard would never arrive.
+            raise ValueError("this version runs several shards in the local simulator only")
         store = sign_path = None
         node_key = noise.generate_key()   # used as is when the node has no home directory
         if home:

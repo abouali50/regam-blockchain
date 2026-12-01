@@ -131,7 +131,8 @@ async function tick() {
     $('supply').textContent = amount(st.total_supply);
     $('minted').textContent = amount(st.minted, 2);
     $('burned').textContent = amount(st.burned, 4);
-    $('footer').textContent = 'Réseau ' + st.chain_id + ' · genèse ' + st.genesis_hash;
+    $('footer').textContent = 'Réseau ' + st.chain_id + ' · shard ' + (st.shard + 1) + ' sur ' +
+      st.shards + ' · genèse ' + st.genesis_hash;
     const wanted = [];
     for (let h = st.height; h > Math.max(0, st.height - KEEP); h--) if (!blocks.has(h)) wanted.push(h);
     const fresh = await Promise.all(wanted.map(h => fetch('/block/' + h).then(r => r.ok ? r.json() : null)));

@@ -1,6 +1,6 @@
 """Command line:  python -m regam <commande>
 
-  demo, bench                 essais locaux, sans réseau
+  demo, bench, shards         essais locaux, sans réseau
   init, node, invite, join    créer un réseau, lancer un nœud, relier une autre machine
   keygen, status, balance     clés et consultation
   send, stake, unstake, mine  envoyer des RGC, déposer, retirer, miner un ticket
@@ -21,8 +21,10 @@ import urllib.request
 import zlib
 from decimal import Decimal, InvalidOperation
 
-from . import (DECIMALS, UNIT, SYMBOL, Genesis, KeyPair, LocalNetwork, Params, format_address,
-               parse_address, transfer)
+from dataclasses import replace
+
+from . import (DECIMALS, UNIT, SYMBOL, BlockError, Genesis, GenesisFormatError, KeyPair,
+               LocalNetwork, Params, format_address, parse_address, transfer)
 from . import noise, polw
 from .block import PREVOTE
 from .config import YEAR_BLOCKS, block_reward
@@ -30,7 +32,9 @@ from .consensus import make_vote
 from .crypto import h
 from .driver import Timing
 from .executor import parallelism
+from .multishard import ShardedNetwork, keys_on_shard, run_load, try_submit
 from .service import NodeService, load_or_create_node_key
+from .shard import Inbound
 from .transaction import Transaction, stake, ticket, unstake
 
 
@@ -62,7 +66,16 @@ _FR = {
     "this node is read-only; submit transactions to another node":
         "ce nœud est en lecture seule ; envoie la transaction à un autre nœud",
     "no such block": "ce bloc n'existe pas",
+    "the sender's account lives on another shard":
+        "le compte de l'expéditeur vit sur un autre shard",
 }
+
+def _other_version(e: GenesisFormatError, what: str) -> str:
+    if e.newer:
+        return (f"{what} vient d'une version plus récente de REGAM : mets à jour le code de "
+                f"cette machine (git pull), puis recommence")
+    return (f"{what} vient d'une ancienne version de REGAM, dont les règles diffèrent : "
+            f"elle ne peut pas être reprise par cette version")
 
 
 def _fr(message) -> str:
@@ -77,6 +90,11 @@ def _amount(v: int) -> str:
     if frac:
         text += "," + f"{frac:0{DECIMALS}d}".rstrip("0")
     return f"{'-' if v < 0 else ''}{text} {SYMBOL}"
+
+
+def _count(v: float) -> str:
+    """A whole number the French way: 12 000."""
+    return f"{round(v):,}".replace(",", " ")
 
 
 def _parse_amount(text: str) -> int:
@@ -189,7 +207,8 @@ def demo() -> None:
     height = chain.height + 1
     before = st.get(cheater.address).stake
     for label in (b"A", b"B"):
-        net.broadcast_vote(make_vote(cheater, chain_id, height, 0, PREVOTE, h(b"regam/demo", label)))
+        net.broadcast_vote(make_vote(cheater, chain_id, 0, height, 0, PREVOTE,
+                                     h(b"regam/demo", label)))
     net.step()
     net.step()   # the proof is included in the block after the offence
     acc = st.get(cheater.address)
@@ -245,6 +264,99 @@ def bench(n_txs: int, n_validators: int, block_size: int) -> None:
     print(f"  débit mesuré, tout le réseau simulé    : {len(txs) / total:8.0f} tx/s")
     print(f"  équivalent par nœud (temps ÷ {n})        : {len(txs) / (total / n):8.0f} tx/s")
     print(f"  parallélisme disponible (tx par vague) : {sum(par) / len(par):8.1f}")
+
+
+def shards(n_shards: int, n_validators: int, n_txs: int, cross: float, block_size: int) -> None:
+    """Local simulation of a network cut into several shards."""
+    if n_shards < 2:
+        raise SystemExit("il faut au moins 2 shards (exemple : --shards 4)")
+    if n_validators < 1 or n_txs < 1 or not 0 <= cross <= 100:
+        raise SystemExit("valeurs refusées : au moins 1 validateur, 1 transaction, "
+                         "et --cross entre 0 et 100")
+    print(f"REGAM — simulateur multi-shards : {n_shards} shards, "
+          f"{n_validators} validateurs par shard, une seule monnaie")
+    print("Tout tourne sur cette machine, dans un seul programme.\n")
+
+    alice = keys_on_shard(0, 1, n_shards)[0]
+    bob = keys_on_shard(n_shards - 1, 1, n_shards)[0]
+    net = ShardedNetwork.create(n_shards, n_validators, {alice.address: 1_000 * UNIT},
+                                Params(committee_min=n_validators))
+    p = net.params
+    fee = p.base_fee * p.max_fee_multiplier
+
+    def situation(label: str) -> None:
+        print(f"   {label} : alice {_amount(net.account(alice.address).balance)}   "
+              f"bob {_amount(net.account(bob.address).balance)}   "
+              f"en route entre les shards {_amount(net.in_flight())}")
+
+    print("1) Un transfert d'un shard à un autre")
+    print(f"   alice vit sur le shard 1, bob sur le shard {n_shards} : c'est l'adresse d'un "
+          f"compte qui décide de son shard")
+    situation("avant ")
+    net.submit(transfer(alice, bob.address, 100 * UNIT, 0, fee, p.chain_id))
+    sent_at = net.step()[0][0].header.height
+    proven = net.chain(0).outgoing_receipts(sent_at)[0]   # the receipt, with its proof
+    print(f"   shard 1, bloc #{sent_at} : alice est débitée ; le reçu n° "
+          f"{proven.receipt.seq} part vers le shard {n_shards}")
+    situation("ensuite")
+    block = net.step()[n_shards - 1][0]
+    print(f"   shard {n_shards}, bloc #{block.header.height} : le reçu est vérifié "
+          f"(il figure bien dans un bloc final du shard 1), puis crédité")
+    situation("après ")
+
+    print("\n2) Sécurité des transferts entre shards")
+    target = net.shards[n_shards - 1].nodes[0]
+    again = target.submit_inbound(proven)
+    print("   le même reçu présenté une deuxième fois :",
+          "accepté" if again else "refusé (déjà crédité, chaque reçu a son numéro)")
+    forged = Inbound(replace(proven.receipt, seq=1, amount=1_000_000 * UNIT),
+                     proven.source_height, proven.proof)
+    try:
+        target.submit_inbound(forged)
+        verdict = "accepté"
+    except BlockError:
+        verdict = "refusé (il ne figure dans aucun bloc final du shard 1)"
+    print("   un reçu fabriqué d'un million de RGC      :", verdict)
+    stray = transfer(alice, bob.address, UNIT, 1, fee, p.chain_id)
+    reason = try_submit(net.shards[1].nodes[0], stray)      # shard 2 is never alice's
+    print("   une transaction d'alice envoyée à un autre shard :",
+          f"refusée ({_fr(reason)})" if reason else "acceptée")
+
+    print(f"\n3) Débit : {_count(n_txs)} transactions, dont {cross:g} % vers un autre shard")
+    print("   préparation et signature des transactions…", flush=True)
+    alone = run_load(1, n_validators, n_txs, 0, block_size)
+    res = run_load(n_shards, n_validators, n_txs, cross, block_size)
+    print("   shard   comptes   transactions   vers un autre shard   reçus crédités     tx/s")
+    for row in res["rows"]:
+        print(f"   {row['shard'] + 1:>5}   {_count(row['accounts']):>7}   "
+              f"{_count(row['txs']):>12}   {_count(row['outgoing']):>19}   "
+              f"{_count(row['credited']):>14}   {_count(row['tps']):>6}")
+    ratio = res["tps_sum"] / alone["tps_sum"] if alone["tps_sum"] else 0.0
+    print(f"   les mêmes transactions sur un seul shard : {_count(alone['tps_sum']):>7} tx/s")
+    print(f"   sur {n_shards} shards (somme des shards)          : {_count(res['tps_sum']):>7} tx/s"
+          f"   soit environ ×{ratio:.1f}".replace(".", ","))
+    if res["cross"]:
+        print(f"   un transfert entre shards est crédité {res['delay_mean']:.1f}".replace(".", ",")
+              + f" bloc après son départ en moyenne (au plus {res['delay_max']})")
+    print("   Lecture : chaque shard est chronométré à part, par nœud, puis les débits sont")
+    print("   additionnés, comme si chaque shard avait ses propres machines. C'est une")
+    print("   simulation sur une seule machine : les chiffres varient d'un essai à l'autre")
+    print("   et ne remplacent pas une mesure sur un vrai réseau.")
+
+    print("\n4) Vérifications sur tous les shards")
+    first, audit = net.audit(), res["audit"]
+
+    def both(key: str) -> bool:
+        return bool(first[key] and audit[key])
+
+    print(f"   aucun RGC créé ni perdu (offre des shards + reçus en route = "
+          f"genèse + minés − brûlés) : {both('supply_conserved')}")
+    print(f"   chaque reçu crédité une seule fois, dans l'ordre : {both('receipts_exact')}")
+    print(f"   comptabilité exacte dans chaque shard : {both('shards_balanced')}")
+    print(f"   les nœuds d'un même shard ont la même racine d'état : {both('nodes_agree')}")
+    if not all(both(k) for k in ("supply_conserved", "receipts_exact", "shards_balanced",
+                                 "nodes_agree")):
+        raise SystemExit("une vérification a échoué")
 
 
 def keygen(out: str | None = None) -> None:
@@ -390,12 +502,16 @@ def invite(directory: str, host: str | None) -> None:
         peers.append(f"{noise.public_bytes(node_key).hex()}@{host}:{port}")
     if not peers:
         raise SystemExit(f"aucun nœud trouvé dans {directory}")
-    Genesis.from_json(genesis)   # refuse to hand out a broken file
+    try:
+        Genesis.from_json(genesis)   # refuse to hand out a broken file
+    except GenesisFormatError as e:
+        raise SystemExit(_other_version(e, "cette chaîne"))
     blob = json.dumps({"genesis": genesis, "peers": peers}, separators=(",", ":")).encode()
     token = base64.urlsafe_b64encode(zlib.compress(blob, 9)).decode()
     print(f"Invitation pour rejoindre le réseau par {host} ({len(peers)} nœuds).\n")
-    print("Sur un autre serveur, en root :\n")
-    print(f"bash /opt/regam/deploy/join-server.sh {token}\n")
+    # The other server first brings its code to this version, then joins.
+    print("Sur un autre serveur, en root (une seule ligne, à copier en entier) :\n")
+    print(f"cd /opt/regam && git pull --ff-only && bash deploy/join-server.sh {token}\n")
     print("Sur un ordinateur, dans le dossier du code :\n")
     print(f"python3 -m regam join --home ~/regam-node --token {token}")
     print("python3 -m regam node --home ~/regam-node")
@@ -409,6 +525,14 @@ def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
     try:
         data = json.loads(zlib.decompress(base64.urlsafe_b64decode(token.strip())))
         genesis = Genesis.from_json(data["genesis"])
+    except GenesisFormatError as e:
+        if e.newer:
+            raise SystemExit(_other_version(e, "cette invitation"))
+        raise SystemExit("cette invitation vient d'une ancienne version de REGAM : mets le code "
+                         "à jour sur le serveur du réseau, puis refais-y « regam invite »")
+    except Exception:
+        raise SystemExit("invitation illisible : recopie la ligne entière, sans coupure")
+    try:
         peers = [str(p) for p in data["peers"]]
         for entry in peers:
             pinned, _, addr = entry.rpartition("@")
@@ -439,7 +563,13 @@ def run_node(home: str, genesis_path: str | None) -> None:
         if not os.path.exists(genesis_path):
             genesis_path = os.path.join(os.path.dirname(home), "genesis.json")
     with open(genesis_path) as f:
-        genesis = Genesis.from_json(f.read())
+        try:
+            genesis = Genesis.from_json(f.read())
+        except GenesisFormatError as e:
+            raise SystemExit(_other_version(e, "cette chaîne"))
+    if genesis.params.shard_count != 1:
+        raise SystemExit("cette version ne fait tourner plusieurs shards que dans le simulateur "
+                         "local (regam shards) : un nœud réel demande une chaîne à un seul shard")
     key_path = os.path.join(home, "key.json")
     key = _load_key(key_path) if os.path.exists(key_path) else None
     peers = []
@@ -577,6 +707,13 @@ def main() -> None:
     b.add_argument("--txs", type=int, default=20_000)
     b.add_argument("--validators", type=int, default=4)
     b.add_argument("--block-size", type=int, default=5_000)
+    sh = sub.add_parser("shards", help="simulateur local : plusieurs shards, transferts entre eux")
+    sh.add_argument("--shards", type=int, default=4)
+    sh.add_argument("--validators", type=int, default=4, help="validateurs par shard")
+    sh.add_argument("--txs", type=int, default=12_000)
+    sh.add_argument("--cross", type=float, default=20,
+                    help="pourcentage de transferts vers un autre shard")
+    sh.add_argument("--block-size", type=int, default=5_000)
     kg = sub.add_parser("keygen", help="génère une paire de clés")
     kg.add_argument("--out", help="enregistre la clé dans ce fichier au lieu de l'afficher")
     i = sub.add_parser("init", help="crée un réseau : genèse, clés et config des nœuds")
@@ -626,6 +763,8 @@ def main() -> None:
         demo()
     elif args.cmd == "bench":
         bench(args.txs, args.validators, args.block_size)
+    elif args.cmd == "shards":
+        shards(args.shards, args.validators, args.txs, args.cross, args.block_size)
     elif args.cmd == "keygen":
         keygen(args.out)
     elif args.cmd == "init":

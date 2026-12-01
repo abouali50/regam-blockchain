@@ -56,17 +56,23 @@ id "$RUN_USER" >/dev/null 2>&1 \
 echo "ok"
 
 step "3/4 Noeud observateur"
-if [ "${REGAM_RESET:-0}" = 1 ] && [ -d "$DATA_DIR" ]; then
-  systemctl stop regam-observer 2>/dev/null || true
-  rm -rf "$DATA_DIR"
-  echo "ancien noeud efface"
-fi
-if [ -n "$TOKEN" ] && [ -f "$DATA_DIR/genesis.json" ]; then
-  # An invitation to another chain than the one this node follows replaces the node.
-  case "$(python3 - "$TOKEN" "$DATA_DIR/genesis.json" <<'PY'
+VERDICT=""
+if [ -n "$TOKEN" ]; then
+  # The invitation is checked before anything installed here is touched.
+  VERDICT="$(cd "$CODE_DIR" && python3 - "$TOKEN" "$DATA_DIR/genesis.json" <<'PY'
 import base64, json, sys, zlib
+from regam import Genesis, GenesisFormatError
 try:
-    invited = json.loads(json.loads(zlib.decompress(base64.urlsafe_b64decode(sys.argv[1].strip())))["genesis"])
+    text = json.loads(zlib.decompress(base64.urlsafe_b64decode(sys.argv[1].strip())))["genesis"]
+    invited = json.loads(text)
+except Exception:
+    print("unreadable")
+    raise SystemExit
+try:
+    Genesis.from_json(text)
+except GenesisFormatError as e:
+    print("newer" if e.newer else "old")
+    raise SystemExit
 except Exception:
     print("unreadable")
     raise SystemExit
@@ -74,16 +80,28 @@ try:
     current = json.load(open(sys.argv[2]))
 except Exception:
     current = None
-print("same" if invited == current else "other")
+print("new" if current is None else "same" if invited == current else "other")
 PY
-)" in
-    other)
-      systemctl stop regam-observer 2>/dev/null || true
-      rm -rf "$DATA_DIR"
-      echo "ce noeud suivait une autre chaine : il est remplace par celle de l'invitation" ;;
+)" || VERDICT="unreadable"
+  case "$VERDICT" in
     unreadable)
-      die "invitation illisible : recopie la ligne entiere, sans coupure" ;;
+      die "invitation illisible : recopie la ligne entiere, sans coupure. Rien n'a ete modifie." ;;
+    old)
+      die "cette invitation vient d'une ancienne version de REGAM. Sur le serveur du reseau, mets le code a jour (git pull puis install-vps.sh), refais 'regam invite' et colle ici la nouvelle ligne. Rien n'a ete modifie." ;;
+    newer)
+      die "cette invitation vient d'une version plus recente de REGAM que le code de ce serveur. Mets d'abord ce serveur a jour : cd $CODE_DIR && git pull   puis recolle la meme ligne. Rien n'a ete modifie." ;;
   esac
+fi
+if [ "${REGAM_RESET:-0}" = 1 ] && [ -d "$DATA_DIR" ]; then
+  systemctl stop regam-observer 2>/dev/null || true
+  rm -rf "$DATA_DIR"
+  echo "ancien noeud efface"
+fi
+if [ "$VERDICT" = other ] && [ -d "$DATA_DIR" ]; then
+  # An invitation to another chain than the one this node follows replaces the node.
+  systemctl stop regam-observer 2>/dev/null || true
+  rm -rf "$DATA_DIR"
+  echo "ce noeud suivait une autre chaine : il est remplace par celle de l'invitation"
 fi
 if [ ! -f "$DATA_DIR/config.json" ]; then
   [ -n "$TOKEN" ] || die "donne l'invitation : bash deploy/join-server.sh <invitation>"

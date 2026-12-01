@@ -133,6 +133,21 @@ def merkle_proof(leaves: list[bytes], index: int) -> list[tuple[bytes, bool]]:
     return proof
 
 
+def merkle_proofs(leaves: list[bytes]) -> list[list[tuple[bytes, bool]]]:
+    """The inclusion proof of every leaf, building the tree only once."""
+    levels = _levels(leaves)[:-1] if leaves else []
+    out = []
+    for index in range(len(leaves)):
+        proof = []
+        for level in levels:
+            sib = index ^ 1
+            if sib < len(level):
+                proof.append((level[sib], sib < index))
+            index //= 2
+        out.append(proof)
+    return out
+
+
 def verify_merkle_proof(leaf: bytes, proof: list[tuple[bytes, bool]], root: bytes) -> bool:
     cur = leaf_hash(leaf)
     for sibling, is_left in proof:

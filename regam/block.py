@@ -6,6 +6,7 @@ from functools import cached_property
 
 from .codec import CodecError, Reader, Writer
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, merkle_root
+from .shard import Inbound
 from .transaction import TICKET, Transaction
 
 NIL = ZERO_HASH          # a vote for "no block this round"
@@ -15,11 +16,14 @@ PREVOTE, PRECOMMIT = 1, 2
 @dataclass(frozen=True)
 class Header:
     chain_id: int
+    shard_id: int             # which shard of the network this block belongs to
     height: int
     parent_hash: bytes
     tx_root: bytes
     ticket_root: bytes        # Merkle root of the mining tickets carried by the block
     evidence_root: bytes
+    receipt_root: bytes       # receipts this block sends to other shards
+    inbound_root: bytes       # receipts from other shards this block credits
     state_root: bytes
     timestamp_ms: int
     proposer: bytes
@@ -28,8 +32,9 @@ class Header:
 
     def encode(self) -> bytes:
         w = Writer()
-        w.u32(self.chain_id).u64(self.height).raw(self.parent_hash).raw(self.tx_root)
-        w.raw(self.ticket_root).raw(self.evidence_root).raw(self.state_root)
+        w.u32(self.chain_id).u32(self.shard_id).u64(self.height)
+        w.raw(self.parent_hash).raw(self.tx_root).raw(self.ticket_root).raw(self.evidence_root)
+        w.raw(self.receipt_root).raw(self.inbound_root).raw(self.state_root)
         w.u64(self.timestamp_ms)
         w.raw(self.proposer).u64(self.base_fee).u32(self.tx_count)
         return w.done()
@@ -37,8 +42,9 @@ class Header:
     @classmethod
     def decode(cls, data: bytes) -> "Header":
         r = Reader(data)
-        hdr = cls(r.u32(), r.u64(), r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN),
-                  r.raw(HASH_LEN), r.raw(HASH_LEN), r.u64(), r.raw(ADDR_LEN), r.u64(), r.u32())
+        hdr = cls(r.u32(), r.u32(), r.u64(), r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN),
+                  r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN),
+                  r.u64(), r.raw(ADDR_LEN), r.u64(), r.u32())
         r.end()
         return hdr
 
@@ -47,14 +53,18 @@ class Header:
         return h(b"regam/header", self.encode())
 
 
-def vote_hash(chain_id: int, height: int, round_: int, kind: int, block_hash: bytes) -> bytes:
-    w = Writer().u32(chain_id).u64(height).u32(round_).u8(kind).raw(block_hash)
+def vote_hash(chain_id: int, shard_id: int, height: int, round_: int, kind: int,
+              block_hash: bytes) -> bytes:
+    # The shard is signed too: a vote "for no block" would otherwise be valid on
+    # every shard where the same validator sits.
+    w = Writer().u32(chain_id).u32(shard_id).u64(height).u32(round_).u8(kind).raw(block_hash)
     return h(b"regam/vote", w.done())
 
 
 @dataclass(frozen=True)
 class Vote:
     chain_id: int
+    shard_id: int
     height: int
     round: int
     kind: int
@@ -64,21 +74,22 @@ class Vote:
 
     @cached_property
     def sign_hash(self) -> bytes:
-        return vote_hash(self.chain_id, self.height, self.round, self.kind, self.block_hash)
+        return vote_hash(self.chain_id, self.shard_id, self.height, self.round, self.kind,
+                         self.block_hash)
 
     def encode(self) -> bytes:
-        w = Writer().u32(self.chain_id).u64(self.height).u32(self.round).u8(self.kind)
-        return w.raw(self.block_hash).raw(self.validator).raw(self.signature).done()
+        w = Writer().u32(self.chain_id).u32(self.shard_id).u64(self.height).u32(self.round)
+        return w.u8(self.kind).raw(self.block_hash).raw(self.validator).raw(self.signature).done()
 
     @classmethod
     def read(cls, r: Reader) -> "Vote":
-        return cls(r.u32(), r.u64(), r.u32(), r.u8(), r.raw(HASH_LEN),
+        return cls(r.u32(), r.u32(), r.u64(), r.u32(), r.u8(), r.raw(HASH_LEN),
                    r.raw(ADDR_LEN), r.raw(64))
 
 
 @dataclass(frozen=True)
 class Evidence:
-    """Two different votes signed by one validator for the same height/round/step."""
+    """Two different votes signed by one validator for the same shard/height/round/step."""
     vote_a: Vote
     vote_b: Vote
 
@@ -98,6 +109,7 @@ class Block:
     header: Header
     txs: tuple
     evidence: tuple = ()
+    inbound: tuple = ()       # receipts from other shards, credited before the transactions
 
     @property
     def hash(self) -> bytes:
@@ -115,6 +127,10 @@ class Block:
     def evidence_root(evidence) -> bytes:
         return merkle_root([ev.encode() for ev in evidence])
 
+    @staticmethod
+    def inbound_root(inbound) -> bytes:
+        return merkle_root([i.encode() for i in inbound])
+
     def encode(self) -> bytes:
         w = Writer().var(self.header.encode()).u32(len(self.txs))
         for tx in self.txs:
@@ -122,6 +138,9 @@ class Block:
         w.u32(len(self.evidence))
         for ev in self.evidence:
             w.var(ev.encode())
+        w.u32(len(self.inbound))
+        for inb in self.inbound:
+            w.var(inb.encode())
         return w.done()
 
     @classmethod
@@ -130,8 +149,9 @@ class Block:
         header = Header.decode(r.var())
         txs = tuple(Transaction.decode(r.var()) for _ in range(r.u32()))
         evidence = tuple(Evidence.decode(r.var()) for _ in range(r.u32()))
+        inbound = tuple(Inbound.decode(r.var()) for _ in range(r.u32()))
         r.end()
-        return cls(header, txs, evidence)
+        return cls(header, txs, evidence, inbound)
 
 
 @dataclass(frozen=True)

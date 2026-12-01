@@ -7,10 +7,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
 from .block import Block, Commit, Evidence, Header
-from .config import Params, epoch_of, is_epoch_start
+from .config import CHAIN_FORMAT, MAX_SHARDS, Params, epoch_of, is_epoch_start
 from .consensus import ConsensusError, is_equivocation, verify_commit
 from .crypto import (EMPTY_ROOT, ZERO_ADDR, address_from_pub, format_address, h,
                      parse_address, verify)
+from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx
 from .storage import MemoryStore
 from .transaction import TICKET, Transaction, TxError
@@ -18,6 +19,16 @@ from .transaction import TICKET, Transaction, TxError
 
 class BlockError(Exception):
     pass
+
+
+class GenesisFormatError(ValueError):
+    """The genesis file was written by a version whose chain rules differ.
+    `newer` tells whether that version is more recent than this code."""
+
+    def __init__(self, found) -> None:
+        super().__init__("this genesis was written by another version of REGAM, "
+                         "whose chain rules differ")
+        self.newer = isinstance(found, int) and found > CHAIN_FORMAT
 
 
 # Signature checks are independent of each other and the crypto library releases
@@ -38,6 +49,9 @@ class Genesis:
     the cliff and released linearly until the end. `validators` are the first
     committee, with their locked deposits. Everything else (60 % of the supply
     by default) can only be created later by block rewards.
+
+    One genesis describes the whole network. With several shards, each shard
+    starts with the accounts and the validators whose address lives on it.
     """
 
     def __init__(self, params: Params, timestamp_ms: int, balances: dict[bytes, int],
@@ -60,6 +74,7 @@ class Genesis:
                 entry["vesting"] = {"cliff": self.vesting[addr][0], "end": self.vesting[addr][1]}
             allocations.append(entry)
         return json.dumps({
+            "format": CHAIN_FORMAT,
             "params": asdict(self.params),
             "timestamp_ms": self.timestamp_ms,
             "allocations": allocations,
@@ -69,6 +84,8 @@ class Genesis:
     @classmethod
     def from_json(cls, text: str) -> "Genesis":
         d = json.loads(text)
+        if d.get("format") != CHAIN_FORMAT:
+            raise GenesisFormatError(d.get("format"))
         balances, vesting, labels = {}, {}, {}
         for entry in d["allocations"]:
             addr = parse_address(entry["address"])
@@ -82,42 +99,58 @@ class Genesis:
         validators = [(bytes.fromhex(v["pubkey"]), int(v["deposit"])) for v in d["validators"]]
         return cls(Params(**d["params"]), d["timestamp_ms"], balances, validators, vesting, labels)
 
-    def build_state(self) -> State:
+    def build_state(self, shard_id: int = 0) -> State:
+        """First state of one shard. The whole distribution is checked, then the
+        accounts and validators living on `shard_id` are placed in its state."""
         p = self.params
-        st = State(p)
+        if not 1 <= p.shard_count <= MAX_SHARDS:
+            raise ValueError(f"a network has between 1 and {MAX_SHARDS} shards")
+        if p.max_block_inbound < 1:
+            raise ValueError("a block must be able to credit at least one receipt")
+        st = State(p, shard_id)
+        total = 0
         for addr, amount in self.balances.items():
             if amount <= 0:
                 raise ValueError("genesis amounts must be positive")
-            acc = st.mut(addr)
-            acc.balance += amount
-            st.total_supply += amount
             if addr in self.vesting:
                 cliff, end = self.vesting[addr]
                 if not 0 <= cliff < end:
                     raise ValueError("vesting needs 0 <= cliff < end")
-                acc.vesting = (amount, cliff, end)
-        committee = []
+            total += amount
+            if shard_of(addr, p.shard_count) != shard_id:
+                continue
+            acc = st.mut(addr)
+            acc.balance += amount
+            st.total_supply += amount
+            if addr in self.vesting:
+                acc.vesting = (amount, *self.vesting[addr])
+        committee, seen = [], set()
         for pub, deposit in self.validators:
             if len(pub) != 32 or deposit < p.min_deposit:
                 raise ValueError("a genesis validator needs a valid key and the minimum deposit")
             addr = address_from_pub(pub)
+            if addr in seen:
+                raise ValueError("a validator appears twice in the genesis")
+            seen.add(addr)
+            total += deposit
+            if shard_of(addr, p.shard_count) != shard_id:
+                continue
             acc = st.mut(addr)
             acc.stake += deposit
             acc.pubkey = pub
             st.total_supply += deposit
             committee.append(addr)
-        if len(set(committee)) != len(committee):
-            raise ValueError("a validator appears twice in the genesis")
-        if st.total_supply > p.max_supply - p.mining_reserve:
+        if total > p.max_supply - p.mining_reserve:
             raise ValueError("genesis allocates more than the supply outside the mining reserve")
         st.committee = tuple(sorted(committee))
         return st
 
     def header(self, state: State) -> Header:
         return Header(
-            chain_id=self.params.chain_id, height=0,
+            chain_id=self.params.chain_id, shard_id=state.shard_id, height=0,
             parent_hash=h(b"regam/params", self.params.encode()),
             tx_root=EMPTY_ROOT, ticket_root=EMPTY_ROOT, evidence_root=EMPTY_ROOT,
+            receipt_root=EMPTY_ROOT, inbound_root=EMPTY_ROOT,
             state_root=state.root(), timestamp_ms=self.timestamp_ms, proposer=ZERO_ADDR,
             base_fee=self.params.base_fee, tx_count=0,
         )
@@ -136,13 +169,21 @@ def next_base_fee(params: Params, parent: Header) -> int:
 
 
 class Blockchain:
-    def __init__(self, genesis: Genesis, store=None) -> None:
+    """The chain of one shard. `cross` is its view of the other shards (which of
+    their blocks are final); a network with a single shard needs none."""
+
+    def __init__(self, genesis: Genesis, store=None, shard_id: int = 0,
+                 cross: CrossShard | None = None) -> None:
         self.params = genesis.params
-        self.state = genesis.build_state()
+        self.shard_id = shard_id
+        self.cross = cross
+        self.state = genesis.build_state(shard_id)
         self.tip: Header = genesis.header(self.state)
         self.genesis_hash = self.tip.hash
         self.store = store if store is not None else MemoryStore()
         self.sig_cache: set[bytes] = set()
+        self.outgoing: dict[int, tuple] = {}  # height -> receipts that block sent to other shards
+        self._inbound_ok: set[bytes] = set()  # receipts whose proof was already checked
         self._pending: bytes | None = None   # block executed speculatively, not yet final
         self._refresh_validators()
         for height in range(1, self.store.height() + 1):   # replay and re-verify
@@ -173,6 +214,33 @@ class Blockchain:
     def _refresh_validators(self) -> None:
         self.validators = self.state.validator_set()
         self.pubkeys = {a: self.state.get(a).pubkey for a in self.validators}
+
+    # -------------------------------------------------------------------- shards
+    def outgoing_receipts(self, height: int) -> list:
+        """The receipts the final block `height` sent to other shards, each with
+        the proof a destination shard needs to credit it."""
+        return prove_all(self.outgoing.get(height, ()), height)
+
+    def check_inbound(self, inb: Inbound) -> None:
+        """Is this receipt addressed to this shard, and really part of a block
+        that is FINAL on its source shard? (Its turn is checked at execution.)"""
+        r = inb.receipt
+        if r.dest != self.shard_id or r.source == self.shard_id \
+                or not 0 <= r.source < self.params.shard_count:
+            raise BlockError("receipt for another shard")
+        key = h(b"regam/inbound", inb.encode())
+        if key in self._inbound_ok:
+            return
+        root = None
+        if self.cross is not None:
+            root = self.cross.receipt_root(r.source, inb.source_height)
+        if root is None:
+            raise BlockError("the source block of a receipt is not known to be final")
+        if not inb.verify(root):
+            raise BlockError("a receipt is not in its source block")
+        if len(self._inbound_ok) > 200_000:
+            self._inbound_ok.clear()
+        self._inbound_ok.add(key)
 
     def verify_tx_sig(self, tx: Transaction) -> bool:
         """Signature check with a cache: a tx verified on entering the mempool
@@ -207,7 +275,7 @@ class Blockchain:
         a, b = ev.vote_a, ev.vote_b
         if not is_equivocation(ev):
             raise BlockError("evidence is not a double-sign")
-        if a.chain_id != self.params.chain_id:
+        if a.chain_id != self.params.chain_id or a.shard_id != self.shard_id:
             raise BlockError("evidence from another chain")
         if not height - self.params.unbonding_blocks <= a.height < height:
             raise BlockError("evidence too old or from the future")
@@ -220,7 +288,7 @@ class Blockchain:
 
     def _check_static(self, block: Block) -> None:
         hdr, p = block.header, self.params
-        if hdr.chain_id != p.chain_id:
+        if hdr.chain_id != p.chain_id or hdr.shard_id != self.shard_id:
             raise BlockError("wrong chain id")
         if hdr.height != self.height + 1 or hdr.parent_hash != self.tip_hash:
             raise BlockError("block does not extend the current tip")
@@ -241,6 +309,12 @@ class Blockchain:
             raise BlockError("ticket root mismatch")
         if hdr.evidence_root != Block.evidence_root(block.evidence):
             raise BlockError("evidence root mismatch")
+        if len(block.inbound) > p.max_block_inbound:
+            raise BlockError("too many receipts in the block")
+        if hdr.inbound_root != Block.inbound_root(block.inbound):
+            raise BlockError("inbound receipt root mismatch")
+        for inb in block.inbound:
+            self.check_inbound(inb)
         self.warm_sig_cache(block.txs)
         for tx in block.txs:
             try:
@@ -256,15 +330,21 @@ class Blockchain:
         for ev in block.evidence:
             self._check_evidence(ev, hdr.height)
             st.slash(ev.vote_a.validator)
+        for inb in block.inbound:                 # coins arriving from other shards
+            st.credit_receipt(inb.receipt)
         fees = 0
         for tx in block.txs:
             fees += apply_tx(st, tx, hdr.base_fee, hdr.height)
         st.end_block(hdr.proposer, fees, hdr.height)
+        if hdr.receipt_root != receipt_root(st.receipts):
+            raise BlockError("receipt root mismatch")
         return st.root()
 
-    def build_block(self, candidates, evidence, proposer: bytes, timestamp_ms: int) -> Block:
+    def build_block(self, candidates, evidence, proposer: bytes, timestamp_ms: int,
+                    inbound=()) -> Block:
         """Assemble the next block. Candidates must already be signature-checked
-        (the mempool does it); any that no longer apply are simply left out."""
+        (the mempool does it); any that no longer apply are simply left out.
+        `inbound` are receipts from other shards, in the order of their numbers."""
         self.drop_pending()
         st, p = self.state, self.params
         height, base_fee = self.height + 1, self.next_base_fee()
@@ -279,6 +359,16 @@ class Blockchain:
                 continue
             st.slash(ev.vote_a.validator)
             included_ev.append(ev)
+        included_in = []
+        for inb in inbound:
+            if len(included_in) >= p.max_block_inbound:
+                break
+            try:
+                self.check_inbound(inb)
+                st.credit_receipt(inb.receipt)
+            except (BlockError, TxError):
+                continue
+            included_in.append(inb)
         txs, fees, tickets = [], 0, 0
         for tx in candidates:
             if len(txs) >= p.max_block_txs:
@@ -293,12 +383,15 @@ class Blockchain:
             tickets += tx.kind == TICKET
         st.end_block(proposer, fees, height)
         header = Header(
-            chain_id=p.chain_id, height=height, parent_hash=self.tip_hash,
+            chain_id=p.chain_id, shard_id=self.shard_id, height=height,
+            parent_hash=self.tip_hash,
             tx_root=Block.tx_root(txs), ticket_root=Block.ticket_root(txs),
-            evidence_root=Block.evidence_root(included_ev), state_root=st.root(),
+            evidence_root=Block.evidence_root(included_ev),
+            receipt_root=receipt_root(st.receipts),
+            inbound_root=Block.inbound_root(included_in), state_root=st.root(),
             timestamp_ms=timestamp_ms, proposer=proposer, base_fee=base_fee, tx_count=len(txs),
         )
-        block = Block(header, tuple(txs), tuple(included_ev))
+        block = Block(header, tuple(txs), tuple(included_ev), tuple(included_in))
         self._pending = block.hash
         return block
 
@@ -323,13 +416,15 @@ class Blockchain:
         if block.header.height != height:
             raise BlockError("block does not extend the current tip")
         try:
-            verify_commit(commit, block.hash, height, self.params.chain_id,
+            verify_commit(commit, block.hash, height, self.params.chain_id, self.shard_id,
                           self.validators, self.pubkeys)
         except ConsensusError as e:
             raise BlockError(str(e)) from e
         self.execute_pending(block)
         self.state.commit()
         self._pending = None
+        if self.state.receipts:
+            self.outgoing[height] = tuple(self.state.receipts)
         self.tip = block.header
         self._refresh_validators()
         if persist:

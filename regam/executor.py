@@ -11,26 +11,31 @@ is what a native runtime would hand to its worker threads.
 """
 from __future__ import annotations
 
+from .shard import shard_of
 from .state import State, apply_tx
 from .transaction import TICKET, TRANSFER, Transaction
 
 
 _TICKETS = b"regam/tickets"   # every mining ticket appends to the epoch's shared list
+_OUTBOX = b"regam/outbox/"    # receipts sent to one shard are numbered one after another
 
 
-def touched(tx: Transaction) -> tuple:
+def touched(tx: Transaction, shard_count: int = 1, shard_id: int = 0) -> tuple:
     if tx.kind == TRANSFER:
+        dest = shard_of(tx.to, shard_count)
+        if dest != shard_id:
+            return (tx.sender, _OUTBOX + dest.to_bytes(4, "big"))
         return (tx.sender, tx.to)
     if tx.kind == TICKET:
         return (tx.sender, _TICKETS)
     return (tx.sender,)
 
 
-def schedule_waves(txs) -> list[list[Transaction]]:
+def schedule_waves(txs, shard_count: int = 1, shard_id: int = 0) -> list[list[Transaction]]:
     last_wave: dict[bytes, int] = {}
     waves: list[list[Transaction]] = []
     for tx in txs:
-        keys = touched(tx)
+        keys = touched(tx, shard_count, shard_id)
         wave = 1 + max(last_wave.get(k, -1) for k in keys)
         if wave == len(waves):
             waves.append([])
@@ -42,13 +47,13 @@ def schedule_waves(txs) -> list[list[Transaction]]:
 
 def apply_waves(state: State, txs, base_fee: int, height: int) -> int:
     fees = 0
-    for wave in schedule_waves(txs):
+    for wave in schedule_waves(txs, state.params.shard_count, state.shard_id):
         for tx in wave:
             fees += apply_tx(state, tx, base_fee, height)
     return fees
 
 
-def parallelism(txs) -> float:
+def parallelism(txs, shard_count: int = 1, shard_id: int = 0) -> float:
     """Average number of transactions that could run at the same time."""
-    waves = schedule_waves(txs)
+    waves = schedule_waves(txs, shard_count, shard_id)
     return len(txs) / len(waves) if waves else 0.0

@@ -175,8 +175,8 @@ def test_congestion_surcharge_is_capped_at_ten_times():
     params = Params(max_block_txs=4)
 
     def header(base_fee, tx_count):
-        return Header(CID, 1, bytes(32), EMPTY_ROOT, EMPTY_ROOT, EMPTY_ROOT, bytes(32), 0,
-                      ZERO_ADDR, base_fee, tx_count)
+        return Header(CID, 0, 1, bytes(32), EMPTY_ROOT, EMPTY_ROOT, EMPTY_ROOT, EMPTY_ROOT,
+                      EMPTY_ROOT, bytes(32), 0, ZERO_ADDR, base_fee, tx_count)
 
     assert next_base_fee(params, header(params.base_fee, 0)) == params.base_fee   # never below
     assert next_base_fee(params, header(params.base_fee, 2)) == params.base_fee   # half full
@@ -262,7 +262,9 @@ def test_account_proof_for_light_clients():
     assert verify_account_proof(root, b.address, st.prove(b.address))   # proof of absence
     forged = dict(proof, account=st.get(a.address).encode()[:-1] + b"\x09")
     assert not verify_account_proof(root, a.address, forged)
-    assert not verify_account_proof(root, a.address, dict(proof, meta=proof["meta"][:-1] + b"\x00"))
+    meta = proof["meta"]
+    assert not verify_account_proof(root, a.address,
+                                    dict(proof, meta=meta[:-1] + bytes([meta[-1] ^ 1])))
 
 
 def test_parallel_schedule_equals_sequential():
@@ -525,7 +527,7 @@ def test_forged_commit_and_tampered_block_rejected():
         fresh.commit_block(block, one)
     outsider = KeyPair.generate()
     fake = Commit(1, 0, block.hash, tuple(
-        make_vote(outsider, CID, 1, 0, PRECOMMIT, block.hash) for _ in range(4)))
+        make_vote(outsider, CID, 0, 1, 0, PRECOMMIT, block.hash) for _ in range(4)))
     with pytest.raises(BlockError, match="quorum"):
         fresh.commit_block(block, fake)
 
@@ -573,7 +575,8 @@ def test_double_vote_confiscates_the_deposit():
     net.step()
     height = net.nodes[0].chain.height + 1
     for label in (b"x", b"y"):
-        net.broadcast_vote(make_vote(cheater, CID, height, 0, PREVOTE, h(b"regam/test", label)))
+        net.broadcast_vote(make_vote(cheater, CID, 0, height, 0, PREVOTE,
+                                     h(b"regam/test", label)))
     net.step()
     block, _ = net.step()
     assert len(block.evidence) == 1
@@ -766,8 +769,9 @@ def test_batch_admission_rejects_bad_signatures():
     assert len(block.txs) == len(txs) - 10
     # a block carrying the bad transaction is refused by validators
     chain = net.nodes[1].chain
-    hdr = Header(CID, chain.height + 1, chain.tip_hash, Block.tx_root([txs[5]]), EMPTY_ROOT,
-                 EMPTY_ROOT, bytes(32), chain.tip.timestamp_ms + params.block_time_ms,
+    hdr = Header(CID, 0, chain.height + 1, chain.tip_hash, Block.tx_root([txs[5]]), EMPTY_ROOT,
+                 EMPTY_ROOT, EMPTY_ROOT, EMPTY_ROOT, bytes(32),
+                 chain.tip.timestamp_ms + params.block_time_ms,
                  block.header.proposer, chain.next_base_fee(), 1)
     with pytest.raises(BlockError, match="signature"):
         chain.execute_pending(Block(hdr, (txs[5],)))

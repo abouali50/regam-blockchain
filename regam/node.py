@@ -19,15 +19,18 @@ from .chain import BlockError, Blockchain, Genesis
 from .consensus import make_vote, quorum, select_proposer, tally
 from .crypto import KeyPair, verify
 from .mempool import Mempool, MempoolError
+from .shard import Inbound
 from .transaction import Transaction, ticket
 
 
 class Node:
     def __init__(self, genesis: Genesis, keypair: KeyPair | None = None, store=None,
-                 name: str = "", sign_state_path: str | None = None) -> None:
+                 name: str = "", sign_state_path: str | None = None, shard_id: int = 0,
+                 cross=None) -> None:
         self.name = name
-        self.chain = Blockchain(genesis, store)
+        self.chain = Blockchain(genesis, store, shard_id, cross)
         self.mempool = Mempool(self.chain)
+        self.inbound: dict[int, dict[int, Inbound]] = {}   # source shard -> number -> receipt
         self.kp = keypair
         self.address = keypair.address if keypair else None
         self.signed: dict[tuple, bytes] = {}       # double-sign guard
@@ -63,6 +66,44 @@ class Node:
             except MempoolError:
                 pass
         return accepted
+
+    # ------------------------------------------------- receipts from other shards
+    def submit_inbound(self, inb: Inbound) -> bool:
+        """Take a receipt addressed to this shard, once its proof is checked.
+        Returns False when it was already credited. Raises BlockError if invalid."""
+        c = self.chain
+        c.check_inbound(inb)
+        r = inb.receipt
+        if r.seq < c.state.committed_scalars()["inbox"][r.source]:
+            return False
+        self.inbound.setdefault(r.source, {})[r.seq] = inb
+        return True
+
+    def _select_inbound(self) -> list:
+        """Receipts for the next block: for each source shard, the following
+        numbers without a gap. Every source gets a share of the block first."""
+        c = self.chain
+        limit, nxt = c.params.max_block_inbound, c.state.committed_scalars()["inbox"]
+        ready = {}
+        for source, pool in self.inbound.items():
+            run, seq = [], nxt[source]
+            while seq in pool and len(run) < limit:
+                run.append(pool[seq])
+                seq += 1
+            if run:
+                ready[source] = run
+        if not ready:
+            return []
+        share = max(1, limit // len(ready))
+        out = []
+        for source in sorted(ready):
+            out += ready[source][:share]
+        for source in sorted(ready):              # room left: fill it in the same order
+            room = limit - len(out)
+            if room <= 0:
+                break
+            out += ready[source][share:share + room]
+        return out[:limit]
 
     # -------------------------------------------------------------- light mining
     def mining_job(self) -> tuple[int, bytes] | None:
@@ -125,15 +166,16 @@ class Node:
         if key not in self.signed:
             self.signed[key] = block_hash
             self._save_sign_state()
-        return make_vote(self.kp, self.chain.params.chain_id, height, round_, kind, block_hash)
+        c = self.chain
+        return make_vote(self.kp, c.params.chain_id, c.shard_id, height, round_, kind, block_hash)
 
     def sign_nil(self, round_: int, kind: int) -> Vote | None:
         return self._sign(self.chain.height + 1, round_, kind, NIL)
 
     def _has_quorum(self, votes, round_: int, kind: int, block_hash: bytes) -> bool:
         c = self.chain
-        stake = tally(votes, c.params.chain_id, c.height + 1, round_, kind, block_hash,
-                      c.validators, c.pubkeys)
+        stake = tally(votes, c.params.chain_id, c.shard_id, c.height + 1, round_, kind,
+                      block_hash, c.validators, c.pubkeys)
         return stake >= quorum(sum(c.validators.values()))
 
     def propose(self, round_: int, now_ms: int) -> Proposal:
@@ -146,7 +188,8 @@ class Node:
             c.drop_pending()
             candidates = self.mempool.select(c.next_base_fee(), c.params.max_block_txs,
                                              c.params.max_block_tickets)
-            block = c.build_block(candidates, list(self.evidence.values()), self.address, now_ms)
+            block = c.build_block(candidates, list(self.evidence.values()), self.address, now_ms,
+                                  self._select_inbound())
             pol_round, pol = -1, ()
         sig = self.kp.sign(proposal_hash(c.params.chain_id, height, round_, block.hash, pol_round))
         return Proposal(height, round_, block, pol_round, tuple(pol), self.address, sig)
@@ -195,6 +238,12 @@ class Node:
         height = self.chain.height
         self._reset_height()
         self.mempool.prune(tx.sender for tx in block.txs)
+        if block.inbound:                           # drop the receipts that are now credited
+            credited = self.chain.state.inbox
+            for source in {i.receipt.source for i in block.inbound}:
+                pool = self.inbound.get(source, {})
+                for seq in [s for s in pool if s < credited[source]]:
+                    del pool[seq]
         self.signed = {k: v for k, v in self.signed.items() if k[0] > height}
         self.seen = {k: v for k, v in self.seen.items() if k[1] > height}
         self.evidence = {a: e for a, e in self.evidence.items()
@@ -205,7 +254,7 @@ class Node:
         Returns True when the vote is from a current validator and correctly signed."""
         c = self.chain
         pub = c.pubkeys.get(vote.validator)
-        if pub is None or vote.chain_id != c.params.chain_id:
+        if pub is None or vote.chain_id != c.params.chain_id or vote.shard_id != c.shard_id:
             return False
         if not verify(pub, vote.sign_hash, vote.signature):
             return False

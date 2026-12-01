@@ -22,6 +22,7 @@ from .block import Block, Commit
 from .config import block_reward, epoch_of
 from .crypto import format_address, parse_address
 from .mempool import MempoolError
+from .shard import shard_of
 from .transaction import TICKET, Transaction, TxError
 from .webpage import STATUS_PAGE
 
@@ -102,6 +103,8 @@ class RpcServer:
         if method == "GET" and parts == ["status"]:
             return 200, {
                 "chain_id": p.chain_id,
+                "shard": chain.shard_id,
+                "shards": p.shard_count,
                 "genesis_hash": chain.genesis_hash.hex(),
                 "height": chain.height,
                 "tip_hash": chain.tip_hash.hex(),
@@ -127,7 +130,8 @@ class RpcServer:
             addr = parse_address(parts[1])
             acc = chain.state.committed(addr)
             return 200, {
-                "address": parts[1], "balance": str(acc.balance), "nonce": acc.nonce,
+                "address": parts[1], "shard": shard_of(addr, p.shard_count),
+                "balance": str(acc.balance), "nonce": acc.nonce,
                 "pending_nonce": node.mempool.pending_nonce(addr),
                 "spendable": str(acc.spendable(chain.height + 1)),
                 "locked": str(acc.locked(chain.height + 1)),
@@ -177,6 +181,9 @@ class RpcServer:
                          "amount": str(tx.amount), "nonce": tx.nonce} for tx in block.txs],
                 "tickets": sum(1 for tx in block.txs if tx.kind == TICKET),
                 "evidence": len(block.evidence),
+                "shard": hdr.shard_id,
+                "receipts_in": len(block.inbound),
+                "receipts_out": len(chain.outgoing.get(height, ())),
                 "commit_round": commit.round,
                 "signers": [format_address(v.validator) for v in commit.votes],
             }

@@ -36,20 +36,20 @@ def select_proposer(validators: dict[bytes, int], tip_hash: bytes, height: int,
     raise AssertionError("unreachable")
 
 
-def make_vote(kp: KeyPair, chain_id: int, height: int, round_: int, kind: int,
+def make_vote(kp: KeyPair, chain_id: int, shard_id: int, height: int, round_: int, kind: int,
               block_hash: bytes) -> Vote:
-    sig = kp.sign(vote_hash(chain_id, height, round_, kind, block_hash))
-    return Vote(chain_id, height, round_, kind, block_hash, kp.address, sig)
+    sig = kp.sign(vote_hash(chain_id, shard_id, height, round_, kind, block_hash))
+    return Vote(chain_id, shard_id, height, round_, kind, block_hash, kp.address, sig)
 
 
-def tally(votes, chain_id: int, height: int, round_: int, kind: int, block_hash: bytes,
-          validators: dict[bytes, int], pubkeys: dict[bytes, bytes]) -> int:
+def tally(votes, chain_id: int, shard_id: int, height: int, round_: int, kind: int,
+          block_hash: bytes, validators: dict[bytes, int], pubkeys: dict[bytes, bytes]) -> int:
     """Stake behind `block_hash`, counting each validator once and only valid signatures."""
     seen: set[bytes] = set()
     stake = 0
     for v in votes:
-        if (v.chain_id, v.height, v.round, v.kind, v.block_hash) != \
-                (chain_id, height, round_, kind, block_hash):
+        if (v.chain_id, v.shard_id, v.height, v.round, v.kind, v.block_hash) != \
+                (chain_id, shard_id, height, round_, kind, block_hash):
             continue
         if v.validator in seen or v.validator not in validators:
             continue
@@ -60,11 +60,11 @@ def tally(votes, chain_id: int, height: int, round_: int, kind: int, block_hash:
     return stake
 
 
-def verify_commit(commit: Commit, block_hash: bytes, height: int, chain_id: int,
+def verify_commit(commit: Commit, block_hash: bytes, height: int, chain_id: int, shard_id: int,
                   validators: dict[bytes, int], pubkeys: dict[bytes, bytes]) -> None:
     if commit.height != height or commit.block_hash != block_hash:
         raise ConsensusError("commit is for another block")
-    stake = tally(commit.votes, chain_id, height, commit.round, PRECOMMIT, block_hash,
+    stake = tally(commit.votes, chain_id, shard_id, height, commit.round, PRECOMMIT, block_hash,
                   validators, pubkeys)
     if stake < quorum(sum(validators.values())):
         raise ConsensusError("commit lacks a 2/3 stake quorum")
@@ -72,6 +72,6 @@ def verify_commit(commit: Commit, block_hash: bytes, height: int, chain_id: int,
 
 def is_equivocation(ev: Evidence) -> bool:
     a, b = ev.vote_a, ev.vote_b
-    return ((a.chain_id, a.height, a.round, a.kind, a.validator) ==
-            (b.chain_id, b.height, b.round, b.kind, b.validator)
+    return ((a.chain_id, a.shard_id, a.height, a.round, a.kind, a.validator) ==
+            (b.chain_id, b.shard_id, b.height, b.round, b.kind, b.validator)
             and a.block_hash != b.block_hash)

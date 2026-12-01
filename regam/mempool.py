@@ -10,6 +10,7 @@ from __future__ import annotations
 import heapq
 
 from . import polw
+from .shard import shard_of
 from .transaction import STAKE, TICKET, TRANSFER, UNSTAKE, Transaction, TxError
 
 
@@ -68,6 +69,8 @@ class Mempool:
         if tx.chain_id != p.chain_id:
             raise MempoolError("wrong chain id")
         sender = tx.sender
+        if p.shard_count > 1 and shard_of(sender, p.shard_count) != chain.shard_id:
+            raise MempoolError("the sender's account lives on another shard")
         acc = chain.state.committed(sender)
         if tx.nonce < acc.nonce:
             raise MempoolError("nonce already used")

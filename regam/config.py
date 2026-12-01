@@ -13,6 +13,8 @@ SYMBOL = "RGC"   # REGAM Coin
 DECIMALS = 9
 UNIT = 10 ** DECIMALS          # all amounts are integers in the smallest unit; no floats anywhere
 YEAR_BLOCKS = 15_768_000       # one year of 2-second blocks
+CHAIN_FORMAT = 3               # raised whenever blocks, transactions or the genesis change shape
+MAX_SHARDS = 1024
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,10 @@ class Params:
     puzzle_bits: int = 6                           # one try in 2^bits succeeds
     max_block_tickets: int = 8                     # bounds the verification work per block
 
+    # --- shards: several chains sharing one currency (1 = a single chain)
+    shard_count: int = 1
+    max_block_inbound: int = 2000                  # receipts from other shards credited per block
+
     # --- limits
     max_block_txs: int = 5000
     max_tx_payload: int = 256
@@ -72,10 +78,11 @@ def is_epoch_start(params: Params, height: int) -> bool:
 
 def block_reward(params: Params, height: int, minted: int) -> int:
     """New coins created by a block: halved every `halving_blocks`, and never
-    more than what is left of the mining reserve."""
+    more than what is left of the mining reserve. With several shards, each
+    shard creates its equal part, so the whole network follows one schedule."""
     era = (height - 1) // params.halving_blocks
-    reward = params.initial_block_reward >> era if era < 64 else 0
-    return max(0, min(reward, params.mining_reserve - minted))
+    reward = (params.initial_block_reward >> era) // params.shard_count if era < 64 else 0
+    return max(0, min(reward, params.mining_reserve // params.shard_count - minted))
 
 
 def fee_burn(params: Params, height: int, fee: int) -> int:

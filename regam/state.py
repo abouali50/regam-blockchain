@@ -11,6 +11,11 @@ Money rules (white paper, chapter 6):
   - half of it goes to the block proposer (a committee member), half to the pool
     shared at the end of each epoch between the light miners who hold a ticket;
   - the fee is fixed; half of it is burned until year 10, the rest goes to the proposer.
+
+Shards: a state holds the accounts of ONE shard. Coins sent to an account of
+another shard leave this state as a numbered receipt (`exported`), and coins
+arriving from another shard enter it when their receipt is credited (`imported`).
+Receipts between two shards are numbered, so each is credited once, in order.
 """
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ from . import polw
 from .codec import Writer
 from .config import block_reward, epoch_of, fee_burn, is_epoch_start
 from .crypto import ZERO_HASH, h, leaf_hash, node_hash
+from .shard import Receipt, shard_of
 from .transaction import STAKE, TICKET, TRANSFER, UNSTAKE, Transaction, TxError
 
 TREE_DEPTH = 16
@@ -153,12 +159,15 @@ class StateTree:
 
 
 class State:
-    def __init__(self, params) -> None:
+    def __init__(self, params, shard_id: int = 0) -> None:
+        if not 0 <= shard_id < params.shard_count:
+            raise ValueError("no such shard")
         self.params = params
+        self.shard_id = shard_id
         self.accounts: dict[bytes, Account] = {}
         self.queue: dict[int, tuple] = {}     # release height -> addresses unbonding
         # --- scalars (all committed in the state root)
-        self.total_supply = 0                 # coins in existence (accounts + ticket pool)
+        self.total_supply = 0                 # coins on this shard (accounts + ticket pool)
         self.burned = 0
         self.minted = 0                       # created by block rewards so far
         self.ticket_pool = 0                  # miners' share of the current epoch
@@ -166,6 +175,11 @@ class State:
         self.committee: tuple = ()            # addresses holding a seat this epoch
         self.tickets: tuple = ()              # identities with a valid ticket this epoch
         self.candidates: tuple = ()           # those of them standing for the committee
+        self.exported = 0                     # coins sent to other shards so far
+        self.imported = 0                     # coins received from other shards so far
+        self.outbox: tuple = (0,) * params.shard_count   # receipts sent to each shard
+        self.inbox: tuple = (0,) * params.shard_count    # receipts credited from each shard
+        self.receipts: list = []              # receipts emitted by the block being executed
         # --- machinery
         self._tree = StateTree()
         self._buckets: dict[int, dict[bytes, bytes]] = {}
@@ -196,13 +210,15 @@ class State:
 
     def _scalars(self) -> tuple:
         return (self.total_supply, self.burned, self.minted, self.ticket_pool,
-                self.epoch_seed, self.committee, self.tickets, self.candidates)
+                self.epoch_seed, self.committee, self.tickets, self.candidates,
+                self.exported, self.imported, self.outbox, self.inbox)
 
     def committed_scalars(self) -> dict:
         """The scalars of the last committed state, ignoring an open snapshot."""
         s = self._jscalars if self._jscalars is not None else self._scalars()
         return {"total_supply": s[0], "burned": s[1], "minted": s[2], "ticket_pool": s[3],
-                "epoch_seed": s[4], "committee": s[5], "tickets": s[6], "candidates": s[7]}
+                "epoch_seed": s[4], "committee": s[5], "tickets": s[6], "candidates": s[7],
+                "exported": s[8], "imported": s[9], "outbox": s[10], "inbox": s[11]}
 
     # ------------------------------------------------------- snapshot / rollback
     def snapshot(self) -> None:
@@ -229,7 +245,9 @@ class State:
             else:
                 self.queue[height] = original
         (self.total_supply, self.burned, self.minted, self.ticket_pool,
-         self.epoch_seed, self.committee, self.tickets, self.candidates) = self._jscalars
+         self.epoch_seed, self.committee, self.tickets, self.candidates,
+         self.exported, self.imported, self.outbox, self.inbox) = self._jscalars
+        self.receipts = []
         self.commit()
 
     def _queue_touch(self, height: int) -> None:
@@ -269,6 +287,9 @@ class State:
         w.raw(h(b"regam/committee", b"".join(self.committee)))
         w.raw(h(b"regam/tickets", b"".join(self.tickets)))
         w.raw(h(b"regam/candidates", b"".join(self.candidates)))
+        w.u32(self.shard_id).u128(self.exported).u128(self.imported)
+        for count in self.outbox + self.inbox:
+            w.u64(count)
         return w.done()
 
     def root(self) -> bytes:
@@ -314,6 +335,7 @@ class State:
 
     # ------------------------------------------------------------ block lifecycle
     def begin_block(self, height: int, parent_hash: bytes) -> None:
+        self.receipts = []
         addrs = self.queue.get(height)
         if addrs:                                   # deposits whose unbonding period ended
             self._queue_touch(height)
@@ -368,6 +390,35 @@ class State:
         held = sum(a.total() for a in self.accounts.values())
         return held + self.ticket_pool == self.total_supply
 
+    # -------------------------------------------------------------------- shards
+    def send_out(self, sender: bytes, recipient: bytes, amount: int) -> None:
+        """The amount leaves this shard: record the receipt its destination will credit."""
+        dest = shard_of(recipient, self.params.shard_count)
+        seq = self.outbox[dest]
+        self.receipts.append(Receipt(self.shard_id, dest, seq, sender, recipient, amount))
+        self.outbox = self.outbox[:dest] + (seq + 1,) + self.outbox[dest + 1:]
+        self.total_supply -= amount
+        self.exported += amount
+
+    def credit_receipt(self, r: Receipt) -> None:
+        """Credit a receipt coming from another shard. The caller has checked the
+        proof that its source block contains it; the numbering is checked here, so
+        a receipt is credited exactly once and none is skipped."""
+        count = self.params.shard_count
+        if r.dest != self.shard_id or r.source == self.shard_id or not 0 <= r.source < count:
+            raise TxError("receipt for another shard")
+        if shard_of(r.recipient, count) != self.shard_id:
+            raise TxError("the recipient of the receipt lives on another shard")
+        if r.seq != self.inbox[r.source]:
+            raise TxError(f"receipt out of order: expected number {self.inbox[r.source]} "
+                          f"from shard {r.source}, got {r.seq}")
+        if r.amount <= 0:
+            raise TxError("empty receipt")
+        self.mut(r.recipient).balance += r.amount
+        self.inbox = self.inbox[:r.source] + (r.seq + 1,) + self.inbox[r.source + 1:]
+        self.total_supply += r.amount
+        self.imported += r.amount
+
 
 def verify_account_proof(root: bytes, addr: bytes, proof: dict) -> bool:
     """Check `proof` (from State.prove) against a state root from a block header."""
@@ -395,6 +446,11 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
     if tx.chain_id != p.chain_id:
         raise TxError("wrong chain id")
     sender = tx.sender
+    shards = p.shard_count
+    if shards > 1 and shard_of(sender, shards) != state.shard_id:
+        # An account is debited on its own shard only: this is also what stops
+        # a transaction from being replayed on another shard.
+        raise TxError("the sender's account lives on another shard")
     acc = state.get(sender)
     if tx.nonce != acc.nonce:
         raise TxError(f"bad nonce: expected {acc.nonce}, got {tx.nonce}")
@@ -432,7 +488,10 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
     a.nonce += 1
     if kind == TRANSFER:
         a.balance -= fee + tx.amount
-        state.mut(tx.to).balance += tx.amount
+        if shards > 1 and shard_of(tx.to, shards) != state.shard_id:
+            state.send_out(sender, tx.to, tx.amount)
+        else:
+            state.mut(tx.to).balance += tx.amount
     elif kind == STAKE:
         a.balance -= fee + tx.amount
         a.stake += tx.amount
