@@ -19,6 +19,10 @@ from test_network import heights, launch, make_genesis, same_chain, wait_until
 P = Params(committee_min=4, epoch_blocks=50, puzzle_log_n=10, puzzle_bits=3)
 FEE = P.base_fee * P.max_fee_multiplier
 NOW = 1_700_000_100_000
+# After a restart the height ends when a validator that kept the locked block is drawn
+# as proposer. Real nodes go on round after round; this in-process network gives up
+# after `max_rounds`, so the tests give it enough rounds for that draw to come.
+ROUNDS = 60
 
 
 class Rig:
@@ -83,7 +87,7 @@ def test_a_restarted_proposer_does_not_propose_a_second_block(tmp_path):
     # the height is not lost: the next rounds have other proposers, or the same one anew
     net = rig.net()
     net.submit(transfer(rig.alice, rig.bob.address, UNIT, 0, FEE, P.chain_id))
-    block, commit = net.step()
+    block, commit = net.step(max_rounds=ROUNDS)
     assert commit.round >= 1 and len(block.txs) == 1
     assert all(n.chain.height == 1 for n in rig.nodes)
 
@@ -119,7 +123,7 @@ def test_locked_validators_recover_their_block_after_a_restart(tmp_path):
             assert node.locked_hash is None and node.valid_block is None
     # the network finalises exactly the block that was locked, nothing else
     net = rig.net()
-    block, commit = net.step()
+    block, commit = net.step(max_rounds=ROUNDS)
     assert block.hash == locked.hash and len(block.txs) == 1
     assert all(n.chain.height == 1 and n.chain.tip_hash == locked.hash for n in rig.nodes)
     assert all(not n.evidence for n in rig.nodes)                 # nobody contradicted itself
@@ -143,7 +147,7 @@ def test_votes_signed_before_a_restart_never_turn_into_a_double_vote(tmp_path):
 
     net.broadcast_vote = spy
     for _ in range(3):
-        net.step()
+        net.step(max_rounds=ROUNDS)
     slots = {}
     for height, round_, kind, validator, block_hash in seen:
         slots.setdefault((height, round_, kind, validator), set()).add(block_hash)
@@ -171,7 +175,7 @@ def test_a_damaged_or_missing_block_file_keeps_the_validator_locked(tmp_path):
     assert other.hash != proposal.block.hash
     # ... and the validator that kept its block proposes it again when its turn comes
     net = rig.net()
-    block, _ = net.step(max_rounds=60)
+    block, _ = net.step(max_rounds=ROUNDS)
     assert block.hash == proposal.block.hash
     assert all(not n.evidence for n in rig.nodes)
 
@@ -204,7 +208,7 @@ def test_a_block_file_that_does_not_match_the_lock_is_ignored(tmp_path):
         assert rig.nodes[2].locked_hash == locked.hash and rig.nodes[2].valid_block is None
     write_block_file(rig.paths[2], 1, 0, locked, polka)
     rig.restart(2)
-    block, _ = rig.net().step(max_rounds=60)
+    block, _ = rig.net().step(max_rounds=ROUNDS)
     assert block.hash == locked.hash and all(not n.evidence for n in rig.nodes)
 
 

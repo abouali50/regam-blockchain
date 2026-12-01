@@ -58,10 +58,11 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 78 tests (dont 10 sur de vrais nœuds en localhost)
+python -m pytest            # 83 tests (dont 10 sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
+python simulations/committee_sim.py   # chiffres des chapitres 11 et 14 du white paper
 python -m regam keygen --out ma-cle.json
 ```
 
@@ -333,8 +334,9 @@ regam/
   webpage.py      page d'état en direct servie par le nœud
   network.py      réseau simulé dans un processus (démo, benchmark, tests rapides)
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus
+simulations/      simulateur du comité : blocage, falsification, coût d'une attaque
 deploy/           installation sur serveur (scripts + services systemd)
-tests/            78 tests
+tests/            83 tests
 ```
 
 Vie d'un bloc : le proposeur du tour (tiré au sort dans le comité) assemble le bloc →
