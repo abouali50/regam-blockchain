@@ -8,19 +8,31 @@ The voting rules are the Tendermint ones:
 
 What a validator has signed and what it is locked on is written to disk before
 the vote leaves the node, so a crash and restart cannot make it contradict itself.
+
+A restart must not block the network either, even when every validator restarts
+in the middle of the same round:
+  - asked to vote again in a step where it already voted, a validator repeats its
+    first vote (the very same bytes) instead of staying silent, so the round can
+    still gather the votes that end it;
+  - a proposer that already proposed a block for a round does not propose a
+    different one for that round;
+  - the block a validator is locked on is kept on disk with the votes that
+    justify the lock, so the validator can propose it again after a restart.
 """
 from __future__ import annotations
 
 import json
 import os
 
-from .block import NIL, PRECOMMIT, PREVOTE, Block, Commit, Evidence, Proposal, Vote, proposal_hash
+from .block import (NIL, PRECOMMIT, PREVOTE, PROPOSAL, Block, Commit, Evidence, Proposal, Vote,
+                    proposal_hash)
 from .chain import BlockError, Blockchain, Genesis
+from .codec import Reader, Writer
 from .consensus import make_vote, quorum, select_proposer, tally
 from .crypto import KeyPair, verify
 from .mempool import Mempool, MempoolError
 from .shard import Inbound
-from .transaction import Transaction, ticket
+from .transaction import Transaction, TxError, ticket
 
 
 class Node:
@@ -138,6 +150,44 @@ class Node:
         if data["height"] == height + 1 and data["locked_hash"]:
             self.locked_hash = bytes.fromhex(data["locked_hash"])
             self.locked_round = data["locked_round"]
+            self._load_locked_block()
+
+    def _load_locked_block(self) -> None:
+        """Recover the block this validator is locked on, with the prevotes that
+        justify the lock. Without them it stays locked (safe) but cannot propose
+        that block again."""
+        try:
+            with open(self.sign_state_path + ".block", "rb") as f:
+                r = Reader(f.read())
+            height, round_, block = r.u64(), r.u32(), Block.decode(r.var())
+            count = r.u32()
+            if count > 10_000:
+                return
+            polka = tuple(Vote.read(r) for _ in range(count))
+            r.end()
+        except (OSError, ValueError, TxError):
+            return
+        if height != self.chain.height + 1 or round_ != self.locked_round \
+                or block.hash != self.locked_hash:
+            return
+        if not self._has_quorum(polka, round_, PREVOTE, block.hash):
+            return
+        self.valid_block, self.valid_round, self.valid_polka = block, round_, polka
+
+    def _save_locked_block(self) -> None:
+        path = self.sign_state_path
+        if not path:
+            return
+        w = Writer().u64(self.chain.height + 1).u32(self.valid_round)
+        w.var(self.valid_block.encode()).u32(len(self.valid_polka))
+        for vote in self.valid_polka:
+            w.raw(vote.encode())
+        tmp = path + ".block.tmp"
+        with open(tmp, "wb") as f:
+            f.write(w.done())
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path + ".block")
 
     def _save_sign_state(self) -> None:
         path = self.sign_state_path
@@ -157,14 +207,20 @@ class Node:
         os.replace(tmp, path)
 
     # ----------------------------------------------------------------- consensus
-    def _sign(self, height: int, round_: int, kind: int, block_hash: bytes) -> Vote | None:
+    def _sign(self, height: int, round_: int, kind: int, block_hash: bytes,
+              save: bool = False) -> Vote | None:
+        """Sign a vote. A validator never signs two different votes for the same
+        height, round and step: asked again, it repeats the first one."""
         if not self.is_validator:
             return None
         key = (height, round_, kind)
-        if self.signed.get(key, block_hash) != block_hash:
-            return None   # would be a double-sign: refuse
-        if key not in self.signed:
+        first = self.signed.get(key)
+        if first is None:
             self.signed[key] = block_hash
+            save = True
+        else:
+            block_hash = first    # signing anything else here would be a double vote
+        if save:
             self._save_sign_state()
         c = self.chain
         return make_vote(self.kp, c.params.chain_id, c.shard_id, height, round_, kind, block_hash)
@@ -178,12 +234,21 @@ class Node:
                       block_hash, c.validators, c.pubkeys)
         return stake >= quorum(sum(c.validators.values()))
 
-    def propose(self, round_: int, now_ms: int) -> Proposal:
+    def propose(self, round_: int, now_ms: int) -> Proposal | None:
+        """The proposal of this validator for the round, or None when it already
+        proposed another block for this round (before a restart) and may not
+        propose a second one."""
         c = self.chain
         height = c.height + 1
+        key = (height, round_, PROPOSAL)
+        first = self.signed.get(key)
         if self.valid_block is not None:
             # A block already gathered a prevote quorum this height: re-propose it.
             block, pol_round, pol = self.valid_block, self.valid_round, self.valid_polka
+            if first is not None and first != block.hash:
+                return None
+        elif first is not None:
+            return None
         else:
             c.drop_pending()
             candidates = self.mempool.select(c.next_base_fee(), c.params.max_block_txs,
@@ -191,6 +256,9 @@ class Node:
             block = c.build_block(candidates, list(self.evidence.values()), self.address, now_ms,
                                   self._select_inbound())
             pol_round, pol = -1, ()
+        if first is None:
+            self.signed[key] = block.hash
+            self._save_sign_state()
         sig = self.kp.sign(proposal_hash(c.params.chain_id, height, round_, block.hash, pol_round))
         return Proposal(height, round_, block, pol_round, tuple(pol), self.address, sig)
 
@@ -231,7 +299,8 @@ class Node:
             return None
         self.locked_hash, self.locked_round = block.hash, round_
         self.valid_block, self.valid_round, self.valid_polka = block, round_, tuple(prevotes)
-        return self._sign(self.chain.height + 1, round_, PRECOMMIT, block.hash)
+        self._save_locked_block()                 # on disk before the lock itself is recorded
+        return self._sign(self.chain.height + 1, round_, PRECOMMIT, block.hash, save=True)
 
     def on_commit(self, block: Block, commit: Commit) -> None:
         self.chain.commit_block(block, commit)

@@ -114,6 +114,8 @@ class ConsensusDriver:
         if round_ in self.proposals:
             return
         proposal = self.node.propose(round_, _now_ms())
+        if proposal is None:
+            return   # already proposed for this round before a restart: the round times out
         self.proposals[round_] = proposal
         self.broadcast(MSG_PROPOSAL, proposal.encode())
         self._do_prevote()

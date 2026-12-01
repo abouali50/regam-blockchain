@@ -596,8 +596,9 @@ def test_honest_validator_never_double_signs():
     net, _, _, _ = make_net()
     node = net.nodes[0]
     first = node._sign(1, 0, PREVOTE, b"\x01" * 32)
-    assert first is not None
-    assert node._sign(1, 0, PREVOTE, b"\x02" * 32) is None
+    assert first is not None and first.block_hash == b"\x01" * 32
+    # asked for another vote in the same step, it only ever repeats the first one
+    assert node._sign(1, 0, PREVOTE, b"\x02" * 32) == first
 
 
 def test_proposer_selection_and_quorum():

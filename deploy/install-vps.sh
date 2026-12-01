@@ -101,10 +101,21 @@ WRAP
 chmod 755 /usr/local/bin/regam
 systemctl daemon-reload
 PORTS=""
+BEFORE="$(height_of "$TX_PORT")"   # empty on a first install: no node is running yet
 for i in $(seq 1 $VALIDATORS); do
   systemctl enable -q "regam-node@$i"
   systemctl restart "regam-node@$i"
   PORTS="$PORTS $((BASE_PORT + 2 * (i - 1)))"
+  if [ -n "$BEFORE" ]; then
+    # An update restarts the validators one at a time. Wait until this one has read
+    # its chain again before stopping the next: three of the four stay at work.
+    for _ in $(seq 1 30); do
+      H="$(height_of $((BASE_PORT + 2 * (i - 1) + 1)))"
+      if [ -n "$H" ] && [ "$H" -ge "$BEFORE" ]; then break; fi
+      sleep 1
+    done
+    sleep 2
+  fi
 done
 PORTS="$PORTS $STATUS_PORT"
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then

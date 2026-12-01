@@ -11,6 +11,7 @@ from .transaction import TICKET, Transaction
 
 NIL = ZERO_HASH          # a vote for "no block this round"
 PREVOTE, PRECOMMIT = 1, 2
+PROPOSAL = 0             # not a vote: the step a proposer's own double-sign guard files under
 
 
 @dataclass(frozen=True)

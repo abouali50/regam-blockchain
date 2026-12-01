@@ -8,7 +8,7 @@ from .node import Node
 from .shard import shard_of
 from .transaction import Transaction, TxError, stake, ticket, transfer, unstake
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 __all__ = [
     "DECIMALS", "SYMBOL", "UNIT", "Params", "KeyPair", "format_address", "parse_address",
     "BlockError", "Blockchain", "Genesis", "GenesisFormatError", "LocalNetwork", "NoQuorum",

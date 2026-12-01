@@ -1,7 +1,7 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin (RGC)**. Version 0.6.0 — le code applique les règles du white paper v0.2 :
+**REGAM Coin (RGC)**. Version 0.6.1 — le code applique les règles du white paper v0.2 :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
 tourner plusieurs ensemble. Voir « Écarts avec le white paper » et « Limites » pour ce qui
@@ -57,7 +57,7 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 70 tests (dont 8 sur de vrais nœuds en localhost)
+python -m pytest            # 78 tests (dont 10 sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
@@ -188,7 +188,8 @@ Le script `deploy/install-vps.sh` :
 - ouvre les ports P2P et celui de la page d'état si un pare-feu est actif ;
 - vérifie que la chaîne avance, puis affiche l'adresse de la page en direct.
 
-Relancer la commande après un `git pull` met le code à jour en gardant la chaîne. Quand une
+Relancer la commande après un `git pull` met le code à jour en gardant la chaîne : les
+validateurs sont relancés un par un, chacun attendu avant le suivant. Quand une
 version change les règles de la chaîne (la genèse porte un numéro de format), le script le
 détecte et s'arrête sans rien modifier ;
 `REGAM_RESET=1 bash /opt/regam/deploy/install-vps.sh` efface alors la chaîne d'essai et
@@ -297,6 +298,7 @@ reste protégé par les signatures vérifiées à l'arrivée de chaque message.
 | Fonds envoyés à une adresse mal tapée | Bitcoin, Ethereum | Adresse avec somme de contrôle de 4 octets, vérifiée avant toute signature. |
 | Comptes vides qui gonflent l'état | Ethereum 2016 | Les comptes vides sont supprimés automatiquement. |
 | Spam | toutes | Frais jamais nuls, contrôles bon marché avant les contrôles coûteux, file bornée par compte, blocs de taille bornée, une seule vérification de ticket par identité et par époque. |
+| Réseau bloqué après un redémarrage des validateurs | consensus à votes sans journal sur disque | Chaque validateur garde sur disque ce qu'il a signé et le bloc sur lequel il s'est engagé. Relancé au milieu d'un tour, il répète ses votes au lieu de se taire, ne propose pas un second bloc pour le même tour et peut reproposer le bloc engagé. |
 | « Rien à perdre », attaques longue portée | premiers systèmes à mise | Double vote prouvé sur la chaîne : dépôt confisqué ; le dépôt reste saisissable pendant les 21 jours de retrait. |
 | Émission accélérée par des blocs trop rapprochés | chaînes à récompense par bloc | L'écart minimal entre deux blocs est une règle de consensus. |
 | Inflation sans limite | plusieurs | Plafond vérifié à chaque émission ; la réserve de minage ne peut pas être pré-allouée ; les frais brûlés réduisent l'offre. |
@@ -320,7 +322,8 @@ regam/
   chain.py        genèse, construction / validation / validation finale des blocs
   mempool.py      transactions en attente
   storage.py      stockage SQLite (bloc + certificat), relecture complète au démarrage
-  node.py         un nœud : règles de vote, preuves de double vote, ticket du nœud
+  node.py         un nœud : règles de vote, preuves de double vote, ticket du nœud,
+                  reprise après un redémarrage
   driver.py       consensus sur réseau réel : tours, délais, rattrapage de tour
   noise.py        canal chiffré et authentifié (Noise XX)
   p2p.py          protocole réseau : poignée de main, enregistrements chiffrés, trames
@@ -330,7 +333,7 @@ regam/
   network.py      réseau simulé dans un processus (démo, benchmark, tests rapides)
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus
 deploy/           installation sur serveur (scripts + services systemd)
-tests/            70 tests
+tests/            78 tests
 ```
 
 Vie d'un bloc : le proposeur du tour (tiré au sort dans le comité) assemble le bloc →
@@ -338,6 +341,13 @@ chaque membre l'exécute et vérifie la racine d'état → **prevote** → à 2/
 membres se verrouillent sur le bloc et envoient un **precommit** → à 2/3 de precommits le
 bloc est final et stocké avec son certificat. Si le proposeur est absent, le tour suivant
 désigne un autre proposeur.
+
+Redémarrage : avant qu'un vote quitte le nœud, ce vote est écrit sur disque
+(`sign_state.json`), et le bloc sur lequel le validateur se verrouille l'est aussi
+(`sign_state.json.block`). Relancé, un validateur ne peut donc ni se contredire ni rester
+muet : il répète ce qu'il avait signé, ce qui laisse le tour se terminer même si tous les
+validateurs redémarrent en même temps. Sans ces fichiers (disque perdu), un validateur
+risquerait un double vote : ils se sauvegardent avec la clé.
 
 Vie d'une époque : au premier bloc, la graine du puzzle devient le hash du dernier bloc de
 l'époque précédente, que personne ne peut connaître à l'avance → chaque identité résout son
@@ -401,7 +411,8 @@ qu'un réseau réel atteindra.
   s'exécutent l'une après l'autre ; le white paper prévoit un cœur en Rust ou en Go.
 - Le proposeur est connu un bloc à l'avance ; un proposeur qui publie deux blocs n'est pas
   encore puni ; une identité exclue ne peut pas revenir.
-- Redémarrage = relecture de toute la chaîne (pas d'instantanés d'état).
+- Redémarrage = relecture de toute la chaîne (pas d'instantanés d'état). La reprise après
+  l'arrêt de tous les validateurs est testée sur une seule machine, pas entre serveurs.
 - **Shards : simulés seulement.** Le réseau réel tourne sur un seul shard ; voir la section
   « Shards » pour ce qui manque.
 - **Aucun audit de sécurité.** Ne pas y placer de valeur réelle en l'état.

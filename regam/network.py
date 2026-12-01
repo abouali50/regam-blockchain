@@ -132,6 +132,8 @@ class LocalNetwork:
             if proposer is None or proposer in offline:
                 continue   # proposer timed out: next round, next proposer
             proposal = proposer.propose(round_, now_ms)
+            if proposal is None:
+                continue   # it already proposed for this round before a restart
             block = proposal.block
             prevotes = gather(lambda n: n.on_proposal(proposal, now_ms))
             polka = [v for v in prevotes if v.block_hash == block.hash]
