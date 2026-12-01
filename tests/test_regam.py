@@ -14,7 +14,8 @@ from regam.crypto import (EMPTY_ROOT, ZERO_ADDR, h, merkle_proof, merkle_root, v
                           verify_merkle_proof)
 from regam.executor import apply_waves, schedule_waves, touched
 from regam.mempool import MempoolError
-from regam.state import Account, State, apply_tx, draw_committee, verify_account_proof
+from regam.state import (Account, State, apply_tx, draw_committee, verify_account_proof,
+                         votes_of)
 from regam.storage import SqliteStore
 from regam.transaction import HIDDEN, STAKE, TICKET, Transaction, TxError
 
@@ -122,7 +123,7 @@ def test_emission_matches_the_white_paper():
     p = Params()
     halving = p.halving_blocks
     assert halving == 31_536_000 == 2 * YEAR_BLOCKS          # 2 years of 2-second blocks
-    assert block_reward(p, 1, 0) == 9_512_937_595            # 9.5129 RGC
+    assert block_reward(p, 1, 0) == 9_512_937_595            # 9.5129 REGAM
     table = [9.5129, 4.7565, 2.3782, 1.1891, 0.5946]
     for era, expected in enumerate(table):
         first, last = era * halving + 1, (era + 1) * halving
@@ -156,7 +157,7 @@ def test_fee_is_fixed_half_burned_until_year_10():
     a, b = KeyPair.generate(), KeyPair.generate()
     st = funded_state((a, 100 * UNIT))
     base = P.base_fee
-    assert base == 100_000                                   # 0.0001 RGC
+    assert base == 100_000                                   # 0.0001 REGAM
     tx = transfer(a, b.address, 10 * UNIT, 0, FEE, CID)
     to_proposer = apply_tx(st, tx, base, 1)
     assert to_proposer == base // 2 and st.burned == base // 2
@@ -301,7 +302,7 @@ def test_genesis_rules_and_json_roundtrip():
                 [(val.public, DEPOSIT)], {team.address: (10, 50)}, {team.address: "équipe"})
     st = g.build_state()
     assert st.total_supply == outside_reserve and st.check_supply()
-    assert st.committee == (val.address,) and st.validator_set() == {val.address: 1}
+    assert st.committee == (val.address,) and st.validator_set() == {val.address: votes_of(DEPOSIT, P)}
     assert st.get(team.address).vesting == (5, 10, 50)
     again = Genesis.from_json(g.to_json())
     assert Blockchain(again).genesis_hash == Blockchain(g).genesis_hash
@@ -444,27 +445,43 @@ def test_new_validator_joins_the_committee_by_mining():
     assert len(net.nodes[1].chain.validators) == 4
 
 
-def test_committee_draw_is_weighted_capped_and_deterministic():
+def test_committee_votes_follow_the_deposit_and_the_draw_is_deterministic():
     params = Params(committee_max=10, max_lottery_entries=50)
     small = {bytes([1, i]) * 10: params.min_deposit for i in range(200)}
     big = {bytes([2, i]) * 10: 50 * params.min_deposit for i in range(10)}
-    whale = {bytes([3, 0]) * 10: 5_000 * params.min_deposit}  # counts as 50 entries, not 5,000
+    whale = {bytes([3, 0]) * 10: 5_000 * params.min_deposit}  # counts as 50 votes, not 5,000
     candidates = {**small, **big, **whale}
     wins = {"small": 0, "big": 0, "whale": 0}
     for i in range(300):
         seed = h(b"regam/test", i.to_bytes(4, "big"))
-        committee = draw_committee(candidates, seed, params)
-        assert committee == draw_committee(dict(reversed(candidates.items())), seed, params)
-        assert len(committee) == 10 == len(set(committee)) and list(committee) == sorted(committee)
-        wins["small"] += sum(a in small for a in committee)
-        wins["big"] += sum(a in big for a in committee)
-        wins["whale"] += sum(a in whale for a in committee)
-    # 200 entries for the small ones, 500 for the big ones, 50 for the whale
-    per_small, per_big, per_whale = wins["small"] / 200, wins["big"] / 10, wins["whale"]
-    assert per_big > 10 * per_small                           # a larger deposit wins more often
-    assert 0.5 < per_whale / per_big < 1.5                    # the cap holds
-    assert draw_committee({b"a" * 20: params.min_deposit - 1}, bytes(32), params) == ()
-    assert len(draw_committee(small, bytes(32), Params())) == 101    # never more than 101 seats
+        members, votes = draw_committee(candidates, seed, params)
+        assert (members, votes) == draw_committee(dict(reversed(candidates.items())), seed, params)
+        assert sum(votes) == 10 and min(votes) >= 1 and list(members) == sorted(set(members))
+        for addr, n in zip(members, votes):
+            wins["small" if addr in small else "big" if addr in big else "whale"] += n
+    # 200 votes for the small ones, 500 for the big ones, 50 for the whale: whether a deposit
+    # is split between identities or not, the votes drawn follow the share of the deposits
+    drawn = 300 * 10
+    assert abs(wins["small"] / drawn - 200 / 750) < 0.03
+    assert abs(wins["big"] / drawn - 500 / 750) < 0.03
+    assert abs(wins["whale"] / drawn - 50 / 750) < 0.02       # the cap holds
+
+
+def test_no_draw_while_every_candidate_can_sit():
+    params = Params()
+    few = {bytes([4, i]) * 10: (i + 1) * 30 * params.min_deposit for i in range(10)}
+    members, votes = draw_committee(few, bytes(32), params)
+    # all sit, each with one vote per min_deposit locked, capped at 100 per identity
+    assert members == tuple(sorted(few)) and votes == (30, 60, 90, 100, 100, 100, 100, 100, 100, 100)
+    assert draw_committee(few, b"\x07" * 32, params) == (members, votes)      # no chance involved
+    assert draw_committee({b"a" * 20: params.min_deposit - 1}, bytes(32), params) == ((), ())
+    at_the_limit = {bytes([5, i]) * 10: params.min_deposit for i in range(201)}
+    members, votes = draw_committee(at_the_limit, bytes(32), params)
+    assert len(members) == 201 and set(votes) == {1}
+    # one candidate more: 201 votes are drawn among all the votes
+    crowd = {bytes([6, i // 256, i % 256, 0]) * 5: 3 * params.min_deposit for i in range(202)}
+    members, votes = draw_committee(crowd, bytes(32), params)
+    assert sum(votes) == 201 and len(members) < 202 and max(votes) <= 3
 
 
 # ------------------------------------------------------------------------- consensus

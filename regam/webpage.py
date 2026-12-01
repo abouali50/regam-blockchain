@@ -59,11 +59,11 @@ footer { margin-top:24px; font-size:13px; color:var(--muted); overflow-wrap:anyw
     <div class="stat"><span class="label">Nœuds connectés</span><b id="peers">—</b></div>
     <div class="stat"><span class="label">Époque</span><b id="epoch">—</b></div>
     <div class="stat"><span class="label">Tickets de minage (époque)</span><b id="tickets">—</b></div>
-    <div class="stat"><span class="label">Récompense par bloc (RGC)</span><b id="reward">—</b></div>
-    <div class="stat"><span class="label">Pool des mineurs (RGC)</span><b id="pool">—</b></div>
-    <div class="stat"><span class="label">RGC en circulation</span><b id="supply">—</b></div>
-    <div class="stat"><span class="label">RGC minés</span><b id="minted">—</b></div>
-    <div class="stat"><span class="label">RGC brûlés</span><b id="burned">—</b></div>
+    <div class="stat"><span class="label">Récompense par bloc (REGAM)</span><b id="reward">—</b></div>
+    <div class="stat"><span class="label">Pool des mineurs (REGAM)</span><b id="pool">—</b></div>
+    <div class="stat"><span class="label">REGAM en circulation</span><b id="supply">—</b></div>
+    <div class="stat"><span class="label">REGAM minés</span><b id="minted">—</b></div>
+    <div class="stat"><span class="label">REGAM brûlés</span><b id="burned">—</b></div>
   </section>
   <h2>Derniers blocs</h2>
   <div class="scroll">
@@ -122,7 +122,7 @@ async function tick() {
   try {
     const st = await (await fetch('/status', {cache: 'no-store'})).json();
     $('height').textContent = st.height.toLocaleString('fr-FR');
-    $('validators').textContent = st.validators;
+    $('validators').textContent = st.validators + ' · ' + st.votes + ' voix';
     $('peers').textContent = st.peers;
     $('epoch').textContent = st.epoch + ' · bloc ' + st.epoch_block + '/' + st.epoch_blocks;
     $('tickets').textContent = st.tickets;

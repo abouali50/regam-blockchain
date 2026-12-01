@@ -3,7 +3,7 @@
   demo, bench, shards         essais locaux, sans réseau
   init, node, invite, join    créer un réseau, lancer un nœud, relier une autre machine
   keygen, status, balance     clés et consultation
-  send, stake, unstake, mine  envoyer des RGC, déposer, retirer, miner un ticket
+  send, stake, unstake, mine  envoyer des REGAM, déposer, retirer, miner un ticket
 """
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def _fr(message) -> str:
 
 def _amount(v: int) -> str:
     """French notation: spaces between thousands, comma before the decimals,
-    and no trailing zeros ("1 040 030 RGC", "12,5 RGC")."""
+    and no trailing zeros ("1 040 030 REGAM", "12,5 REGAM")."""
     whole, frac = divmod(abs(v), UNIT)
     text = f"{whole:,}".replace(",", " ")
     if frac:
@@ -148,7 +148,7 @@ def demo() -> None:
               f"hash={block.hash.hex()[:16]}…")
 
     print(f"REGAM Blockchain — chain_id {chain_id}, genesis {chain.genesis_hash.hex()[:16]}…")
-    print("4 validateurs (dépôt de 10 000 RGC chacun) + 1 nœud observateur")
+    print("4 validateurs (dépôt de 10 000 REGAM chacun) + 1 nœud observateur")
     print(f"Démo accélérée : époque de {params.epoch_blocks} blocs, division par 2 tous les "
           f"{params.halving_blocks} blocs\n")
 
@@ -174,7 +174,7 @@ def demo() -> None:
     print("\n3) Minage léger — un ticket par identité et par époque")
     net.submit(stake(carol, 1_000 * UNIT, 0, fee, chain_id))
     net.step()
-    print(f"   carol dépose 1 000 RGC : dépôt {_amount(st.get(carol.address).stake)}")
+    print(f"   carol dépose 1 000 REGAM : dépôt {_amount(st.get(carol.address).stake)}")
     t = time.perf_counter()
     sent = net.mine([carol])
     print(f"   {sent} tickets résolus (4 validateurs + carol) en {time.perf_counter() - t:.2f} s")
@@ -185,8 +185,9 @@ def demo() -> None:
     net.step()                                  # first block of epoch 1: the pool is shared
     gain = st.get(carol.address).balance - before
     print(f"   fin de l'époque : chaque ticket reçoit la même part du pool, soit {_amount(gain)}")
-    print(f"   comité de l'époque suivante : {len(chain.validators)} sièges, tirés parmi les "
-          f"mineurs qui font tourner un nœud")
+    print(f"   comité de l'époque suivante : {len(chain.validators)} validateurs, "
+          f"{sum(chain.validators.values())} voix (une par tranche de {_amount(params.min_deposit)} "
+          f"déposée)")
     print(f"   carol mine sans nœud : elle touche sa part mais ne siège pas "
           f"(au comité : {_yes(carol.address in chain.validators)})")
 
@@ -203,8 +204,9 @@ def demo() -> None:
     net.submit(transfer(alice, carol.address, 25 * UNIT, 1, fee, chain_id), offline=down)
     t = time.perf_counter()
     report(*net.step(offline=down), time.perf_counter() - t)
-    print(f"   la chaîne continue : {len(chain.validators) - 1} sièges sur "
-          f"{len(chain.validators)} dépassent le quorum des 2/3")
+    total = sum(chain.validators.values())
+    print(f"   la chaîne continue : {total - chain.validators[net.nodes[3].address]} voix sur "
+          f"{total} dépassent le quorum des 2/3")
 
     print("\n6) Un validateur signe deux votes contradictoires (double vote)")
     cheater = vkeys[3]
@@ -218,7 +220,8 @@ def demo() -> None:
     acc = st.get(cheater.address)
     print(f"   dépôt avant : {_amount(before)}  →  après : {_amount(acc.stake)}  "
           f"(confisqué et brûlé, identité exclue : {_yes(acc.jailed)})")
-    print(f"   comité : {len(chain.validators)} sièges")
+    print(f"   comité : {len(chain.validators)} validateurs, "
+          f"{sum(chain.validators.values())} voix")
 
     print("\n7) État final")
     roots = {n.chain.state.root() for n in net.nodes}
@@ -321,7 +324,7 @@ def shards(n_shards: int, n_validators: int, n_txs: int, cross: float, block_siz
         verdict = "accepté"
     except BlockError:
         verdict = "refusé (il ne figure dans aucun bloc final du shard 1)"
-    print("   un reçu fabriqué d'un million de RGC      :", verdict)
+    print("   un reçu fabriqué d'un million de REGAM      :", verdict)
     stray = transfer(alice, bob.address, UNIT, 1, fee, p.chain_id)
     reason = try_submit(net.shards[1].nodes[0], stray)      # shard 2 is never alice's
     print("   une transaction d'alice envoyée à un autre shard :",
@@ -354,7 +357,7 @@ def shards(n_shards: int, n_validators: int, n_txs: int, cross: float, block_siz
     def both(key: str) -> bool:
         return bool(first[key] and audit[key])
 
-    print(f"   aucun RGC créé ni perdu (offre des shards + reçus en route = "
+    print(f"   aucun REGAM créé ni perdu (offre des shards + reçus en route = "
           f"genèse + minés − brûlés) : {_yes(both('supply_conserved'))}")
     print(f"   chaque reçu crédité une seule fois, dans l'ordre : {_yes(both('receipts_exact'))}")
     print(f"   comptabilité exacte dans chaque shard : {_yes(both('shards_balanced'))}")
@@ -474,7 +477,7 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
         with open(os.path.join(home, "config.json"), "w") as f:
             json.dump(config, f, indent=2)
     print(f"Réseau créé dans {directory}/ : genesis.json, node1 … node{n}")
-    print("Répartition du milliard de RGC (white paper, chapitre 6) :")
+    print("Répartition du milliard de REGAM (white paper, chapitre 6) :")
     print("  600 000 000  minage et validation, créés bloc après bloc")
     print("  150 000 000  fonds écosystème          fonds/ecosysteme.json")
     print("  100 000 000  équipe fondatrice         fonds/equipe.json")
@@ -489,22 +492,26 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
         print(f"RPC du nœud 1      :  http://127.0.0.1:{base_port + 1}")
 
 
-def invite(directory: str, host: str | None) -> None:
-    """Print the commands that let another machine join this network."""
+def invite(directory: str, host: str | None, save: bool = False) -> None:
+    """Print the commands that let another machine join this network. With `save`,
+    the invitation is also left in each node's folder, where its API serves it."""
     host = host or _local_ip()
     if not host:
         raise SystemExit("adresse publique introuvable : ajoute --host <adresse de ce serveur>")
     with open(os.path.join(directory, "genesis.json")) as f:
         genesis = f.read()
-    peers = []
+    peers, homes, public = [], [], None
     for name in sorted(os.listdir(directory)):
         home = os.path.join(directory, name)
         if not os.path.exists(os.path.join(home, "node_key.json")):
             continue
         with open(os.path.join(home, "config.json")) as f:
-            port = json.load(f)["p2p_port"]
+            config = json.load(f)
+        if config.get("rpc_host") == "0.0.0.0" and public is None:
+            public = f"http://{host}:{config['rpc_port']}"     # the node open to the Internet
         node_key = load_or_create_node_key(os.path.join(home, "node_key.json"))
-        peers.append(f"{noise.public_bytes(node_key).hex()}@{host}:{port}")
+        peers.append(f"{noise.public_bytes(node_key).hex()}@{host}:{config['p2p_port']}")
+        homes.append(home)
     if not peers:
         raise SystemExit(f"aucun nœud trouvé dans {directory}")
     try:
@@ -513,8 +520,16 @@ def invite(directory: str, host: str | None) -> None:
         raise SystemExit(_other_version(e, "cette chaîne"))
     blob = json.dumps({"genesis": genesis, "peers": peers}, separators=(",", ":")).encode()
     token = base64.urlsafe_b64encode(zlib.compress(blob, 9)).decode()
+    if save:
+        for home in homes:
+            with open(os.path.join(home, "invitation.txt"), "w") as f:
+                f.write(token + "\n")
     print(f"Invitation pour rejoindre le réseau par {host} ({len(peers)} nœuds).\n")
     # The other server first brings its code to this version, then joins.
+    if save and public:
+        print("Sur un autre serveur, en root :\n")
+        print(f"cd /opt/regam && git pull --ff-only && bash deploy/join-server.sh {public}\n")
+        return
     print("Sur un autre serveur, en root (une seule ligne, à copier en entier) :\n")
     print(f"cd /opt/regam && git pull --ff-only && bash deploy/join-server.sh {token}\n")
     print("Sur un ordinateur, dans le dossier du code :\n")
@@ -699,7 +714,7 @@ def show_balance(rpc: str, address: str) -> None:
     if pending:
         print(f"En cours de retrait   : {_amount(pending)}")
     if int(acc["deposit"]):
-        print(f"Siège au comité       : {'oui' if acc['in_committee'] else 'non'}")
+        print(f"Voix au comité        : {acc['votes']}")
         print(f"Ticket de l'époque    : {'oui' if acc['has_ticket'] else 'non'}")
     print(f"Transactions envoyées : {acc['nonce']}")
 
@@ -735,6 +750,8 @@ def main() -> None:
     inv = sub.add_parser("invite", help="affiche la commande pour qu'une autre machine rejoigne")
     inv.add_argument("--dir", default=os.environ.get("REGAM_DIR", "testnet"))
     inv.add_argument("--host", help="adresse publique de cette machine (défaut : détectée)")
+    inv.add_argument("--save", action="store_true",
+                     help="laisse aussi l'invitation aux nœuds, qui la servent à l'adresse /invite")
     j = sub.add_parser("join", help="crée un nœud observateur à partir d'une invitation")
     j.add_argument("--home", required=True)
     j.add_argument("--token", required=True)
@@ -743,17 +760,17 @@ def main() -> None:
     n = sub.add_parser("node", help="lance un nœud")
     n.add_argument("--home", required=True)
     n.add_argument("--genesis")
-    s = sub.add_parser("send", help="envoie des RGC")
+    s = sub.add_parser("send", help="envoie des REGAM")
     s.add_argument("--rpc", default=DEFAULT_RPC)
     s.add_argument("--key", required=True, help="fichier de clé (ex. testnet/faucet.json)")
     s.add_argument("--to", required=True)
-    s.add_argument("--amount", required=True, help="en RGC, ex. 100 ou 12,5")
+    s.add_argument("--amount", required=True, help="en REGAM, ex. 100 ou 12,5")
     for name, text in (("stake", "bloque un dépôt (pour miner et entrer au comité)"),
                        ("unstake", "retire un dépôt (rendu après le délai de retrait)")):
         d = sub.add_parser(name, help=text)
         d.add_argument("--rpc", default=DEFAULT_RPC)
         d.add_argument("--key", required=True)
-        d.add_argument("--amount", required=True, help="en RGC")
+        d.add_argument("--amount", required=True, help="en REGAM")
     m = sub.add_parser("mine", help="mineur léger : résout le puzzle de l'époque et envoie le ticket")
     m.add_argument("--rpc", default=DEFAULT_RPC)
     m.add_argument("--key", required=True)
@@ -776,7 +793,7 @@ def main() -> None:
         init(args.dir, args.validators, args.host, args.base_port, args.listen,
              args.public_status, args.block_time_ms, args.epoch_blocks, args.puzzle_bits)
     elif args.cmd == "invite":
-        invite(args.dir, args.host)
+        invite(args.dir, args.host, args.save)
     elif args.cmd == "join":
         join(args.home, args.token, args.p2p_port, args.rpc_port)
     elif args.cmd == "node":

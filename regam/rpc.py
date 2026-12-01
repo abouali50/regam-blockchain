@@ -3,7 +3,8 @@
   GET  /                       live status page (HTML)
   GET  /status                 chain and node summary
   GET  /account/<address>      balance, nonce, stake
-  GET  /validators             the committee of the current epoch
+  GET  /validators             the committee of the current epoch, with the votes of each member
+  GET  /invite                 the invitation another server needs to join (if one was saved)
   GET  /mining/<address>       the puzzle a light miner must solve this epoch
   GET  /block/<height>         block header, transaction ids, finality signatures
   POST /tx  {"tx": "<hex>"}    submit a signed transaction
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 
 from .block import Block, Commit
 from .config import block_reward, epoch_of
@@ -111,6 +113,7 @@ class RpcServer:
                 "state_root": chain.tip.state_root.hex(),
                 "base_fee": str(chain.next_base_fee()),
                 "validators": len(chain.validators),
+                "votes": sum(chain.validators.values()),
                 "is_validator": node.is_validator,
                 "peers": self.service.p2p.peer_count(),
                 "mempool": len(node.mempool),
@@ -138,12 +141,23 @@ class RpcServer:
                 "deposit": str(acc.stake), "jailed": acc.jailed,
                 "unbonding": [{"amount": str(a), "release_height": r} for a, r in acc.unbonding],
                 "in_committee": addr in chain.validators,
+                "votes": chain.validators.get(addr, 0),
                 "has_ticket": acc.ticket_epoch == epoch and acc.ticket_epoch >= 0,
             }
         if method == "GET" and parts == ["validators"]:
             return 200, {"validators": [
-                {"address": format_address(a), "deposit": str(chain.state.committed(a).stake)}
+                {"address": format_address(a), "deposit": str(chain.state.committed(a).stake),
+                 "votes": chain.validators[a]}
                 for a in sorted(chain.validators)]}
+        if method == "GET" and parts == ["invite"]:
+            # Saved by "regam invite --save": genesis and peers, nothing secret. It lets
+            # another server join with the address of this node alone.
+            home = self.service.home
+            path = os.path.join(home, "invitation.txt") if home else ""
+            if not path or not os.path.exists(path):
+                return 404, {"error": "no invitation saved on this node"}
+            with open(path) as f:
+                return 200, {"invitation": f.read().strip()}
         if method == "GET" and len(parts) == 2 and parts[0] == "mining":
             addr = parse_address(parts[1])
             acc = chain.state.committed(addr)

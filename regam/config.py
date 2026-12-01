@@ -9,11 +9,11 @@ from dataclasses import dataclass, fields
 
 from .codec import Writer
 
-SYMBOL = "RGC"   # REGAM Coin
+SYMBOL = "REGAM"   # REGAM Coin
 DECIMALS = 9
 UNIT = 10 ** DECIMALS          # all amounts are integers in the smallest unit; no floats anywhere
 YEAR_BLOCKS = 15_768_000       # one year of 2-second blocks
-CHAIN_FORMAT = 3               # raised whenever blocks, transactions or the genesis change shape
+CHAIN_FORMAT = 4               # raised whenever blocks, transactions or the genesis change shape
 MAX_SHARDS = 1024
 
 
@@ -24,10 +24,10 @@ class Params:
     # --- money (white paper, chapter 6)
     max_supply: int = 1_000_000_000 * UNIT         # hard cap
     mining_reserve: int = 600_000_000 * UNIT       # 60 %: only ever created by block rewards
-    initial_block_reward: int = 9_512_937_595      # 9.5129 RGC: 300 million over the first 2 years
+    initial_block_reward: int = 9_512_937_595      # 9.5129 REGAM: 300 million over the first 2 years
     halving_blocks: int = 2 * YEAR_BLOCKS          # the reward is halved every 2 years
     miner_share_bps: int = 5000                    # half of each reward goes to the light miners
-    base_fee: int = 100_000                        # 0.0001 RGC, fixed
+    base_fee: int = 100_000                        # 0.0001 REGAM, fixed
     max_fee_multiplier: int = 10                   # congestion surcharge capped at x10
     fee_burn_bps: int = 5000                       # half of the fees is burned ...
     fee_burn_until: int = 10 * YEAR_BLOCKS         # ... until year 10; then all go to validators
@@ -41,9 +41,10 @@ class Params:
     min_deposit: int = 1_000 * UNIT                # to mine and to be drawn into the committee
     unbonding_blocks: int = 907_200                # 21 days; the deposit stays slashable meanwhile
     slash_bps: int = 10_000                        # a double vote confiscates the deposit
-    committee_min: int = 21
-    committee_max: int = 101
-    max_lottery_entries: int = 100                 # one entry per min_deposit, capped per identity
+    committee_min: int = 21                        # fewer candidates: the committee is not renewed
+    committee_max: int = 201                       # up to that many candidates all sit; beyond,
+                                                   # that many votes are drawn among theirs
+    max_lottery_entries: int = 100                 # votes per identity: one per min_deposit, capped
 
     # --- light mining (memory-hard puzzle of fixed difficulty)
     puzzle_log_n: int = 14                         # memory = 128 * r * 2^log_n bytes (16 MiB)

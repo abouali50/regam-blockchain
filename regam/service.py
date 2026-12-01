@@ -49,6 +49,7 @@ class NodeService:
             # Receipts between shards are not carried by the network protocol yet:
             # coins sent to another shard would never arrive.
             raise ValueError("this version runs several shards in the local simulator only")
+        self.home = home
         store = sign_path = None
         node_key = noise.generate_key()   # used as is when the node has no home directory
         if home:

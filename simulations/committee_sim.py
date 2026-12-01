@@ -47,7 +47,7 @@ def fork_at(n: int, strict: bool = True) -> int:
 
 def seat_cost(honest_validators: int = 21, honest_deposit: int = 100_000,
               min_deposit: int = 1_000, max_entries: int = 100) -> dict:
-    """Deposit (in RGC) an attacker must lock to block the chain, or to finalize
+    """Deposit (in REGAM) an attacker must lock to block the chain, or to finalize
     a block alone, when every candidate sits (no draw), under two voting rules:
     one seat per identity (white paper v0.2) or one vote per `min_deposit` locked."""
     def smallest(honest: int, alone: bool) -> int:
@@ -162,15 +162,15 @@ def main():
 
     print("=" * 76)
     print("2. Sans tirage : dépôt qu'un attaquant doit bloquer quand tous les candidats")
-    print("   siègent, face à 21 validateurs honnêtes de 100 000 RGC chacun")
+    print("   siègent, face à 21 validateurs honnêtes de 100 000 REGAM chacun")
     print("=" * 76)
     c = seat_cost()
     print(f"{'règle de vote':>32} {'pour bloquer':>16} {'pour finaliser seul':>21}")
-    print(f"{'un siège par identité (v0.2)':>32} {_count(c['seat_block']) + ' RGC':>16} "
-          f"{_count(c['seat_forge']) + ' RGC':>21}")
-    print(f"{'une voix par part de dépôt':>32} {_count(c['share_block']) + ' RGC':>16} "
-          f"{_count(c['share_forge']) + ' RGC':>21}")
-    print(f"Lecture : les validateurs honnêtes ont bloqué {_count(c['honest'])} RGC. Avec un siège par")
+    print(f"{'un siège par identité (v0.2)':>32} {_count(c['seat_block']) + ' REGAM':>16} "
+          f"{_count(c['seat_forge']) + ' REGAM':>21}")
+    print(f"{'une voix par part de dépôt':>32} {_count(c['share_block']) + ' REGAM':>16} "
+          f"{_count(c['share_forge']) + ' REGAM':>21}")
+    print(f"Lecture : les validateurs honnêtes ont bloqué {_count(c['honest'])} REGAM. Avec un siège par")
     print("identité, un siège coûte le dépôt minimum. Avec une voix par part de dépôt, il")
     print("faut bloquer la moitié des dépôts honnêtes pour arrêter la chaîne, et plus du")
     print("double pour finaliser seul.")
@@ -194,12 +194,12 @@ def main():
     print(f"{'dépôt':>12} {'identités':>10} {'capital bloqué':>18} {'part du supply':>15} "
           f"{'heures de CPU par époque':>25}")
     for d, a, cap, pct, cpu in attack_cost(100_000, (100, 1_000, 10_000)):
-        print(f"{_count(d) + ' RGC':>12} {_count(a):>10} {_count(cap) + ' RGC':>18} "
+        print(f"{_count(d) + ' REGAM':>12} {_count(a):>10} {_count(cap) + ' REGAM':>18} "
               f"{_pct(pct / 100, 2):>15} {f'{cpu:.1f}'.replace('.', ','):>25}")
     print()
     print("Lecture : le travail du puzzle est presque gratuit (environ 139 heures de")
     print("processeur par époque). La sécurité contre les fausses identités repose donc sur")
-    print("le DÉPÔT BLOQUÉ, et seulement si le RGC a une vraie valeur (white paper, chapitre 10).")
+    print("le DÉPÔT BLOQUÉ, et seulement si le REGAM a une vraie valeur (white paper, chapitre 10).")
 
 
 if __name__ == "__main__":

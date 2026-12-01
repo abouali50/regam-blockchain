@@ -148,9 +148,15 @@ fi
 IP="$( (ip -4 route get 1.1.1.1 2>/dev/null || true) | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)"
 [ -n "$IP" ] || IP="$( (hostname -I 2>/dev/null || true) | awk '{print $1}')"
 
+# Leave the invitation with the nodes: another server then joins with the address alone.
+(cd "$CODE_DIR" && python3 -m regam invite --dir "$DATA_DIR" --host "${IP:-127.0.0.1}" --save >/dev/null) \
+  && chown "$RUN_USER:$RUN_USER" "$DATA_DIR"/node*/invitation.txt \
+  || echo "invitation non enregistree : utilise 'regam invite' pour relier un autre serveur"
+
 printf '\n==================================================================\n'
 printf ' REGAM TESTNET EN MARCHE : hauteur %s -> %s en 8 secondes (un bloc toutes les 2 s)\n' "$H1" "$H2"
 printf ' Page en direct : http://%s:%s/\n' "${IP:-IP_DU_SERVEUR}" "$STATUS_PORT"
+printf ' Autre serveur  : bash deploy/join-server.sh http://%s:%s\n' "${IP:-IP_DU_SERVEUR}" "$STATUS_PORT"
 printf ' Commandes      : regam status\n'
 printf '                  journalctl -u regam-node@1 -f\n'
 printf '==================================================================\n'

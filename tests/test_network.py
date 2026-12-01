@@ -233,9 +233,12 @@ def test_nodes_mine_every_epoch_and_a_new_validator_joins():
             status, acc = await http(observer.rpc.port, f"/account/{format_address(newcomer.address)}")
             assert acc["in_committee"] and acc["deposit"] == str(2 * P.min_deposit)
 
-            # and it really votes: its signature shows up in finality certificates
+            # and it really votes: its signature shows up in finality certificates. The four
+            # founders hold enough votes to finalize without waiting for its two, so the
+            # certificate to look at is the one its own node assembled.
             def signs():
-                raw = chain.store.get(chain.height)[1]
+                own = new_node.node.chain
+                raw = own.store.get(own.height)[1]
                 return newcomer.address in {v.validator for v in Commit.decode(raw).votes}
 
             await wait_until(signs, timeout=30)

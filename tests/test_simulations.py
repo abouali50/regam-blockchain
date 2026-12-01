@@ -69,22 +69,32 @@ def test_two_final_blocks_need_a_little_more_than_a_third_of_the_votes():
     assert sim.fork_at(21, strict=False) == 7                # v0.2: exactly one third
 
 
-def test_a_seat_per_identity_made_a_seat_cost_the_minimum_deposit():
-    """Chapter 14: what the lottery of the code gives today, against the rule kept."""
+def test_a_vote_per_share_of_deposit_makes_an_attack_cost_the_deposits():
+    """Chapter 14: what an attacker must lock against 21 honest validators of 100 000 each."""
+    cost = sim.seat_cost()
+    # white paper v0.2 gave one seat per identity: a seat cost the minimum deposit
+    assert (cost["seat_block"], cost["seat_forge"]) == (11_000, 43_000)
+    assert (cost["honest"], cost["share_block"], cost["share_forge"]) == (
+        2_100_000, 1_050_000, 4_201_000)
+    # the rule of the code: the committee the chain draws gives exactly these thresholds
     p = Params()
     honest = {KeyPair.generate().address: 100_000 * UNIT for _ in range(21)}
 
-    def seats(k):
-        bad = {KeyPair.generate().address: p.min_deposit for _ in range(k)}
-        committee = draw_committee({**honest, **bad}, b"\x05" * 32, p)
-        return sum(a in bad for a in committee), len(committee)
+    def attack(deposit_in_coins):
+        """An attacker locks this much, in identities of 100 000 at most."""
+        bad, left = {}, deposit_in_coins
+        while left > 0:
+            bad[KeyPair.generate().address] = min(left, 100_000) * UNIT
+            left -= 100_000
+        members, votes = draw_committee({**honest, **bad}, b"\x05" * 32, p)
+        held = sum(n for a, n in zip(members, votes) if a in bad)
+        total = sum(votes)
+        return held >= total - quorum(total) + 1, held >= quorum(total)
 
-    for k, blocks, alone in ((10, False, False), (11, True, False), (42, True, False),
-                             (43, True, True)):
-        held, n = seats(k)
-        assert (held >= n - quorum(n) + 1, held >= quorum(n)) == (blocks, alone), k
-    assert sim.seat_cost() == {"honest": 2_100_000, "seat_block": 11_000, "seat_forge": 43_000,
-                               "share_block": 1_050_000, "share_forge": 4_201_000}
+    assert attack(1_049_000) == (False, False)
+    assert attack(1_050_000) == (True, False)       # half of the honest deposits: the chain stops
+    assert attack(4_200_000) == (True, False)
+    assert attack(4_201_000) == (True, True)        # more than twice: it finalizes alone
 
 
 def test_default_rule_is_the_one_the_chain_applies():
@@ -128,8 +138,8 @@ def test_attack_cost_table_of_chapter_14():
                "--whale-trials", "3"]
     out = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
-    assert "25,6370 %" in out.stdout and "138,9" in out.stdout and "50 000 000 RGC" in out.stdout
-    assert "1 050 000 RGC" in out.stdout and "2 bis" not in out.stdout
+    assert "25,6370 %" in out.stdout and "138,9" in out.stdout and "50 000 000 REGAM" in out.stdout
+    assert "1 050 000 REGAM" in out.stdout and "2 bis" not in out.stdout
     old = subprocess.run(command + ["--v02"], cwd=ROOT, capture_output=True, text=True,
                          timeout=120)
     assert old.returncode == 0, old.stderr

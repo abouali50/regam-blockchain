@@ -102,23 +102,32 @@ def _bucket_hash(entries: dict[bytes, bytes] | None) -> bytes:
     return h(b"regam/bucket", b"".join(a + entries[a] for a in sorted(entries)))
 
 
-def draw_committee(candidates: dict[bytes, int], seed: bytes, params) -> tuple:
-    """Lottery for the committee seats: weighted by deposit, one seat per identity.
+def votes_of(deposit: int, params) -> int:
+    """Votes a locked deposit gives in the committee: one per `min_deposit`, capped."""
+    return min(deposit // params.min_deposit, params.max_lottery_entries)
 
-    Each identity gets one entry per `min_deposit` locked (capped). Every entry
-    is hashed with the seed; the identities owning the smallest hashes win. This
-    is exact weighted sampling without replacement, with integers only, so every
-    node computes the same committee.
+
+def draw_committee(candidates: dict[bytes, int], seed: bytes, params) -> tuple[tuple, tuple]:
+    """Committee of an epoch: its members (sorted) and the votes of each.
+
+    A vote costs `min_deposit` locked, so what weighs is the deposit, not the
+    number of identities. While there are at most `committee_max` candidates
+    they all sit with all their votes: nothing is left to chance. Beyond that,
+    `committee_max` votes are drawn among all the votes of the candidates: each
+    vote is hashed with the seed and the smallest hashes win, so an identity
+    holds as many votes as it has winning ones. Integers only, so every node
+    computes the same committee.
     """
-    scored = []
-    for addr, deposit in candidates.items():
-        entries = min(deposit // params.min_deposit, params.max_lottery_entries)
-        if entries <= 0:
-            continue
-        best = min(h(b"regam/lottery", seed, addr, j.to_bytes(4, "big")) for j in range(entries))
-        scored.append((best, addr))
-    scored.sort()
-    return tuple(sorted(addr for _, addr in scored[:params.committee_max]))
+    votes = {a: votes_of(deposit, params) for a, deposit in candidates.items()}
+    votes = {a: n for a, n in votes.items() if n > 0}
+    if len(votes) > params.committee_max:
+        scored = sorted((h(b"regam/lottery", seed, a, j.to_bytes(4, "big")), a)
+                        for a, n in votes.items() for j in range(n))
+        votes = {}
+        for _, a in scored[:params.committee_max]:
+            votes[a] = votes.get(a, 0) + 1
+    members = tuple(sorted(votes))
+    return members, tuple(votes[a] for a in members)
 
 
 class StateTree:
@@ -172,7 +181,8 @@ class State:
         self.minted = 0                       # created by block rewards so far
         self.ticket_pool = 0                  # miners' share of the current epoch
         self.epoch_seed = ZERO_HASH           # puzzle seed of the current epoch
-        self.committee: tuple = ()            # addresses holding a seat this epoch
+        self.committee: tuple = ()            # addresses sitting in the committee this epoch
+        self.committee_votes: tuple = ()      # votes of each of them, in the same order
         self.tickets: tuple = ()              # identities with a valid ticket this epoch
         self.candidates: tuple = ()           # those of them standing for the committee
         self.exported = 0                     # coins sent to other shards so far
@@ -211,14 +221,15 @@ class State:
     def _scalars(self) -> tuple:
         return (self.total_supply, self.burned, self.minted, self.ticket_pool,
                 self.epoch_seed, self.committee, self.tickets, self.candidates,
-                self.exported, self.imported, self.outbox, self.inbox)
+                self.exported, self.imported, self.outbox, self.inbox, self.committee_votes)
 
     def committed_scalars(self) -> dict:
         """The scalars of the last committed state, ignoring an open snapshot."""
         s = self._jscalars if self._jscalars is not None else self._scalars()
         return {"total_supply": s[0], "burned": s[1], "minted": s[2], "ticket_pool": s[3],
                 "epoch_seed": s[4], "committee": s[5], "tickets": s[6], "candidates": s[7],
-                "exported": s[8], "imported": s[9], "outbox": s[10], "inbox": s[11]}
+                "exported": s[8], "imported": s[9], "outbox": s[10], "inbox": s[11],
+                "committee_votes": s[12]}
 
     # ------------------------------------------------------- snapshot / rollback
     def snapshot(self) -> None:
@@ -246,7 +257,8 @@ class State:
                 self.queue[height] = original
         (self.total_supply, self.burned, self.minted, self.ticket_pool,
          self.epoch_seed, self.committee, self.tickets, self.candidates,
-         self.exported, self.imported, self.outbox, self.inbox) = self._jscalars
+         self.exported, self.imported, self.outbox, self.inbox,
+         self.committee_votes) = self._jscalars
         self.receipts = []
         self.commit()
 
@@ -284,7 +296,8 @@ class State:
         w = Writer()
         w.u128(self.total_supply).u128(self.burned).u128(self.minted).u128(self.ticket_pool)
         w.raw(self.epoch_seed)
-        w.raw(h(b"regam/committee", b"".join(self.committee)))
+        w.raw(h(b"regam/committee", b"".join(
+            a + n.to_bytes(4, "big") for a, n in zip(self.committee, self.committee_votes))))
         w.raw(h(b"regam/tickets", b"".join(self.tickets)))
         w.raw(h(b"regam/candidates", b"".join(self.candidates)))
         w.u32(self.shard_id).u128(self.exported).u128(self.imported)
@@ -313,9 +326,10 @@ class State:
         return acc.stake >= self.params.min_deposit and not acc.jailed and bool(acc.pubkey)
 
     def validator_set(self) -> dict[bytes, int]:
-        """Committee members able to vote now. Each seat weighs one vote."""
+        """Committee members able to vote now, with the votes each one holds."""
         get = self.get
-        return {a: 1 for a in self.committee if self.eligible(get(a))}
+        return {a: n for a, n in zip(self.committee, self.committee_votes)
+                if self.eligible(get(a))}
 
     def _close_epoch(self, seed: bytes) -> None:
         """Pay the miners of the epoch that just ended, then draw the committee
@@ -330,8 +344,8 @@ class State:
         get = self.get
         candidates = {a: get(a).stake for a in self.candidates if self.eligible(get(a))}
         if len(candidates) >= p.committee_min:
-            self.committee = draw_committee(candidates, seed, p)
-        # otherwise too few candidates qualified: the previous committee keeps its seats
+            self.committee, self.committee_votes = draw_committee(candidates, seed, p)
+        # otherwise too few candidates qualified: the previous committee stays
 
     # ------------------------------------------------------------ block lifecycle
     def begin_block(self, height: int, parent_hash: bytes) -> None:

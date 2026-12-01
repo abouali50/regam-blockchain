@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # REGAM Blockchain - relie ce serveur a un reseau existant, comme noeud observateur.
 #
+#   bash deploy/join-server.sh http://<adresse du reseau>:26601
 #   bash deploy/join-server.sh <invitation>
 #
-# L'invitation est la longue ligne affichee par "regam invite" sur un serveur du reseau.
+# L'adresse est celle de la page en direct d'un serveur du reseau : le script y lit
+# l'invitation. On peut aussi coller l'invitation elle-meme, la longue ligne affichee
+# par "regam invite".
 # Le noeud observateur suit la chaine et verifie chaque bloc. Il n'ouvre aucun port vers
 # l'exterieur : il se connecte lui-meme aux noeuds du reseau.
 #
@@ -57,6 +60,21 @@ echo "ok"
 
 step "3/4 Noeud observateur"
 VERDICT=""
+case "$TOKEN" in
+  http://*|https://*)
+    # An address instead of an invitation: read the invitation the network serves there.
+    URL="${TOKEN%/}"
+    TOKEN="$(python3 - "$URL" <<'PY'
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1] + "/invite", timeout=20) as r:
+        print(json.load(r)["invitation"])
+except Exception:
+    sys.exit(1)
+PY
+)" || die "impossible de lire l'invitation a l'adresse $URL. Verifie que le serveur du reseau est a jour et en marche, puis relance la meme ligne. Rien n'a ete modifie."
+    echo "invitation lue a l'adresse $URL" ;;
+esac
 if [ -n "$TOKEN" ]; then
   # The invitation is checked before anything installed here is touched.
   VERDICT="$(cd "$CODE_DIR" && python3 - "$TOKEN" "$DATA_DIR/genesis.json" <<'PY'

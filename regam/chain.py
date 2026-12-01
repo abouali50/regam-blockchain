@@ -12,7 +12,7 @@ from .consensus import ConsensusError, is_equivocation, verify_commit
 from .crypto import (EMPTY_ROOT, ZERO_ADDR, address_from_pub, format_address, h,
                      parse_address, verify)
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
-from .state import State, apply_tx
+from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
 from .transaction import TICKET, Transaction, TxError
 
@@ -124,7 +124,7 @@ class Genesis:
             st.total_supply += amount
             if addr in self.vesting:
                 acc.vesting = (amount, *self.vesting[addr])
-        committee, seen = [], set()
+        committee, seen = {}, set()
         for pub, deposit in self.validators:
             if len(pub) != 32 or deposit < p.min_deposit:
                 raise ValueError("a genesis validator needs a valid key and the minimum deposit")
@@ -139,10 +139,11 @@ class Genesis:
             acc.stake += deposit
             acc.pubkey = pub
             st.total_supply += deposit
-            committee.append(addr)
+            committee[addr] = votes_of(deposit, p)
         if total > p.max_supply - p.mining_reserve:
             raise ValueError("genesis allocates more than the supply outside the mining reserve")
         st.committee = tuple(sorted(committee))
+        st.committee_votes = tuple(committee[a] for a in st.committee)
         return st
 
     def header(self, state: State) -> Header:
