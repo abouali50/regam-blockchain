@@ -1,9 +1,10 @@
-"""Proof-of-Stake BFT consensus rules (Tendermint family).
+"""BFT consensus rules of the validator committee (Tendermint family).
 
-A block is final the moment precommits from more than 2/3 of the stake exist:
-no forks, no probabilistic confirmations, no mining. Safety holds while less
-than 1/3 of the stake is malicious; if more than 1/3 is offline the chain
-stops rather than fork.
+The committee of an epoch is drawn among the light miners (state.draw_committee);
+each seat weighs one vote. A block is final the moment precommits from more than
+2/3 of the seats exist: no forks, no probabilistic confirmations. Safety holds
+while less than 1/3 of the committee is malicious; if more than 1/3 is offline
+the chain stops rather than fork.
 """
 from __future__ import annotations
 
@@ -16,13 +17,13 @@ class ConsensusError(Exception):
 
 
 def quorum(total_stake: int) -> int:
-    """Smallest stake strictly greater than 2/3 of the total."""
+    """Smallest voting weight strictly greater than 2/3 of the total."""
     return total_stake * 2 // 3 + 1
 
 
 def select_proposer(validators: dict[bytes, int], tip_hash: bytes, height: int,
                     round_: int) -> bytes:
-    """Stake-weighted, deterministic, and unknown until the previous block is final."""
+    """Weighted by voting power, deterministic, and unknown until the previous block is final."""
     total = sum(validators.values())
     if total <= 0:
         raise ConsensusError("empty validator set")

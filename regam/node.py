@@ -19,7 +19,7 @@ from .chain import BlockError, Blockchain, Genesis
 from .consensus import make_vote, quorum, select_proposer, tally
 from .crypto import KeyPair, verify
 from .mempool import Mempool, MempoolError
-from .transaction import Transaction
+from .transaction import Transaction, ticket
 
 
 class Node:
@@ -63,6 +63,27 @@ class Node:
             except MempoolError:
                 pass
         return accepted
+
+    # -------------------------------------------------------------- light mining
+    def mining_job(self) -> tuple[int, bytes] | None:
+        """(epoch, puzzle seed) when this node's identity still has to mine its
+        ticket for the epoch, else None."""
+        if self.kp is None:
+            return None
+        c = self.chain
+        epoch, seed = c.mining_info()
+        acc = c.state.committed(self.address)
+        if acc.jailed or acc.stake < c.params.min_deposit or acc.ticket_epoch == epoch:
+            return None
+        if self.address in self.mempool.tickets:
+            return None
+        return epoch, seed
+
+    def make_ticket(self, epoch: int, puzzle_nonce: bytes) -> Transaction:
+        p = self.chain.params
+        # A node votes when drawn, so its ticket stands for the committee.
+        return ticket(self.kp, epoch, puzzle_nonce, self.mempool.pending_nonce(self.address),
+                      p.base_fee * p.max_fee_multiplier, p.chain_id, candidate=True)
 
     # ----------------------------------------------------- durable signing state
     def _load_sign_state(self) -> None:
@@ -123,9 +144,9 @@ class Node:
             block, pol_round, pol = self.valid_block, self.valid_round, self.valid_polka
         else:
             c.drop_pending()
-            candidates = self.mempool.select(c.next_base_fee(), c.params.max_block_txs)
-            block = c.build_block(candidates, list(self.evidence.values()), self.address,
-                                  max(now_ms, c.tip.timestamp_ms + 1))
+            candidates = self.mempool.select(c.next_base_fee(), c.params.max_block_txs,
+                                             c.params.max_block_tickets)
+            block = c.build_block(candidates, list(self.evidence.values()), self.address, now_ms)
             pol_round, pol = -1, ()
         sig = self.kp.sign(proposal_hash(c.params.chain_id, height, round_, block.hash, pol_round))
         return Proposal(height, round_, block, pol_round, tuple(pol), self.address, sig)

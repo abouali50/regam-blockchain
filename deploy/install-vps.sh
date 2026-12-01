@@ -19,6 +19,8 @@ step() { printf '\n== %s\n' "$*"; }
 die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }
 node_status() { (cd "$CODE_DIR" && python3 -m regam status --rpc "http://127.0.0.1:$1" 2>/dev/null) || true; }
 height_of()   { node_status "$1" | sed -n 's/^hauteur \([0-9]*\).*/\1/p'; }
+# Can this version of the code read the chain that is already on disk?
+compatible()  { (cd "$CODE_DIR" && python3 -c 'import sys; from regam import Genesis; Genesis.from_json(open(sys.argv[1]).read())' "$1") >/dev/null 2>&1; }
 
 [ "$(id -u)" = 0 ] || die "lance ce script en root"
 command -v systemctl >/dev/null || die "systemd est requis"
@@ -74,12 +76,15 @@ PY
   (cd "$CODE_DIR" && python3 -m regam init --dir "$DATA_DIR" --validators $VALIDATORS \
       --host 127.0.0.1 --listen 0.0.0.0 --base-port "$BASE_PORT" --public-status)
 else
+  compatible "$DATA_DIR/genesis.json" || die "cette version change les regles de la chaine : la chaine actuelle ne peut pas etre reprise. Relance la meme commande avec REGAM_RESET=1 devant 'bash' pour repartir d'une nouvelle genese (la chaine d'essai actuelle sera effacee). Rien n'a ete modifie, les noeuds actuels tournent toujours."
   BASE_PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["p2p_port"])' "$DATA_DIR/node1/config.json")"
   echo "chaine existante conservee ($DATA_DIR, ports a partir de $BASE_PORT)"
 fi
 chown -R "$RUN_USER:$RUN_USER" "$DATA_DIR"
-chown root:root "$DATA_DIR/faucet.json"
+# The keys of the funds are not needed by the nodes: root only.
+chown -R root:root "$DATA_DIR/faucet.json" "$DATA_DIR/fonds"
 chmod 600 "$DATA_DIR/faucet.json"
+chmod 700 "$DATA_DIR/fonds"
 STATUS_PORT=$((BASE_PORT + 1))
 TX_PORT=$((BASE_PORT + 3))
 
@@ -114,7 +119,7 @@ else
 fi
 
 step "5/5 Verification"
-sleep 8
+sleep 10
 for i in $(seq 1 $VALIDATORS); do
   if ! systemctl is-active --quiet "regam-node@$i"; then
     journalctl -u "regam-node@$i" -n 30 --no-pager || true
@@ -122,7 +127,7 @@ for i in $(seq 1 $VALIDATORS); do
   fi
 done
 H1="$(height_of "$TX_PORT")"
-sleep 6
+sleep 8
 H2="$(height_of "$TX_PORT")"
 node_status "$TX_PORT"
 if [ -z "$H1" ] || [ -z "$H2" ] || [ "$H2" -le "$H1" ]; then
@@ -133,7 +138,7 @@ IP="$( (ip -4 route get 1.1.1.1 2>/dev/null || true) | sed -n 's/.* src \([0-9.]
 [ -n "$IP" ] || IP="$( (hostname -I 2>/dev/null || true) | awk '{print $1}')"
 
 printf '\n==================================================================\n'
-printf ' REGAM TESTNET EN MARCHE : hauteur %s -> %s en 6 secondes\n' "$H1" "$H2"
+printf ' REGAM TESTNET EN MARCHE : hauteur %s -> %s en 8 secondes (un bloc toutes les 2 s)\n' "$H1" "$H2"
 printf ' Page en direct : http://%s:%s/\n' "${IP:-IP_DU_SERVEUR}" "$STATUS_PORT"
 printf ' Commandes      : regam status\n'
 printf '                  journalctl -u regam-node@1 -f\n'

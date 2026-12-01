@@ -3,17 +3,17 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 
 from .block import Block, Commit, Evidence, Header
-from .config import Params
+from .config import Params, epoch_of, is_epoch_start
 from .consensus import ConsensusError, is_equivocation, verify_commit
-from .crypto import (ZERO_ADDR, EMPTY_ROOT, address_from_pub, format_address, h,
+from .crypto import (EMPTY_ROOT, ZERO_ADDR, address_from_pub, format_address, h,
                      parse_address, verify)
 from .state import State, apply_tx
 from .storage import MemoryStore
-from .transaction import Transaction, TxError
+from .transaction import TICKET, Transaction, TxError
 
 
 class BlockError(Exception):
@@ -31,59 +31,108 @@ def _verify_chunk(txs) -> list:
 
 
 class Genesis:
+    """The first state of the chain: who holds what before any block.
+
+    `balances` are liquid coins unless the address has a `vesting` entry
+    (cliff height, end height): then the whole genesis balance is frozen until
+    the cliff and released linearly until the end. `validators` are the first
+    committee, with their locked deposits. Everything else (60 % of the supply
+    by default) can only be created later by block rewards.
+    """
+
     def __init__(self, params: Params, timestamp_ms: int, balances: dict[bytes, int],
-                 validators: list[tuple[bytes, int]]) -> None:
+                 validators: list[tuple[bytes, int]], vesting: dict | None = None,
+                 labels: dict | None = None) -> None:
         self.params = params
         self.timestamp_ms = timestamp_ms
         self.balances = dict(balances)
-        self.validators = list(validators)   # (public key, stake)
+        self.validators = list(validators)   # (public key, deposit)
+        self.vesting = dict(vesting or {})   # address -> (cliff height, end height)
+        self.labels = dict(labels or {})     # address -> human-readable purpose
 
     def to_json(self) -> str:
+        allocations = []
+        for addr, amount in sorted(self.balances.items()):
+            entry = {"address": format_address(addr), "amount": str(amount)}
+            if addr in self.labels:
+                entry["label"] = self.labels[addr]
+            if addr in self.vesting:
+                entry["vesting"] = {"cliff": self.vesting[addr][0], "end": self.vesting[addr][1]}
+            allocations.append(entry)
         return json.dumps({
             "params": asdict(self.params),
             "timestamp_ms": self.timestamp_ms,
-            "balances": {format_address(a): str(v) for a, v in sorted(self.balances.items())},
-            "validators": [{"pubkey": pub.hex(), "stake": str(s)} for pub, s in self.validators],
+            "allocations": allocations,
+            "validators": [{"pubkey": pub.hex(), "deposit": str(d)} for pub, d in self.validators],
         }, indent=2)
 
     @classmethod
     def from_json(cls, text: str) -> "Genesis":
         d = json.loads(text)
-        return cls(Params(**d["params"]), d["timestamp_ms"],
-                   {parse_address(a): int(v) for a, v in d["balances"].items()},
-                   [(bytes.fromhex(v["pubkey"]), int(v["stake"])) for v in d["validators"]])
+        balances, vesting, labels = {}, {}, {}
+        for entry in d["allocations"]:
+            addr = parse_address(entry["address"])
+            if addr in balances:
+                raise ValueError("an address appears twice in the genesis allocations")
+            balances[addr] = int(entry["amount"])
+            if "label" in entry:
+                labels[addr] = str(entry["label"])
+            if "vesting" in entry:
+                vesting[addr] = (int(entry["vesting"]["cliff"]), int(entry["vesting"]["end"]))
+        validators = [(bytes.fromhex(v["pubkey"]), int(v["deposit"])) for v in d["validators"]]
+        return cls(Params(**d["params"]), d["timestamp_ms"], balances, validators, vesting, labels)
 
     def build_state(self) -> State:
-        st = State(self.params)
+        p = self.params
+        st = State(p)
         for addr, amount in self.balances.items():
-            st.mut(addr).balance += amount
+            if amount <= 0:
+                raise ValueError("genesis amounts must be positive")
+            acc = st.mut(addr)
+            acc.balance += amount
             st.total_supply += amount
-        for pub, amount in self.validators:
-            acc = st.mut(address_from_pub(pub))
-            acc.stake += amount
+            if addr in self.vesting:
+                cliff, end = self.vesting[addr]
+                if not 0 <= cliff < end:
+                    raise ValueError("vesting needs 0 <= cliff < end")
+                acc.vesting = (amount, cliff, end)
+        committee = []
+        for pub, deposit in self.validators:
+            if len(pub) != 32 or deposit < p.min_deposit:
+                raise ValueError("a genesis validator needs a valid key and the minimum deposit")
+            addr = address_from_pub(pub)
+            acc = st.mut(addr)
+            acc.stake += deposit
             acc.pubkey = pub
-            st.total_supply += amount
-        if st.total_supply > self.params.max_supply:
-            raise ValueError("genesis exceeds the maximum supply")
+            st.total_supply += deposit
+            committee.append(addr)
+        if len(set(committee)) != len(committee):
+            raise ValueError("a validator appears twice in the genesis")
+        if st.total_supply > p.max_supply - p.mining_reserve:
+            raise ValueError("genesis allocates more than the supply outside the mining reserve")
+        st.committee = tuple(sorted(committee))
         return st
 
     def header(self, state: State) -> Header:
         return Header(
             chain_id=self.params.chain_id, height=0,
             parent_hash=h(b"regam/params", self.params.encode()),
-            tx_root=EMPTY_ROOT, evidence_root=EMPTY_ROOT, state_root=state.root(),
-            timestamp_ms=self.timestamp_ms, proposer=ZERO_ADDR,
-            base_fee=self.params.min_base_fee, tx_count=0,
+            tx_root=EMPTY_ROOT, ticket_root=EMPTY_ROOT, evidence_root=EMPTY_ROOT,
+            state_root=state.root(), timestamp_ms=self.timestamp_ms, proposer=ZERO_ADDR,
+            base_fee=self.params.base_fee, tx_count=0,
         )
 
 
 def next_base_fee(params: Params, parent: Header) -> int:
-    """Fee rises when blocks are more than half full and falls otherwise (max 12.5%/block)."""
+    """The fee is fixed at `base_fee`. Only when blocks are more than half full
+    does a congestion surcharge build up (12.5 % per block at most), and it is
+    capped at `max_fee_multiplier` times the fixed fee."""
     target = max(1, params.max_block_txs // 2)
     delta = parent.base_fee * (parent.tx_count - target) // target // 8
     if parent.tx_count > target and delta == 0:
         delta = 1
-    return max(params.min_base_fee, parent.base_fee + delta)
+    fee = max(params.base_fee, parent.base_fee + delta)
+    return min(fee, params.base_fee * params.max_fee_multiplier)
 
 
 class Blockchain:
@@ -111,6 +160,15 @@ class Blockchain:
 
     def next_base_fee(self) -> int:
         return next_base_fee(self.params, self.tip)
+
+    def mining_info(self) -> tuple[int, bytes]:
+        """Epoch and puzzle seed that a ticket included in the next block must use."""
+        nxt = self.height + 1
+        if is_epoch_start(self.params, nxt):
+            seed = self.tip_hash              # a new epoch opens with the next block
+        else:
+            seed = self.state.committed_scalars()["epoch_seed"]
+        return epoch_of(self.params, nxt), seed
 
     def _refresh_validators(self) -> None:
         self.validators = self.state.validator_set()
@@ -166,16 +224,21 @@ class Blockchain:
             raise BlockError("wrong chain id")
         if hdr.height != self.height + 1 or hdr.parent_hash != self.tip_hash:
             raise BlockError("block does not extend the current tip")
-        if hdr.timestamp_ms <= self.tip.timestamp_ms:
-            raise BlockError("timestamp not after parent")
+        if hdr.timestamp_ms < self.tip.timestamp_ms + p.block_time_ms:
+            # Rewards are paid per block: blocks may not come faster than the block time.
+            raise BlockError("block comes too early after its parent")
         if hdr.tx_count != len(block.txs) or len(block.txs) > p.max_block_txs:
             raise BlockError("bad transaction count")
+        if sum(1 for tx in block.txs if tx.kind == TICKET) > p.max_block_tickets:
+            raise BlockError("too many mining tickets in the block")
         if hdr.base_fee != self.next_base_fee():
             raise BlockError("wrong base fee")
         if hdr.proposer not in self.validators:
-            raise BlockError("proposer is not a validator")
+            raise BlockError("proposer is not in the committee")
         if hdr.tx_root != Block.tx_root(block.txs):
             raise BlockError("transaction root mismatch")
+        if hdr.ticket_root != Block.ticket_root(block.txs):
+            raise BlockError("ticket root mismatch")
         if hdr.evidence_root != Block.evidence_root(block.evidence):
             raise BlockError("evidence root mismatch")
         self.warm_sig_cache(block.txs)
@@ -189,14 +252,14 @@ class Blockchain:
 
     def _execute(self, block: Block) -> bytes:
         st, hdr = self.state, block.header
-        st.begin_block(hdr.height)
+        st.begin_block(hdr.height, hdr.parent_hash)
         for ev in block.evidence:
             self._check_evidence(ev, hdr.height)
             st.slash(ev.vote_a.validator)
-        tips = 0
+        fees = 0
         for tx in block.txs:
-            tips += apply_tx(st, tx, hdr.base_fee, hdr.height)
-        st.end_block(hdr.proposer, tips)
+            fees += apply_tx(st, tx, hdr.base_fee, hdr.height)
+        st.end_block(hdr.proposer, fees, hdr.height)
         return st.root()
 
     def build_block(self, candidates, evidence, proposer: bytes, timestamp_ms: int) -> Block:
@@ -205,8 +268,9 @@ class Blockchain:
         self.drop_pending()
         st, p = self.state, self.params
         height, base_fee = self.height + 1, self.next_base_fee()
+        timestamp_ms = max(timestamp_ms, self.tip.timestamp_ms + p.block_time_ms)
         st.snapshot()
-        st.begin_block(height)
+        st.begin_block(height, self.tip_hash)
         included_ev = []
         for ev in evidence:
             try:
@@ -215,21 +279,24 @@ class Blockchain:
                 continue
             st.slash(ev.vote_a.validator)
             included_ev.append(ev)
-        txs, tips = [], 0
+        txs, fees, tickets = [], 0, 0
         for tx in candidates:
             if len(txs) >= p.max_block_txs:
                 break
+            if tx.kind == TICKET and tickets >= p.max_block_tickets:
+                continue
             try:
-                tips += apply_tx(st, tx, base_fee, height)
+                fees += apply_tx(st, tx, base_fee, height)
             except TxError:
                 continue
             txs.append(tx)
-        st.end_block(proposer, tips)
+            tickets += tx.kind == TICKET
+        st.end_block(proposer, fees, height)
         header = Header(
             chain_id=p.chain_id, height=height, parent_hash=self.tip_hash,
-            tx_root=Block.tx_root(txs), evidence_root=Block.evidence_root(included_ev),
-            state_root=st.root(), timestamp_ms=timestamp_ms, proposer=proposer,
-            base_fee=base_fee, tx_count=len(txs),
+            tx_root=Block.tx_root(txs), ticket_root=Block.ticket_root(txs),
+            evidence_root=Block.evidence_root(included_ev), state_root=st.root(),
+            timestamp_ms=timestamp_ms, proposer=proposer, base_fee=base_fee, tx_count=len(txs),
         )
         block = Block(header, tuple(txs), tuple(included_ev))
         self._pending = block.hash

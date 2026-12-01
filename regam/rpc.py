@@ -3,7 +3,8 @@
   GET  /                       live status page (HTML)
   GET  /status                 chain and node summary
   GET  /account/<address>      balance, nonce, stake
-  GET  /validators             active validator set
+  GET  /validators             the committee of the current epoch
+  GET  /mining/<address>       the puzzle a light miner must solve this epoch
   GET  /block/<height>         block header, transaction ids, finality signatures
   POST /tx  {"tx": "<hex>"}    submit a signed transaction
 
@@ -18,9 +19,10 @@ import asyncio
 import json
 
 from .block import Block, Commit
+from .config import block_reward, epoch_of
 from .crypto import format_address, parse_address
 from .mempool import MempoolError
-from .transaction import Transaction, TxError
+from .transaction import TICKET, Transaction, TxError
 from .webpage import STATUS_PAGE
 
 MAX_BODY = 1 << 20
@@ -94,9 +96,12 @@ class RpcServer:
         node = self.service.node
         chain = node.chain
         parts = [p for p in path.split("/") if p]
+        p = chain.params
+        scalars = chain.state.committed_scalars()
+        epoch, seed = chain.mining_info()        # epoch of the next block
         if method == "GET" and parts == ["status"]:
             return 200, {
-                "chain_id": chain.params.chain_id,
+                "chain_id": p.chain_id,
                 "genesis_hash": chain.genesis_hash.hex(),
                 "height": chain.height,
                 "tip_hash": chain.tip_hash.hex(),
@@ -106,25 +111,55 @@ class RpcServer:
                 "is_validator": node.is_validator,
                 "peers": self.service.p2p.peer_count(),
                 "mempool": len(node.mempool),
-                "total_supply": str(chain.state.total_supply),
-                "burned": str(chain.state.burned),
+                "total_supply": str(scalars["total_supply"]),
+                "burned": str(scalars["burned"]),
+                "minted": str(scalars["minted"]),
+                "block_reward": str(block_reward(p, chain.height + 1, scalars["minted"])),
+                "ticket_pool": str(scalars["ticket_pool"]),
+                "epoch": epoch_of(p, max(chain.height, 1)),
+                "epoch_block": (max(chain.height, 1) - 1) % p.epoch_blocks + 1 if chain.height else 0,
+                "epoch_blocks": p.epoch_blocks,
+                "tickets": len(scalars["tickets"]),
+                "candidates": len(scalars["candidates"]),
+                "block_time_ms": p.block_time_ms,
             }
         if method == "GET" and len(parts) == 2 and parts[0] == "account":
             addr = parse_address(parts[1])
             acc = chain.state.committed(addr)
-            pending = acc.nonce
-            queue = node.mempool.by_sender.get(addr, {})
-            while pending in queue:
-                pending += 1
             return 200, {
                 "address": parts[1], "balance": str(acc.balance), "nonce": acc.nonce,
-                "pending_nonce": pending, "stake": str(acc.stake), "jailed": acc.jailed,
+                "pending_nonce": node.mempool.pending_nonce(addr),
+                "spendable": str(acc.spendable(chain.height + 1)),
+                "locked": str(acc.locked(chain.height + 1)),
+                "deposit": str(acc.stake), "jailed": acc.jailed,
                 "unbonding": [{"amount": str(a), "release_height": r} for a, r in acc.unbonding],
+                "in_committee": addr in chain.validators,
+                "has_ticket": acc.ticket_epoch == epoch and acc.ticket_epoch >= 0,
             }
         if method == "GET" and parts == ["validators"]:
             return 200, {"validators": [
-                {"address": format_address(a), "stake": str(s)}
-                for a, s in sorted(chain.validators.items(), key=lambda kv: -kv[1])]}
+                {"address": format_address(a), "deposit": str(chain.state.committed(a).stake)}
+                for a in sorted(chain.validators)]}
+        if method == "GET" and len(parts) == 2 and parts[0] == "mining":
+            addr = parse_address(parts[1])
+            acc = chain.state.committed(addr)
+            if acc.jailed:
+                reason = "identity barred after a double vote"
+            elif acc.stake < p.min_deposit:
+                reason = "a deposit of at least the minimum is required"
+            elif acc.ticket_epoch == epoch or addr in node.mempool.tickets:
+                reason = "this identity already has its ticket for the epoch"
+            else:
+                reason = ""
+            return 200, {
+                "chain_id": p.chain_id, "epoch": epoch, "seed": seed.hex(),
+                "puzzle": {"log_n": p.puzzle_log_n, "r": p.puzzle_r, "bits": p.puzzle_bits},
+                "epoch_ends_at": (epoch + 1) * p.epoch_blocks, "height": chain.height,
+                "can_mine": not reason, "reason": reason,
+                "min_deposit": str(p.min_deposit), "deposit": str(acc.stake),
+                "pending_nonce": node.mempool.pending_nonce(addr),
+                "fee": str(p.base_fee * p.max_fee_multiplier),
+            }
         if method == "GET" and len(parts) == 2 and parts[0] == "block":
             height = int(parts[1])
             if not 1 <= height <= chain.height:
@@ -140,6 +175,7 @@ class RpcServer:
                 "txs": [{"hash": tx.hash.hex(), "kind": tx.kind,
                          "from": format_address(tx.sender), "to": format_address(tx.to),
                          "amount": str(tx.amount), "nonce": tx.nonce} for tx in block.txs],
+                "tickets": sum(1 for tx in block.txs if tx.kind == TICKET),
                 "evidence": len(block.evidence),
                 "commit_round": commit.round,
                 "signers": [format_address(v.validator) for v in commit.votes],

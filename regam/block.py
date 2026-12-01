@@ -6,7 +6,7 @@ from functools import cached_property
 
 from .codec import CodecError, Reader, Writer
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, merkle_root
-from .transaction import Transaction
+from .transaction import TICKET, Transaction
 
 NIL = ZERO_HASH          # a vote for "no block this round"
 PREVOTE, PRECOMMIT = 1, 2
@@ -18,6 +18,7 @@ class Header:
     height: int
     parent_hash: bytes
     tx_root: bytes
+    ticket_root: bytes        # Merkle root of the mining tickets carried by the block
     evidence_root: bytes
     state_root: bytes
     timestamp_ms: int
@@ -28,7 +29,8 @@ class Header:
     def encode(self) -> bytes:
         w = Writer()
         w.u32(self.chain_id).u64(self.height).raw(self.parent_hash).raw(self.tx_root)
-        w.raw(self.evidence_root).raw(self.state_root).u64(self.timestamp_ms)
+        w.raw(self.ticket_root).raw(self.evidence_root).raw(self.state_root)
+        w.u64(self.timestamp_ms)
         w.raw(self.proposer).u64(self.base_fee).u32(self.tx_count)
         return w.done()
 
@@ -36,7 +38,7 @@ class Header:
     def decode(cls, data: bytes) -> "Header":
         r = Reader(data)
         hdr = cls(r.u32(), r.u64(), r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN),
-                  r.raw(HASH_LEN), r.u64(), r.raw(ADDR_LEN), r.u64(), r.u32())
+                  r.raw(HASH_LEN), r.raw(HASH_LEN), r.u64(), r.raw(ADDR_LEN), r.u64(), r.u32())
         r.end()
         return hdr
 
@@ -104,6 +106,10 @@ class Block:
     @staticmethod
     def tx_root(txs) -> bytes:
         return merkle_root([tx.hash + tx.signature for tx in txs])
+
+    @staticmethod
+    def ticket_root(txs) -> bytes:
+        return merkle_root([tx.hash for tx in txs if tx.kind == TICKET])
 
     @staticmethod
     def evidence_root(evidence) -> bytes:

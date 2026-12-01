@@ -7,6 +7,7 @@
 # Le noeud observateur suit la chaine et verifie chaque bloc. Il n'ouvre aucun port vers
 # l'exterieur : il se connecte lui-meme aux noeuds du reseau.
 #
+# Une invitation vers une autre chaine que celle suivie remplace le noeud.
 #   REGAM_RESET=1 bash deploy/join-server.sh <invitation>   efface le noeud et recommence
 #   REGAM_P2P_PORT=27700 REGAM_RPC_PORT=27701 ...            si les ports 26700-26701 sont pris
 #
@@ -25,6 +26,8 @@ step() { printf '\n== %s\n' "$*"; }
 die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }
 node_status() { (cd "$CODE_DIR" && python3 -m regam status --rpc "http://127.0.0.1:$RPC_PORT" 2>/dev/null) || true; }
 field() { node_status | sed -n "s/.*$1 \([0-9]*\).*/\1/p" | head -1; }
+# Can this version of the code read the chain that is already on disk?
+compatible() { (cd "$CODE_DIR" && python3 -c 'import sys; from regam import Genesis; Genesis.from_json(open(sys.argv[1]).read())' "$1") >/dev/null 2>&1; }
 
 [ "$(id -u)" = 0 ] || die "lance ce script en root"
 command -v systemctl >/dev/null || die "systemd est requis"
@@ -58,6 +61,30 @@ if [ "${REGAM_RESET:-0}" = 1 ] && [ -d "$DATA_DIR" ]; then
   rm -rf "$DATA_DIR"
   echo "ancien noeud efface"
 fi
+if [ -n "$TOKEN" ] && [ -f "$DATA_DIR/genesis.json" ]; then
+  # An invitation to another chain than the one this node follows replaces the node.
+  case "$(python3 - "$TOKEN" "$DATA_DIR/genesis.json" <<'PY'
+import base64, json, sys, zlib
+try:
+    invited = json.loads(json.loads(zlib.decompress(base64.urlsafe_b64decode(sys.argv[1].strip())))["genesis"])
+except Exception:
+    print("unreadable")
+    raise SystemExit
+try:
+    current = json.load(open(sys.argv[2]))
+except Exception:
+    current = None
+print("same" if invited == current else "other")
+PY
+)" in
+    other)
+      systemctl stop regam-observer 2>/dev/null || true
+      rm -rf "$DATA_DIR"
+      echo "ce noeud suivait une autre chaine : il est remplace par celle de l'invitation" ;;
+    unreadable)
+      die "invitation illisible : recopie la ligne entiere, sans coupure" ;;
+  esac
+fi
 if [ ! -f "$DATA_DIR/config.json" ]; then
   [ -n "$TOKEN" ] || die "donne l'invitation : bash deploy/join-server.sh <invitation>"
   python3 - "$P2P_PORT" "$RPC_PORT" <<'PY' || die "ports deja utilises ; relance avec REGAM_P2P_PORT=27700 REGAM_RPC_PORT=27701 devant la commande"
@@ -79,6 +106,7 @@ PY
   (cd "$CODE_DIR" && python3 -m regam join --home "$DATA_DIR" --token "$TOKEN" \
       --p2p-port "$P2P_PORT" --rpc-port "$RPC_PORT")
 else
+  compatible "$DATA_DIR/genesis.json" || die "cette version change les regles de la chaine : ce noeud suit une ancienne chaine. Relance avec REGAM_RESET=1 devant 'bash' et une nouvelle invitation : REGAM_RESET=1 bash deploy/join-server.sh <invitation>. Rien n'a ete modifie."
   RPC_PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rpc_port"])' "$DATA_DIR/config.json")"
   echo "noeud existant conserve ($DATA_DIR)"
 fi
@@ -114,7 +142,7 @@ if [ -z "$PEERS" ] || [ "$PEERS" -lt 1 ]; then
   journalctl -u regam-observer -n 15 --no-pager || true
   die "aucun noeud du reseau n'a repondu : verifie que les ports P2P du reseau sont ouverts (pare-feu du serveur et de l'hebergeur)"
 fi
-sleep 6
+sleep 8
 H2="$(field hauteur)"
 node_status
 if [ -z "$H1" ] || [ -z "$H2" ] || [ "$H2" -le "$H1" ]; then
@@ -123,7 +151,7 @@ fi
 
 printf '\n==================================================================\n'
 printf ' NOEUD OBSERVATEUR RELIE AU RESEAU : %s noeuds connectes\n' "$PEERS"
-printf ' Hauteur %s -> %s en 6 secondes, chaque bloc verifie ici\n' "$H1" "$H2"
+printf ' Hauteur %s -> %s en 8 secondes, chaque bloc verifie ici\n' "$H1" "$H2"
 printf ' Commandes : regam status\n'
 printf '             journalctl -u regam-observer -f\n'
 printf '==================================================================\n'

@@ -4,13 +4,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 
 from .block import Block, Commit, Proposal, Vote
 from .chain import BlockError, Genesis
 from .codec import CodecError, Reader, Writer
 from .consensus import ConsensusError
 from .crypto import KeyPair, h
-from . import noise
+from . import noise, polw
 from .driver import ConsensusDriver, Timing
 from .mempool import MempoolError
 from .node import Node
@@ -42,7 +43,8 @@ class NodeService:
                  home: str | None = None, host: str = "127.0.0.1", p2p_port: int = 0,
                  rpc_port: int = 0, rpc_host: str = "127.0.0.1", peers=(),
                  timing: Timing | None = None, name: str = "", log=None,
-                 allowed_peers=None, max_peers: int = 64, rpc_allow_tx: bool = True) -> None:
+                 allowed_peers=None, max_peers: int = 64, rpc_allow_tx: bool = True,
+                 mine: bool = True) -> None:
         store = sign_path = None
         node_key = noise.generate_key()   # used as is when the node has no home directory
         if home:
@@ -51,7 +53,13 @@ class NodeService:
             sign_path = os.path.join(home, "sign_state.json")
             node_key = load_or_create_node_key(os.path.join(home, "node_key.json"))
         self.node = Node(genesis, keypair, store, name, sign_path)
-        self.timing = timing or Timing()
+        block_time = self.node.chain.params.block_time_ms / 1000
+        self.timing = timing or Timing(block_interval=block_time)
+        self.mine = mine and keypair is not None   # a node with an identity mines its ticket
+        self._miner: asyncio.Task | None = None
+        self._miner_job: tuple | None = None       # (epoch, seed) being solved
+        self._miner_stop: threading.Event | None = None
+        self._solution: tuple | None = None        # ((epoch, seed), puzzle nonce)
         self.node_id = noise.public_bytes(node_key)
         prologue = b"regam/p2p/1" + self.node.chain.genesis_hash
         self.p2p = P2P(self, host, p2p_port, node_key, prologue, allowed_peers, max_peers)
@@ -76,6 +84,10 @@ class NodeService:
 
     async def stop(self) -> None:
         self.driver.stop()
+        if self._miner_stop is not None:
+            self._miner_stop.set()
+        if self._miner is not None:
+            await asyncio.gather(self._miner, return_exceptions=True)
         if self._ticker is not None:
             self._ticker.cancel()
             await asyncio.gather(self._ticker, return_exceptions=True)
@@ -93,6 +105,45 @@ class NodeService:
             if now - self.driver.last_commit > t.block_interval + t.gossip:
                 self.driver.regossip()   # no block for a while: heal lost messages
             self._sync_if_behind()
+            self._maybe_mine()
+
+    # --------------------------------------------------------------- light mining
+    def _maybe_mine(self) -> None:
+        """Once per epoch, solve the puzzle in a background thread and submit the ticket."""
+        if not self.mine:
+            return
+        job = self.node.mining_job()
+        if self._miner is not None and not self._miner.done():
+            if job != self._miner_job:
+                self._miner_stop.set()     # the epoch changed, or the ticket is no longer needed
+            return
+        if job is None:
+            return
+        if self._solution is not None and self._solution[0] == job:
+            self._submit_ticket(job, self._solution[1])   # solved, but not accepted yet
+            return
+        self._miner_job, self._miner_stop = job, threading.Event()
+        self._miner = self._loop.create_task(self._solve(job, self._miner_stop))
+
+    async def _solve(self, job: tuple, stop: threading.Event) -> None:
+        node = self.node
+        started = self._loop.time()
+        nonce = await asyncio.to_thread(polw.solve, node.chain.params, job[1], node.kp.public, stop)
+        if nonce is None:
+            return
+        self._solution = (job, nonce)
+        if self.log is not None:
+            self.log(f"ticket de minage résolu pour l'époque {job[0]} "
+                     f"en {self._loop.time() - started:.1f} s")
+        self._submit_ticket(job, nonce)
+
+    def _submit_ticket(self, job: tuple, nonce: bytes) -> None:
+        if self.node.mining_job() != job:
+            return
+        try:
+            self.submit_tx(self.node.make_ticket(job[0], nonce))
+        except MempoolError:
+            pass   # for instance no coins yet for the fee: tried again at the next tick
 
     # ------------------------------------------------------------------- helpers
     def _status(self) -> bytes:

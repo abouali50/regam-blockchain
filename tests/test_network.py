@@ -1,23 +1,28 @@
-"""Real nodes talking over TCP on localhost: P2P, consensus timeouts, sync, RPC."""
+"""Real nodes talking over TCP on localhost: P2P, consensus timeouts, sync, RPC, mining."""
 import asyncio
 import json
 import urllib.error
 import urllib.request
 
-from regam import UNIT, Genesis, KeyPair, Params, format_address, transfer
+from regam import UNIT, Genesis, KeyPair, Params, format_address, stake, transfer
+from regam.block import Commit
 from regam.driver import Timing
 from regam.service import NodeService
 
-P = Params()
-FEE = 10 * P.min_base_fee
+# Fast blocks and short epochs; the puzzle is kept trivial.
+P = Params(block_time_ms=50, epoch_blocks=20, committee_min=4, puzzle_log_n=4, puzzle_r=1,
+           puzzle_bits=2)
+FEE = P.base_fee * P.max_fee_multiplier
 FAST = Timing(block_interval=0.05, propose=0.4, prevote=0.2, precommit=0.2, gossip=0.2)
 
 
-def make_genesis(n_validators=4):
+def make_genesis(n_validators=4, params=P):
     vkeys = [KeyPair.generate() for _ in range(n_validators)]
     users = [KeyPair.generate() for _ in range(2)]
-    genesis = Genesis(P, 1_700_000_000_000, {u.address: 1_000 * UNIT for u in users},
-                      [(k.public, P.min_validator_stake) for k in vkeys])
+    balances = {u.address: 5_000 * UNIT for u in users}
+    balances.update({k.address: UNIT for k in vkeys})        # to pay the ticket fees
+    genesis = Genesis(params, 1_700_000_000_000, balances,
+                      [(k.public, 10 * params.min_deposit) for k in vkeys])
     return genesis, vkeys, users
 
 
@@ -73,11 +78,11 @@ def test_testnet_end_to_end_with_rpc():
         try:
             await wait_until(lambda: min(heights(nodes)) >= 2)
             # submit through the observer: the tx must be gossiped to a proposer
-            tx = transfer(alice, bob.address, 10 * UNIT, 0, FEE, P.chain_id, tip=5)
+            tx = transfer(alice, bob.address, 10 * UNIT, 0, FEE, P.chain_id)
             status, out = await http(observer.rpc.port, "/tx", {"tx": tx.encode().hex()})
             assert status == 200 and out["hash"] == tx.hash.hex()
             await wait_until(lambda: all(
-                s.node.chain.state.committed(bob.address).balance == 1_010 * UNIT for s in nodes))
+                s.node.chain.state.committed(bob.address).balance == 5_010 * UNIT for s in nodes))
             assert same_chain(nodes)
 
             port = nodes[0].rpc.port
@@ -86,7 +91,10 @@ def test_testnet_end_to_end_with_rpc():
             assert st["genesis_hash"] == nodes[0].node.chain.genesis_hash.hex()
             status, acc = await http(port, f"/account/{format_address(alice.address)}")
             assert acc["nonce"] == 1 and acc["pending_nonce"] == 1
-            assert int(acc["balance"]) < 990 * UNIT
+            assert int(acc["balance"]) == 4_990 * UNIT - P.base_fee     # the fixed fee was charged
+            assert acc["deposit"] == "0" and acc["locked"] == "0" and not acc["in_committee"]
+            assert int(st["burned"]) >= P.base_fee // 2 and int(st["minted"]) > 0
+            assert st["block_reward"] == str(P.initial_block_reward) and st["epoch_blocks"] == 20
             status, blk = await http(port, "/block/1")
             assert status == 200 and len(blk["signers"]) >= 3
             status, vals = await http(port, "/validators")
@@ -138,7 +146,7 @@ def test_crash_restart_and_resync(tmp_path):
 
             await wait_until(signs_again)
             assert same_chain(nodes)
-            assert back.node.chain.state.committed(bob.address).balance == 1_001 * UNIT
+            assert back.node.chain.state.committed(bob.address).balance == 5_001 * UNIT
         finally:
             for s in nodes:
                 await s.stop()
@@ -186,6 +194,55 @@ def test_new_node_syncs_from_genesis_and_foreign_network_is_refused():
             await asyncio.sleep(0.6)
             assert stranger.p2p.peer_count() == 0 and stranger.node.chain.height == 0
             assert nodes[0].p2p.peer_count() == 4
+        finally:
+            for s in nodes:
+                await s.stop()
+
+    asyncio.run(scenario())
+
+
+def test_nodes_mine_every_epoch_and_a_new_validator_joins():
+    async def scenario():
+        genesis, vkeys, (alice, bob) = make_genesis()
+        newcomer = KeyPair.generate()
+        nodes = await launch(genesis, vkeys + [newcomer, None])   # 4 validators, 1 future one, 1 observer
+        new_node, observer = nodes[4], nodes[5]
+        chain = nodes[0].node.chain
+        try:
+            # every validator node solves its puzzle and gets its ticket in, epoch after epoch
+            await wait_until(lambda: chain.height >= 2 * P.epoch_blocks + 2, timeout=40)
+            st = chain.state
+            assert all(st.committed(k.address).ticket_epoch >= 1 for k in vkeys)
+            minted = st.committed_scalars()["minted"]
+            assert minted == chain.height * P.initial_block_reward
+            assert len(chain.validators) == 4 and not new_node.node.is_validator
+            # the miners' half of the rewards was paid out to the ticket holders
+            earned = sum(st.committed(k.address).balance for k in vkeys)
+            assert earned > 4 * UNIT + P.epoch_blocks * P.initial_block_reward
+            status, info = await http(nodes[0].rpc.port, f"/mining/{format_address(newcomer.address)}")
+            assert status == 200 and not info["can_mine"] and "deposit" in info["reason"]
+            assert info["puzzle"] == {"log_n": 4, "r": 1, "bits": 2}
+
+            # the newcomer receives coins, locks a deposit, and its node starts mining as a candidate
+            nodes[0].submit_tx(transfer(alice, newcomer.address, 3_000 * UNIT, 0, FEE, P.chain_id))
+            await wait_until(lambda: new_node.node.chain.state.committed(
+                newcomer.address).balance == 3_000 * UNIT)
+            new_node.submit_tx(stake(newcomer, 2 * P.min_deposit, 0, FEE, P.chain_id))
+            await wait_until(lambda: newcomer.address in chain.validators, timeout=40)
+            assert len(chain.validators) == 5 and new_node.node.is_validator
+            status, acc = await http(observer.rpc.port, f"/account/{format_address(newcomer.address)}")
+            assert acc["in_committee"] and acc["deposit"] == str(2 * P.min_deposit)
+
+            # and it really votes: its signature shows up in finality certificates
+            def signs():
+                raw = chain.store.get(chain.height)[1]
+                return newcomer.address in {v.validator for v in Commit.decode(raw).votes}
+
+            await wait_until(signs, timeout=30)
+            assert same_chain(nodes)
+            assert all(s.node.chain.state.check_supply() for s in nodes)
+            status, stt = await http(nodes[0].rpc.port, "/status")
+            assert stt["validators"] == 5 and stt["epoch"] >= 2
         finally:
             for s in nodes:
                 await s.stop()

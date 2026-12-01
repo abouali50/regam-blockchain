@@ -12,11 +12,18 @@ is what a native runtime would hand to its worker threads.
 from __future__ import annotations
 
 from .state import State, apply_tx
-from .transaction import TRANSFER, Transaction
+from .transaction import TICKET, TRANSFER, Transaction
+
+
+_TICKETS = b"regam/tickets"   # every mining ticket appends to the epoch's shared list
 
 
 def touched(tx: Transaction) -> tuple:
-    return (tx.sender, tx.to) if tx.kind == TRANSFER else (tx.sender,)
+    if tx.kind == TRANSFER:
+        return (tx.sender, tx.to)
+    if tx.kind == TICKET:
+        return (tx.sender, _TICKETS)
+    return (tx.sender,)
 
 
 def schedule_waves(txs) -> list[list[Transaction]]:
@@ -34,11 +41,11 @@ def schedule_waves(txs) -> list[list[Transaction]]:
 
 
 def apply_waves(state: State, txs, base_fee: int, height: int) -> int:
-    tips = 0
+    fees = 0
     for wave in schedule_waves(txs):
         for tx in wave:
-            tips += apply_tx(state, tx, base_fee, height)
-    return tips
+            fees += apply_tx(state, tx, base_fee, height)
+    return fees
 
 
 def parallelism(txs) -> float:

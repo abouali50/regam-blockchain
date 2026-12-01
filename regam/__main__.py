@@ -1,4 +1,10 @@
-"""Command line:  python -m regam demo | bench | keygen | init | invite | join | node | send | status | balance"""
+"""Command line:  python -m regam <commande>
+
+  demo, bench                 essais locaux, sans réseau
+  init, node, invite, join    créer un réseau, lancer un nœud, relier une autre machine
+  keygen, status, balance     clés et consultation
+  send, stake, unstake, mine  envoyer des RGC, déposer, retirer, miner un ticket
+"""
 from __future__ import annotations
 
 import argparse
@@ -17,17 +23,50 @@ from decimal import Decimal, InvalidOperation
 
 from . import (DECIMALS, UNIT, SYMBOL, Genesis, KeyPair, LocalNetwork, Params, format_address,
                parse_address, transfer)
+from . import noise, polw
 from .block import PREVOTE
+from .config import YEAR_BLOCKS, block_reward
 from .consensus import make_vote
 from .crypto import h
 from .driver import Timing
 from .executor import parallelism
-from . import noise
 from .service import NodeService, load_or_create_node_key
-from .transaction import Transaction
+from .transaction import Transaction, stake, ticket, unstake
 
 
 DEFAULT_RPC = os.environ.get("REGAM_RPC", "http://127.0.0.1:26601")
+
+# What a node answers, in the operator's language.
+_FR = {
+    "insufficient balance": "solde insuffisant",
+    "insufficient balance for fee": "solde insuffisant pour payer les frais",
+    "insufficient deposit": "dépôt insuffisant",
+    "fee below the current fee": "frais inférieurs aux frais en vigueur",
+    "nonce already used": "transaction déjà passée (compteur déjà utilisé)",
+    "already known": "transaction déjà reçue",
+    "mempool full": "file d'attente du nœud pleine",
+    "invalid signature": "signature invalide",
+    "bad address checksum": "adresse incorrecte : vérifie qu'elle est recopiée en entier",
+    "malformed address": "adresse incorrecte : vérifie qu'elle est recopiée en entier",
+    "ticket for another epoch": "ticket d'une autre époque",
+    "mining requires the minimum deposit": "le minage demande le dépôt minimum",
+    "a deposit of at least the minimum is required": "le minage demande le dépôt minimum",
+    "this identity already has a ticket for the epoch":
+        "cette identité a déjà son ticket pour cette époque",
+    "this identity already has its ticket for the epoch":
+        "cette identité a déjà son ticket pour cette époque",
+    "an invalid ticket was already sent for this epoch":
+        "un ticket invalide a déjà été envoyé pour cette époque",
+    "the ticket does not solve the puzzle": "le ticket ne résout pas le puzzle",
+    "identity barred after a double vote": "identité exclue après un double vote",
+    "this node is read-only; submit transactions to another node":
+        "ce nœud est en lecture seule ; envoie la transaction à un autre nœud",
+    "no such block": "ce bloc n'existe pas",
+}
+
+
+def _fr(message) -> str:
+    return _FR.get(str(message), str(message))
 
 
 def _amount(v: int) -> str:
@@ -61,71 +100,108 @@ def _local_ip() -> str | None:
         return None
 
 
+# ------------------------------------------------------------------ local trials
+
 def demo() -> None:
     alice, bob, carol = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
-    params = Params(unbonding_blocks=20)
-    stakes = [40_000 * UNIT, 30_000 * UNIT, 20_000 * UNIT, 10_000 * UNIT]
+    # Small numbers so that an epoch and a halving fit in a few blocks.
+    params = Params(epoch_blocks=6, halving_blocks=18, committee_min=4, unbonding_blocks=30,
+                    puzzle_log_n=10, puzzle_bits=4)
     net, vkeys, _ = LocalNetwork.create(
-        stakes, {alice.address: 1_000 * UNIT, bob.address: 500 * UNIT}, params, observers=1)
+        [10_000 * UNIT] * 4,
+        {alice.address: 1_000 * UNIT, bob.address: 500 * UNIT, carol.address: 2_000 * UNIT},
+        params, observers=1, liquid=10 * UNIT)
     node = net.nodes[0]
+    chain, st = node.chain, node.chain.state
     chain_id = params.chain_id
-    fee = 10 * params.min_base_fee
+    fee = params.base_fee * params.max_fee_multiplier
 
     def balances() -> str:
-        st = node.chain.state
         return "  ".join(f"{n}={_amount(st.get(k.address).balance)}"
                          for n, k in (("alice", alice), ("bob", bob), ("carol", carol)))
 
     def report(block, commit, seconds) -> None:
         print(f"   bloc #{block.header.height} finalisé en {seconds * 1000:.1f} ms "
-              f"(round {commit.round}, {len(block.txs)} tx, {len(commit.votes)} signatures) "
+              f"({len(block.txs)} tx, {len(commit.votes)} signatures) "
               f"hash={block.hash.hex()[:16]}…")
 
-    print(f"REGAM Blockchain — chain_id {chain_id}, genesis {node.chain.genesis_hash.hex()[:16]}…")
-    print(f"4 validateurs (mises 40k/30k/20k/10k {SYMBOL}) + 1 nœud observateur")
-    print(f"alice: {format_address(alice.address)}\n")
+    print(f"REGAM Blockchain — chain_id {chain_id}, genesis {chain.genesis_hash.hex()[:16]}…")
+    print("4 validateurs (dépôt de 10 000 RGC chacun) + 1 nœud observateur")
+    print(f"Démo accélérée : époque de {params.epoch_blocks} blocs, division par 2 tous les "
+          f"{params.halving_blocks} blocs\n")
 
-    print("1) Transferts — finalité immédiate")
+    print("1) Transferts — finalité immédiate, frais fixes")
     print("   avant :", balances())
-    tx1 = transfer(alice, bob.address, 100 * UNIT, 0, fee, chain_id, tip=500)
+    tx1 = transfer(alice, bob.address, 100 * UNIT, 0, fee, chain_id)
     net.submit(tx1)
-    net.submit(transfer(bob, carol.address, 50 * UNIT, 0, fee, chain_id, tip=200))
+    net.submit(transfer(bob, carol.address, 50 * UNIT, 0, fee, chain_id))
     t = time.perf_counter()
     report(*net.step(), time.perf_counter() - t)
     print("   après :", balances())
+    print(f"   frais par transaction : {_amount(params.base_fee)}, dont la moitié brûlée "
+          f"(brûlé : {_amount(st.burned)})")
 
     print("\n2) Sécurité des transactions")
-    print("   rejeu de la même transaction  :", "acceptée" if net.submit(tx1) else "rejetée (nonce déjà utilisé)")
+    print("   rejeu de la même transaction  :",
+          "acceptée" if net.submit(tx1) else "rejetée (compteur déjà utilisé)")
     forged = Transaction(chain_id, tx1.kind, tx1.sender_pub, 1, carol.address, 900 * UNIT, fee,
                          signature=tx1.signature)
-    print("   transaction à signature forgée :", "acceptée" if net.submit(forged) else "rejetée (signature invalide)")
+    print("   transaction à signature forgée :",
+          "acceptée" if net.submit(forged) else "rejetée (signature invalide)")
 
-    print("\n3) Un validateur (10 % de la mise) tombe en panne")
+    print("\n3) Minage léger — un ticket par identité et par époque")
+    net.submit(stake(carol, 1_000 * UNIT, 0, fee, chain_id))
+    net.step()
+    print(f"   carol dépose 1 000 RGC : dépôt {_amount(st.get(carol.address).stake)}")
+    t = time.perf_counter()
+    sent = net.mine([carol])
+    print(f"   {sent} tickets résolus (4 validateurs + carol) en {time.perf_counter() - t:.2f} s")
+    net.step()
+    before = st.get(carol.address).balance
+    while chain.mining_info()[0] == 0:
+        net.step()
+    net.step()                                  # first block of epoch 1: the pool is shared
+    gain = st.get(carol.address).balance - before
+    print(f"   fin de l'époque : chaque ticket reçoit la même part du pool, soit {_amount(gain)}")
+    print(f"   comité de l'époque suivante : {len(chain.validators)} sièges, tirés parmi les "
+          f"mineurs qui font tourner un nœud")
+    print(f"   carol mine sans nœud : elle touche sa part mais ne siège pas "
+          f"(au comité : {carol.address in chain.validators})")
+
+    print("\n4) Récompense divisée par 2")
+    first = block_reward(params, 1, 0)
+    while chain.height < params.halving_blocks:
+        net.step()
+    print(f"   blocs 1 à {params.halving_blocks} : {_amount(first)} par bloc")
+    print(f"   à partir du bloc {params.halving_blocks + 1} : "
+          f"{_amount(block_reward(params, chain.height + 1, st.minted))} par bloc")
+
+    print("\n5) Un validateur tombe en panne")
     down = {net.nodes[3]}
     net.submit(transfer(alice, carol.address, 25 * UNIT, 1, fee, chain_id), offline=down)
     t = time.perf_counter()
     report(*net.step(offline=down), time.perf_counter() - t)
-    print("   la chaîne continue : 90 % de la mise > quorum des 2/3")
+    print(f"   la chaîne continue : {len(chain.validators) - 1} sièges sur "
+          f"{len(chain.validators)} dépassent le quorum des 2/3")
 
-    print("\n4) Un validateur signe deux votes contradictoires (double-signature)")
+    print("\n6) Un validateur signe deux votes contradictoires (double vote)")
     cheater = vkeys[3]
-    height = node.chain.height + 1
-    before = node.chain.state.get(cheater.address).stake
+    height = chain.height + 1
+    before = st.get(cheater.address).stake
     for label in (b"A", b"B"):
         net.broadcast_vote(make_vote(cheater, chain_id, height, 0, PREVOTE, h(b"regam/demo", label)))
     net.step()
     net.step()   # the proof is included in the block after the offence
-    acc = node.chain.state.get(cheater.address)
-    print(f"   mise avant : {_amount(before)}  →  après : {_amount(acc.stake)}  "
-          f"(brûlé : {_amount(before - acc.stake)}, exclu : {acc.jailed})")
-    print(f"   validateurs actifs : {len(node.chain.validators)}")
+    acc = st.get(cheater.address)
+    print(f"   dépôt avant : {_amount(before)}  →  après : {_amount(acc.stake)}  "
+          f"(confisqué et brûlé, identité exclue : {acc.jailed})")
+    print(f"   comité : {len(chain.validators)} sièges")
 
-    print("\n5) État final")
-    st = node.chain.state
+    print("\n7) État final")
     roots = {n.chain.state.root() for n in net.nodes}
-    print(f"   hauteur {node.chain.height}, offre totale {_amount(st.total_supply)}, "
-          f"brûlé {_amount(st.burned)}")
-    print(f"   comptabilité exacte (somme des comptes = offre) : {st.check_supply()}")
+    print(f"   hauteur {chain.height}, en circulation {_amount(st.total_supply)}, "
+          f"minés {_amount(st.minted)}, brûlés {_amount(st.burned)}")
+    print(f"   comptabilité exacte (comptes + pool des mineurs = offre) : {st.check_supply()}")
     print(f"   les {len(net.nodes)} nœuds ont la même racine d'état : {len(roots) == 1}")
 
 
@@ -133,18 +209,17 @@ def bench(n_txs: int, n_validators: int, block_size: int) -> None:
     per_sender = 10
     rng = random.Random(1)
     users = [KeyPair.generate() for _ in range(max(2, n_txs // per_sender))]
-    params = Params(max_block_txs=block_size)
+    params = Params(max_block_txs=block_size, committee_min=n_validators)
     net, _, _ = LocalNetwork.create(
-        [params.min_validator_stake] * n_validators,
+        [params.min_deposit] * n_validators,
         {u.address: 1_000 * UNIT for u in users}, params)
-    fee = 100 * params.min_base_fee
+    fee = params.base_fee * params.max_fee_multiplier
     print(f"Préparation de {n_txs} transactions signées ({len(users)} comptes)…")
     txs = []
     for nonce in range(per_sender):
         for u in users:
             if len(txs) < n_txs:
-                to = rng.choice(users).address
-                txs.append(transfer(u, to, UNIT, nonce, fee, params.chain_id, tip=rng.randint(0, 1000)))
+                txs.append(transfer(u, rng.choice(users).address, UNIT, nonce, fee, params.chain_id))
 
     t0 = time.perf_counter()
     net.submit_many(txs)
@@ -172,8 +247,15 @@ def bench(n_txs: int, n_validators: int, block_size: int) -> None:
     print(f"  parallélisme disponible (tx par vague) : {sum(par) / len(par):8.1f}")
 
 
-def keygen() -> None:
+def keygen(out: str | None = None) -> None:
     kp = KeyPair.generate()
+    if out:
+        if os.path.exists(out):
+            raise SystemExit(f"{out} existe déjà ; choisis un autre nom")
+        _write_key(out, kp)
+        print("adresse     :", format_address(kp.address))
+        print(f"clé enregistrée dans {out} (lisible par toi seul)")
+        return
     print("adresse     :", format_address(kp.address))
     print("clé publique:", kp.public.hex())
     print("clé privée  :", kp.seed().hex(), " <- à garder secrète, jamais sur la chaîne")
@@ -190,8 +272,11 @@ def _write_key(path: str, kp: KeyPair) -> None:
 
 
 def _load_key(path: str) -> KeyPair:
-    with open(path) as f:
-        return KeyPair.from_seed(bytes.fromhex(json.load(f)["private_key"]))
+    try:
+        with open(path) as f:
+            return KeyPair.from_seed(bytes.fromhex(json.load(f)["private_key"]))
+    except FileNotFoundError:
+        raise SystemExit(f"fichier de clé introuvable : {path}")
 
 
 def _rpc(url: str, path: str, body=None):
@@ -201,27 +286,56 @@ def _rpc(url: str, path: str, body=None):
                                     timeout=10) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        raise SystemExit(f"refusé par le nœud : {json.loads(e.read()).get('error')}")
+        raise SystemExit(f"refusé par le nœud : {_fr(json.loads(e.read()).get('error'))}")
     except OSError as e:
         raise SystemExit(f"nœud injoignable ({url}) : {e}")
 
 
 def init(directory: str, n: int, host: str, base_port: int, listen: str | None = None,
-         public_status: bool = False) -> None:
-    """Create a network. `host` is the address nodes use to reach each other,
-    `listen` the address they accept connections on. With `public_status`, node 1
-    serves its status page and read-only API on every interface."""
+         public_status: bool = False, block_time_ms: int | None = None,
+         epoch_blocks: int | None = None, puzzle_bits: int | None = None) -> None:
+    """Create a network with the distribution of the white paper (chapter 6).
+
+    `host` is the address nodes use to reach each other, `listen` the address
+    they accept connections on. With `public_status`, node 1 serves its status
+    page and read-only API on every interface."""
     if os.path.exists(os.path.join(directory, "genesis.json")):
         raise SystemExit(f"{directory} contient déjà un réseau ; choisis un autre dossier")
-    os.makedirs(directory, exist_ok=True)
-    params = Params()
+    if n < 1:
+        raise SystemExit("il faut au moins un validateur")
+    os.makedirs(os.path.join(directory, "fonds"), exist_ok=True)
+    extra = {k: v for k, v in (("block_time_ms", block_time_ms), ("epoch_blocks", epoch_blocks),
+                               ("puzzle_bits", puzzle_bits)) if v is not None}
+    # The committee never shrinks below the founding validators.
+    params = Params(committee_min=min(n, Params.committee_min), **extra)
     vkeys = [KeyPair.generate() for _ in range(n)]
-    faucet = KeyPair.generate()
-    genesis = Genesis(params, int(time.time() * 1000), {faucet.address: 1_000_000 * UNIT},
-                      [(k.public, params.min_validator_stake) for k in vkeys])
+    faucet, eco, team, reserve = (KeyPair.generate() for _ in range(4))
+    deposit, liquid = 10 * params.min_deposit, 10 * UNIT
+    million = 1_000_000 * UNIT
+    balances = {
+        faucet.address: 50 * million,                              # 5 %
+        eco.address: 150 * million,                                # 15 %
+        team.address: 100 * million,                               # 10 %
+        reserve.address: 100 * million - n * (deposit + liquid),   # 10 %, minus the deposits
+    }
+    labels = {
+        faucet.address: "communauté et liquidité",
+        eco.address: "fonds écosystème et développement (déblocage linéaire sur 4 ans)",
+        team.address: "équipe fondatrice (1 an de blocage, puis 4 ans linéaires)",
+        reserve.address: "réserve de sécurité réseau",
+    }
+    vesting = {eco.address: (0, 4 * YEAR_BLOCKS), team.address: (YEAR_BLOCKS, 5 * YEAR_BLOCKS)}
+    for i, kp in enumerate(vkeys):
+        balances[kp.address] = liquid
+        labels[kp.address] = f"validateur {i + 1} : frais de fonctionnement (pris sur la réserve)"
+    genesis = Genesis(params, int(time.time() * 1000), balances,
+                      [(k.public, deposit) for k in vkeys], vesting, labels)
+    genesis.build_state()   # refuses a distribution that breaks the rules
     with open(os.path.join(directory, "genesis.json"), "w") as f:
         f.write(genesis.to_json())
     _write_key(os.path.join(directory, "faucet.json"), faucet)
+    for name, kp in (("ecosysteme", eco), ("equipe", team), ("reserve", reserve)):
+        _write_key(os.path.join(directory, "fonds", f"{name}.json"), kp)
     homes = [os.path.join(directory, f"node{i + 1}") for i in range(n)]
     node_ids = []
     for home in homes:   # network identity of each node, so peers can be pinned to it
@@ -239,12 +353,17 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
             "rpc_allow_tx": not (public_status and i == 0),
             "peers": [f"{node_ids[j]}@{host}:{base_port + 2 * j}" for j in range(n) if j != i],
             "allowed_peers": [],
-            "block_interval": 1.0,
         }
         with open(os.path.join(home, "config.json"), "w") as f:
             json.dump(config, f, indent=2)
-    print(f"Réseau créé dans {directory}/ : genesis.json, faucet.json (1 000 000 {SYMBOL}), "
-          f"node1 … node{n}")
+    print(f"Réseau créé dans {directory}/ : genesis.json, node1 … node{n}")
+    print("Répartition du milliard de RGC (white paper, chapitre 6) :")
+    print("  600 000 000  minage et validation, créés bloc après bloc")
+    print("  150 000 000  fonds écosystème          fonds/ecosysteme.json")
+    print("  100 000 000  équipe fondatrice         fonds/equipe.json")
+    print(f"  100 000 000  réserve de sécurité       fonds/reserve.json (dont {n} dépôts "
+          f"de {_amount(deposit)})")
+    print("   50 000 000  communauté et liquidité   faucet.json")
     print(f"Lancer chaque nœud :  python -m regam node --home {directory}/node1")
     if public_status:
         print(f"Page d'état (nœud 1, lecture seule) : port {base_port + 1}")
@@ -302,8 +421,7 @@ def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
         f.write(data["genesis"])
     load_or_create_node_key(os.path.join(home, "node_key.json"))
     config = {"listen_host": "127.0.0.1", "p2p_port": p2p_port, "rpc_host": "127.0.0.1",
-              "rpc_port": rpc_port, "rpc_allow_tx": True, "peers": peers, "allowed_peers": [],
-              "block_interval": 1.0}
+              "rpc_port": rpc_port, "rpc_allow_tx": True, "peers": peers, "allowed_peers": []}
     with open(os.path.join(home, "config.json"), "w") as f:
         json.dump(config, f, indent=2)
     print(f"Nœud observateur créé dans {home} (réseau {genesis.params.chain_id}, "
@@ -330,6 +448,8 @@ def run_node(home: str, genesis_path: str | None) -> None:
         host, _, port = addr.rpartition(":")
         peers.append((host, int(port), bytes.fromhex(pinned) if pinned else None))
     allowed = [bytes.fromhex(k) for k in cfg.get("allowed_peers", [])] or None
+    block_time = genesis.params.block_time_ms / 1000
+    timing = Timing(block_interval=block_time, propose=max(2.0, 2 * block_time))
 
     def log(msg: str) -> None:
         print(time.strftime("%H:%M:%S"), msg, flush=True)
@@ -338,8 +458,9 @@ def run_node(home: str, genesis_path: str | None) -> None:
         svc = NodeService(genesis, key, home=home, host=cfg.get("listen_host", "127.0.0.1"),
                           p2p_port=cfg["p2p_port"], rpc_port=cfg["rpc_port"],
                           rpc_host=cfg.get("rpc_host", "127.0.0.1"), peers=peers,
-                          timing=Timing(block_interval=cfg.get("block_interval", 1.0)), log=log,
-                          allowed_peers=allowed, rpc_allow_tx=cfg.get("rpc_allow_tx", True))
+                          timing=timing, log=log, allowed_peers=allowed,
+                          rpc_allow_tx=cfg.get("rpc_allow_tx", True),
+                          mine=cfg.get("mine", True))
         await svc.start()
         role = "validateur" if svc.node.is_validator else "observateur"
         log(f"nœud démarré ({role}) hauteur={svc.node.chain.height} "
@@ -356,33 +477,95 @@ def run_node(home: str, genesis_path: str | None) -> None:
     asyncio.run(serve())
 
 
-def send(rpc: str, key_path: str, to: str, amount: str, tip: int) -> None:
-    kp = _load_key(key_path)
+def _submit(rpc: str, tx: Transaction) -> str:
+    return _rpc(rpc, "/tx", {"tx": tx.encode().hex()})["hash"]
+
+
+def _account_and_fee(rpc: str, kp: KeyPair) -> tuple[dict, int, int]:
     status = _rpc(rpc, "/status")
     account = _rpc(rpc, f"/account/{format_address(kp.address)}")
+    # Accept up to twice the fee in force, so a small surcharge does not block the transaction.
+    return account, 2 * int(status["base_fee"]), status["chain_id"]
+
+
+def send(rpc: str, key_path: str, to: str, amount: str) -> None:
+    kp = _load_key(key_path)
     value = _parse_amount(amount)
-    tx = transfer(kp, parse_address(to), value, account["pending_nonce"],
-                  2 * int(status["base_fee"]) + tip, status["chain_id"], tip=tip)
-    out = _rpc(rpc, "/tx", {"tx": tx.encode().hex()})
-    print(f"envoyé : {_amount(value)} → {to}\ntransaction {out['hash']}")
+    try:
+        dest = parse_address(to)
+    except ValueError as e:
+        raise SystemExit(f"adresse du destinataire refusée : {_fr(e)}")
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    tx = transfer(kp, dest, value, account["pending_nonce"], fee, chain_id)
+    print(f"envoyé : {_amount(value)} → {to}\ntransaction {_submit(rpc, tx)}")
+
+
+def do_stake(rpc: str, key_path: str, amount: str, withdraw: bool) -> None:
+    kp = _load_key(key_path)
+    value = _parse_amount(amount)
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    make = unstake if withdraw else stake
+    tx_hash = _submit(rpc, make(kp, value, account["pending_nonce"], fee, chain_id))
+    if withdraw:
+        print(f"retrait demandé : {_amount(value)} (rendus après le délai de retrait)")
+    else:
+        print(f"dépôt envoyé : {_amount(value)} (bloqués pour miner et entrer au comité)")
+    print(f"transaction {tx_hash}")
+
+
+def mine(rpc: str, key_path: str, loop: bool) -> None:
+    """Light miner: solve this epoch's puzzle and send the ticket."""
+    kp = _load_key(key_path)
+    address = format_address(kp.address)
+    while True:
+        info = _rpc(rpc, f"/mining/{address}")
+        if info["can_mine"]:
+            params = Params(puzzle_log_n=info["puzzle"]["log_n"], puzzle_r=info["puzzle"]["r"],
+                            puzzle_bits=info["puzzle"]["bits"])
+            memory = 128 * params.puzzle_r * (1 << params.puzzle_log_n) // (1 << 20)
+            print(f"époque {info['epoch']} : résolution du puzzle ({memory} Mo de mémoire)…",
+                  flush=True)
+            started = time.perf_counter()
+            nonce = polw.solve(params, bytes.fromhex(info["seed"]), kp.public)
+            print(f"puzzle résolu en {time.perf_counter() - started:.1f} s")
+            tx = ticket(kp, info["epoch"], nonce, info["pending_nonce"], int(info["fee"]),
+                        info["chain_id"])
+            print(f"ticket envoyé pour l'époque {info['epoch']} : transaction {_submit(rpc, tx)}")
+        elif not loop:
+            raise SystemExit(f"pas de minage possible : {_fr(info['reason'])}")
+        else:
+            print(f"époque {info['epoch']} : {_fr(info['reason'])}", flush=True)
+        if not loop:
+            return
+        while _rpc(rpc, f"/mining/{address}")["epoch"] == info["epoch"]:
+            time.sleep(2)
 
 
 def show_status(rpc: str) -> None:
     st = _rpc(rpc, "/status")
     print(f"hauteur {st['height']}  validateurs {st['validators']}  pairs {st['peers']}  "
           f"mempool {st['mempool']}")
-    print(f"offre {_amount(int(st['total_supply']))}  brûlé {_amount(int(st['burned']))}  "
-          f"frais de base {st['base_fee']}")
+    print(f"époque {st['epoch']} (bloc {st['epoch_block']}/{st['epoch_blocks']})  "
+          f"tickets {st['tickets']}  pool des mineurs {_amount(int(st['ticket_pool']))}")
+    print(f"en circulation {_amount(int(st['total_supply']))}  "
+          f"minés {_amount(int(st['minted']))}  brûlés {_amount(int(st['burned']))}")
+    print(f"récompense {_amount(int(st['block_reward']))} par bloc  "
+          f"frais {_amount(int(st['base_fee']))}")
     print(f"dernier bloc {st['tip_hash']}")
 
 
 def show_balance(rpc: str, address: str) -> None:
     acc = _rpc(rpc, f"/account/{address}")
     print(f"Solde                 : {_amount(int(acc['balance']))}")
-    print(f"Mise en jeu           : {_amount(int(acc['stake']))}")
+    if int(acc["locked"]):
+        print(f"  dont encore bloqué  : {_amount(int(acc['locked']))}")
+    print(f"Dépôt (mise en jeu)   : {_amount(int(acc['deposit']))}")
     pending = sum(int(u["amount"]) for u in acc.get("unbonding", []))
     if pending:
         print(f"En cours de retrait   : {_amount(pending)}")
+    if int(acc["deposit"]):
+        print(f"Siège au comité       : {'oui' if acc['in_committee'] else 'non'}")
+        print(f"Ticket de l'époque    : {'oui' if acc['has_ticket'] else 'non'}")
     print(f"Transactions envoyées : {acc['nonce']}")
 
 
@@ -394,7 +577,8 @@ def main() -> None:
     b.add_argument("--txs", type=int, default=20_000)
     b.add_argument("--validators", type=int, default=4)
     b.add_argument("--block-size", type=int, default=5_000)
-    sub.add_parser("keygen", help="génère une paire de clés")
+    kg = sub.add_parser("keygen", help="génère une paire de clés")
+    kg.add_argument("--out", help="enregistre la clé dans ce fichier au lieu de l'afficher")
     i = sub.add_parser("init", help="crée un réseau : genèse, clés et config des nœuds")
     i.add_argument("--dir", default="testnet")
     i.add_argument("--validators", type=int, default=4)
@@ -403,6 +587,9 @@ def main() -> None:
     i.add_argument("--listen", help="adresse d'écoute (défaut : selon --host)")
     i.add_argument("--public-status", action="store_true",
                    help="le nœud 1 sert sa page d'état en lecture seule sur toutes les interfaces")
+    i.add_argument("--block-time-ms", type=int, help="pour les essais : durée d'un bloc")
+    i.add_argument("--epoch-blocks", type=int, help="pour les essais : blocs par époque")
+    i.add_argument("--puzzle-bits", type=int, help="pour les essais : difficulté du puzzle")
     inv = sub.add_parser("invite", help="affiche la commande pour qu'une autre machine rejoigne")
     inv.add_argument("--dir", default=os.environ.get("REGAM_DIR", "testnet"))
     inv.add_argument("--host", help="adresse publique de cette machine (défaut : détectée)")
@@ -419,7 +606,16 @@ def main() -> None:
     s.add_argument("--key", required=True, help="fichier de clé (ex. testnet/faucet.json)")
     s.add_argument("--to", required=True)
     s.add_argument("--amount", required=True, help="en RGC, ex. 100 ou 12,5")
-    s.add_argument("--tip", type=int, default=0)
+    for name, text in (("stake", "bloque un dépôt (pour miner et entrer au comité)"),
+                       ("unstake", "retire un dépôt (rendu après le délai de retrait)")):
+        d = sub.add_parser(name, help=text)
+        d.add_argument("--rpc", default=DEFAULT_RPC)
+        d.add_argument("--key", required=True)
+        d.add_argument("--amount", required=True, help="en RGC")
+    m = sub.add_parser("mine", help="mineur léger : résout le puzzle de l'époque et envoie le ticket")
+    m.add_argument("--rpc", default=DEFAULT_RPC)
+    m.add_argument("--key", required=True)
+    m.add_argument("--loop", action="store_true", help="recommence à chaque époque")
     st = sub.add_parser("status", help="état d'un nœud")
     st.add_argument("--rpc", default=DEFAULT_RPC)
     bal = sub.add_parser("balance", help="solde d'une adresse")
@@ -431,10 +627,10 @@ def main() -> None:
     elif args.cmd == "bench":
         bench(args.txs, args.validators, args.block_size)
     elif args.cmd == "keygen":
-        keygen()
+        keygen(args.out)
     elif args.cmd == "init":
         init(args.dir, args.validators, args.host, args.base_port, args.listen,
-             args.public_status)
+             args.public_status, args.block_time_ms, args.epoch_blocks, args.puzzle_bits)
     elif args.cmd == "invite":
         invite(args.dir, args.host)
     elif args.cmd == "join":
@@ -442,7 +638,11 @@ def main() -> None:
     elif args.cmd == "node":
         run_node(args.home, args.genesis)
     elif args.cmd == "send":
-        send(args.rpc, args.key, args.to, args.amount, args.tip)
+        send(args.rpc, args.key, args.to, args.amount)
+    elif args.cmd in ("stake", "unstake"):
+        do_stake(args.rpc, args.key, args.amount, args.cmd == "unstake")
+    elif args.cmd == "mine":
+        mine(args.rpc, args.key, args.loop)
     elif args.cmd == "status":
         show_status(args.rpc)
     else:

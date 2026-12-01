@@ -174,12 +174,12 @@ def test_nothing_readable_on_the_wire():
             await wait_until(lambda: client.p2p.peer_count() == 1)
             memo = b"SECRET-MEMO-REGAM-0123456789"
             p = Params()
-            tx = transfer(alice, bob.address, 3 * UNIT, 0, 10 * p.min_base_fee, p.chain_id, data=memo)
+            tx = transfer(alice, bob.address, 3 * UNIT, 0, 10 * p.base_fee, p.chain_id, payload=memo)
             client.submit_tx(tx)      # reaches the validators only through the proxy
             await wait_until(lambda: target.node.chain.state.committed(bob.address).balance
-                             == 1_003 * UNIT)
+                             == 5_003 * UNIT)
             await wait_until(lambda: client.node.chain.state.committed(bob.address).balance
-                             == 1_003 * UNIT)
+                             == 5_003 * UNIT)
             assert len(captured) > 1000
             for secret in (memo, tx.signature, tx.sender_pub, bob.address, tx.hash,
                            genesis.params.chain_id.to_bytes(4, "big") + genesis.header(

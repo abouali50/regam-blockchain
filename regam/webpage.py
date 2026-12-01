@@ -55,16 +55,20 @@ footer { margin-top:24px; font-size:13px; color:var(--muted); overflow-wrap:anyw
     <div id="last" class="label">&nbsp;</div>
   </section>
   <section class="grid">
-    <div class="stat"><span class="label">Validateurs</span><b id="validators">—</b></div>
+    <div class="stat"><span class="label">Comité de validateurs</span><b id="validators">—</b></div>
     <div class="stat"><span class="label">Nœuds connectés</span><b id="peers">—</b></div>
-    <div class="stat"><span class="label">Transactions en attente</span><b id="mempool">—</b></div>
-    <div class="stat"><span class="label">Offre totale (RGC)</span><b id="supply">—</b></div>
-    <div class="stat"><span class="label">Brûlé (RGC)</span><b id="burned">—</b></div>
+    <div class="stat"><span class="label">Époque</span><b id="epoch">—</b></div>
+    <div class="stat"><span class="label">Tickets de minage (époque)</span><b id="tickets">—</b></div>
+    <div class="stat"><span class="label">Récompense par bloc (RGC)</span><b id="reward">—</b></div>
+    <div class="stat"><span class="label">Pool des mineurs (RGC)</span><b id="pool">—</b></div>
+    <div class="stat"><span class="label">RGC en circulation</span><b id="supply">—</b></div>
+    <div class="stat"><span class="label">RGC minés</span><b id="minted">—</b></div>
+    <div class="stat"><span class="label">RGC brûlés</span><b id="burned">—</b></div>
   </section>
   <h2>Derniers blocs</h2>
   <div class="scroll">
     <table>
-      <thead><tr><th>Bloc</th><th>Heure</th><th>Transactions</th><th>Signatures</th><th>Tour</th><th>Hash</th></tr></thead>
+      <thead><tr><th>Bloc</th><th>Heure</th><th>Transactions</th><th>Tickets</th><th>Signatures</th><th>Tour</th><th>Hash</th></tr></thead>
       <tbody id="blocks"></tbody>
     </table>
   </div>
@@ -76,9 +80,15 @@ const KEEP = 10;
 const blocks = new Map();
 let lastStamp = 0;
 
-function amount(v) {
-  const whole = BigInt(v) / 100000000n;
-  return whole.toLocaleString('fr-FR');
+const UNIT = 1000000000n;   // 9 decimals
+function amount(v, decimals) {
+  const n = BigInt(v);
+  let text = (n / UNIT).toLocaleString('fr-FR');
+  if (decimals) {
+    const frac = (n % UNIT).toString().padStart(9, '0').slice(0, decimals).replace(/0+$/, '');
+    if (frac) text += ',' + frac;
+  }
+  return text;
 }
 function setPill(text, ok) {
   $('pill').textContent = text;
@@ -99,7 +109,8 @@ function draw() {
     const row = document.createElement('tr');
     cell(row, '#' + b.height);
     cell(row, new Date(b.timestamp_ms).toLocaleTimeString('fr-FR'));
-    cell(row, String(b.txs.length));
+    cell(row, String(b.txs.length - b.tickets));
+    cell(row, String(b.tickets));
     cell(row, String(b.signers.length));
     cell(row, String(b.commit_round));
     cell(row, b.hash.slice(0, 16) + '…', 'hash');
@@ -113,9 +124,13 @@ async function tick() {
     $('height').textContent = st.height.toLocaleString('fr-FR');
     $('validators').textContent = st.validators;
     $('peers').textContent = st.peers;
-    $('mempool').textContent = st.mempool;
+    $('epoch').textContent = st.epoch + ' · bloc ' + st.epoch_block + '/' + st.epoch_blocks;
+    $('tickets').textContent = st.tickets;
+    $('reward').textContent = amount(st.block_reward, 4);
+    $('pool').textContent = amount(st.ticket_pool, 2);
     $('supply').textContent = amount(st.total_supply);
-    $('burned').textContent = amount(st.burned);
+    $('minted').textContent = amount(st.minted, 2);
+    $('burned').textContent = amount(st.burned, 4);
     $('footer').textContent = 'Réseau ' + st.chain_id + ' · genèse ' + st.genesis_hash;
     const wanted = [];
     for (let h = st.height; h > Math.max(0, st.height - KEEP); h--) if (!blocks.has(h)) wanted.push(h);

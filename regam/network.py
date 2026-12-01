@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 
+from . import polw
 from .block import Commit, Vote
 from .chain import Genesis
 from .config import Params
@@ -15,6 +16,7 @@ from .consensus import quorum, select_proposer
 from .crypto import KeyPair
 from .mempool import MempoolError
 from .node import Node
+from .transaction import ticket
 
 
 class NoQuorum(Exception):
@@ -30,15 +32,26 @@ class LocalNetwork:
     @classmethod
     def create(cls, stakes: list[int], balances: dict[bytes, int],
                params: Params | None = None, observers: int = 0,
-               timestamp_ms: int = 1_700_000_000_000):
-        """Build a network with one validator per stake. Returns (network, keys, genesis)."""
+               timestamp_ms: int = 1_700_000_000_000, liquid: int = 0):
+        """Build a network with one validator per deposit; each validator also gets
+        `liquid` spendable coins (to pay its ticket fees). Returns (network, keys, genesis)."""
         params = params or Params()
         keys = [KeyPair.generate() for _ in stakes]
+        balances = dict(balances)
+        if liquid:
+            for k in keys:
+                balances[k.address] = balances.get(k.address, 0) + liquid
         genesis = Genesis(params, timestamp_ms, balances,
                           [(k.public, s) for k, s in zip(keys, stakes)])
         nodes = [Node(genesis, k, name=f"validator-{i + 1}") for i, k in enumerate(keys)]
         nodes += [Node(genesis, name=f"observer-{i + 1}") for i in range(observers)]
         return cls(nodes), keys, genesis
+
+    def add_node(self, node: Node) -> None:
+        """Attach one more node (an observer, or a future validator with its own key)."""
+        self.nodes.append(node)
+        if node.address is not None:
+            self._by_addr[node.address] = node
 
     def submit(self, tx, offline=()) -> int:
         """Gossip a transaction. Returns how many nodes accepted it."""
@@ -58,6 +71,28 @@ class LocalNetwork:
             if node not in offline:
                 node.submit_many(txs)
 
+    def mine(self, extra_keys=(), offline=()) -> int:
+        """Solve and submit this epoch's ticket for every online node identity
+        (candidates for the committee) and for `extra_keys` (light miners, who
+        only earn their share of the pool). Returns how many tickets were accepted."""
+        ref = next(n for n in self.nodes if n not in offline)
+        chain, p = ref.chain, ref.chain.params
+        epoch, seed = chain.mining_info()
+        keys = [n.kp for n in self.nodes if n.kp is not None and n not in offline]
+        sent = 0
+        for kp in keys + list(extra_keys):
+            is_node = kp in keys
+            acc = chain.state.committed(kp.address)
+            if acc.jailed or acc.stake < p.min_deposit or acc.ticket_epoch == epoch:
+                continue
+            if kp.address in ref.mempool.tickets:
+                continue
+            tx = ticket(kp, epoch, polw.solve(p, seed, kp.public),
+                        ref.mempool.pending_nonce(kp.address),
+                        p.base_fee * p.max_fee_multiplier, p.chain_id, candidate=is_node)
+            sent += bool(self.submit(tx, offline))
+        return sent
+
     def broadcast_vote(self, vote: Vote, offline=()) -> None:
         for node in self.nodes:
             if node not in offline:
@@ -74,8 +109,9 @@ class LocalNetwork:
         height = chain.height + 1
         validators = chain.validators
         need = quorum(sum(validators.values()))
-        if now_ms is None:
-            now_ms = int(time.time() * 1000)
+        if now_ms is None:   # simulated clock: blocks follow each other without waiting
+            now_ms = max(int(time.time() * 1000),
+                         chain.tip.timestamp_ms + chain.params.block_time_ms)
 
         def gather(make_vote):
             votes = []

@@ -26,7 +26,8 @@ def regam(*args, check=True):
 
 def free_base_port(count):
     for _ in range(50):
-        base = random.randrange(30000, 55000, 2)
+        # below the range the system uses for outgoing connections (32768 and up)
+        base = random.randrange(20000, 30000, 2)
         try:
             for port in range(base, base + count):
                 with socket.socket() as s:
@@ -82,8 +83,11 @@ def start_node(procs, home):
 def test_server_network_public_page_invite_and_join(tmp_path, procs):
     net = str(tmp_path / "net")
     base = free_base_port(12)
-    regam("init", "--dir", net, "--host", "127.0.0.1", "--listen", "0.0.0.0",
-          "--base-port", str(base), "--public-status")
+    # fast blocks and short epochs for the test; the money rules are the real ones
+    out = regam("init", "--dir", net, "--host", "127.0.0.1", "--listen", "0.0.0.0",
+                "--base-port", str(base), "--public-status",
+                "--block-time-ms", "200", "--epoch-blocks", "40", "--puzzle-bits", "2").stdout
+    assert "600 000 000" in out and "fonds/equipe.json" in out
     cfg1 = json.load(open(os.path.join(net, "node1", "config.json")))
     cfg2 = json.load(open(os.path.join(net, "node2", "config.json")))
     assert cfg1["rpc_host"] == "0.0.0.0" and cfg1["rpc_allow_tx"] is False
@@ -91,9 +95,20 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
     assert cfg1["listen_host"] == "0.0.0.0" and "@127.0.0.1:" in cfg1["peers"][0]
     assert regam("init", "--dir", net, check=False).returncode != 0     # never overwrites
 
+    # the genesis follows the white paper: 400 million allocated, 600 million left to mine
+    genesis = json.load(open(os.path.join(net, "genesis.json")))
+    allocated = sum(int(a["amount"]) for a in genesis["allocations"]) \
+        + sum(int(v["deposit"]) for v in genesis["validators"])
+    assert allocated == 400_000_000 * 10 ** 9 and genesis["params"]["mining_reserve"] == 600_000_000 * 10 ** 9
+    vested = sorted(int(a["amount"]) // 10 ** 15 for a in genesis["allocations"] if "vesting" in a)
+    assert vested == [100, 150]                                # team and ecosystem funds, in millions
+    for name in ("faucet.json", "fonds/ecosysteme.json", "fonds/equipe.json", "fonds/reserve.json"):
+        assert oct(os.stat(os.path.join(net, name)).st_mode & 0o777) == "0o600"
+
     for i in range(1, 5):
         start_node(procs, os.path.join(net, f"node{i}"))
     status_port, tx_port = base + 1, base + 3
+    rpc = f"http://127.0.0.1:{tx_port}"
     wait_for(lambda: json.loads(get(tx_port, "/status")[2])["height"] >= 2)
 
     # public node: page and read API, but no transaction submission
@@ -112,36 +127,83 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
     home = str(tmp_path / "observer")
     regam("join", "--home", home, "--token", token, "--p2p-port", str(base + 8),
           "--rpc-port", str(base + 9))
-    assert json.load(open(os.path.join(home, "genesis.json"))) == \
-        json.load(open(os.path.join(net, "genesis.json")))
+    assert json.load(open(os.path.join(home, "genesis.json"))) == genesis
     assert not os.path.exists(os.path.join(home, "key.json"))            # observer: no validator key
     assert regam("join", "--home", home, "--token", token, check=False).returncode != 0
     assert regam("join", "--home", str(tmp_path / "x"), "--token", token[:-9] + "AAAAAAAAA",
                  check=False).returncode != 0
     start_node(procs, home)
+    observer_rpc = f"http://127.0.0.1:{base + 9}"
     wait_for(lambda: (lambda st: st["peers"] == 4 and st["height"] >= 3 and not st["is_validator"])(
         json.loads(get(base + 9, "/status")[2])))
 
     # a transfer sent through a validator's API shows up on the observer
-    dest = regam("keygen").stdout.split()[2]
-    env_rpc = f"http://127.0.0.1:{tx_port}"
-    sent = regam("send", "--rpc", env_rpc, "--key", os.path.join(net, "faucet.json"),
-                 "--to", dest, "--amount", "12,5")
-    assert "envoyé : 12,5 RGC" in sent.stdout
-    for bad in ("0", "-3", "abc", "0.000000001"):
-        refused = regam("send", "--rpc", env_rpc, "--key", os.path.join(net, "faucet.json"),
-                        "--to", dest, "--amount", bad, check=False)
+    faucet = os.path.join(net, "faucet.json")
+    miner_key = str(tmp_path / "mineur.json")
+    made = regam("keygen", "--out", miner_key).stdout
+    dest = made.split()[2]
+    assert oct(os.stat(miner_key).st_mode & 0o777) == "0o600"
+    assert regam("keygen", "--out", miner_key, check=False).returncode != 0   # never overwrites a key
+    sent = regam("send", "--rpc", rpc, "--key", faucet, "--to", dest, "--amount", "2 000,5")
+    assert "envoyé : 2 000,5 RGC" in sent.stdout
+    for bad in ("0", "-3", "abc", "0.0000000001"):
+        refused = regam("send", "--rpc", rpc, "--key", faucet, "--to", dest, "--amount", bad,
+                        check=False)
         assert refused.returncode != 0 and "montant" in refused.stderr
-    wait_for(lambda: json.loads(get(base + 9, f"/account/{dest}")[2])["balance"] == "1250000000")
-    shown = regam("balance", dest, "--rpc", f"http://127.0.0.1:{base + 9}").stdout
-    lines = shown.splitlines()
-    assert lines[0].startswith("Solde") and lines[0].endswith(": 12,5 RGC")
-    assert lines[1].startswith("Mise en jeu") and lines[1].endswith(": 0 RGC")
+    wrong = dest[:-1] + ("0" if dest[-1] != "0" else "1")      # one character mistyped
+    typo = regam("send", "--rpc", rpc, "--key", faucet, "--to", wrong, "--amount", "1",
+                 check=False)
+    assert typo.returncode != 0 and "adresse" in typo.stderr
+    wait_for(lambda: json.loads(get(base + 9, f"/account/{dest}")[2])["balance"] == "2000500000000")
+    lines = regam("balance", dest, "--rpc", observer_rpc).stdout.splitlines()
+    assert lines[0].startswith("Solde") and lines[0].endswith(": 2 000,5 RGC")
+    assert lines[1].startswith("Dépôt") and lines[1].endswith(": 0 RGC")
     assert lines[-1].startswith("Transactions envoyées") and lines[-1].endswith(": 0")
     # the read-only node refuses the CLI's transaction with a clear message
-    refused = regam("send", "--rpc", f"http://127.0.0.1:{status_port}",
-                    "--key", os.path.join(net, "faucet.json"), "--to", dest, "--amount", "1",
-                    check=False)
-    assert refused.returncode != 0 and "read-only" in refused.stderr
+    refused = regam("send", "--rpc", f"http://127.0.0.1:{status_port}", "--key", faucet,
+                    "--to", dest, "--amount", "1", check=False)
+    assert refused.returncode != 0 and "lecture seule" in refused.stderr
+
+    # light mining from the command line: deposit, then one ticket per epoch
+    early = regam("mine", "--rpc", rpc, "--key", miner_key, check=False)
+    assert early.returncode != 0 and "dépôt minimum" in early.stderr
+    assert "dépôt envoyé : 1 000 RGC" in regam("stake", "--rpc", rpc, "--key", miner_key,
+                                               "--amount", "1000").stdout
+    wait_for(lambda: json.loads(get(tx_port, f"/account/{dest}")[2])["deposit"] == str(1000 * 10 ** 9))
+
+    def account():
+        return json.loads(get(tx_port, f"/account/{dest}")[2])
+
+    def mined():
+        # A ticket is only good for its epoch: start again if the epoch ends before it is in.
+        if account()["has_ticket"]:
+            return True
+        out = regam("mine", "--rpc", rpc, "--key", miner_key, check=False)
+        assert "ticket envoyé" in out.stdout or "ticket" in out.stderr or "époque" in out.stderr, \
+            out.stdout + out.stderr
+        time.sleep(0.6)
+        return account()["has_ticket"]
+
+    wait_for(mined, timeout=60)
+    again = regam("mine", "--rpc", rpc, "--key", miner_key, check=False)
+    if account()["has_ticket"]:                               # unless the epoch just ended
+        assert again.returncode != 0 and "déjà son ticket" in again.stderr
+    shown = regam("balance", dest, "--rpc", rpc).stdout
+    assert "Ticket de l'époque    : " in shown and "Siège au comité       : non" in shown
+    # at the end of the epoch the light miner receives its share of the pool
+    liquid = 1000.5 * 10 ** 9
+    wait_for(lambda: int(json.loads(get(base + 9, f"/account/{dest}")[2])["balance"]) > liquid,
+             timeout=60)
+    status = regam("status", "--rpc", observer_rpc).stdout.splitlines()
+    assert re.match(r"hauteur \d+  validateurs 4  pairs 4  mempool \d+$", status[0])
+    assert re.match(r"époque \d+ \(bloc \d+/40\)  tickets \d+  pool des mineurs .* RGC$", status[1])
+    assert status[2].startswith("en circulation 400 00") and "minés" in status[2]
+    assert status[3].startswith("récompense 9,512937595 RGC par bloc  frais 0,0001 RGC")
+    # the validators kept their seats: they mine too, as candidates
+    assert json.loads(get(tx_port, "/status")[2])["validators"] == 4
+    withdrawn = regam("unstake", "--rpc", rpc, "--key", miner_key, "--amount", "1000").stdout
+    assert "retrait demandé : 1 000 RGC" in withdrawn
+    wait_for(lambda: "En cours de retrait   : 1 000 RGC" in
+             regam("balance", dest, "--rpc", observer_rpc).stdout)
     for p in procs:
         assert p.poll() is None, p.stderr.read().decode()

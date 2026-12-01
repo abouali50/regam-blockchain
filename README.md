@@ -1,61 +1,134 @@
 # REGAM Blockchain
 
-Blockchain Proof-of-Stake à finalité immédiate, écrite de zéro en Python.
-Version 0.4.1 — le protocole complet, le réseau pair-à-pair chiffré et l'API RPC tournent et sont
-testés sur un testnet local de 4 nœuds (voir « Limites » pour ce qui manque avant un mainnet).
+Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
+**REGAM Coin (RGC)**. Version 0.5.0 — le code applique les règles du white paper v0.2 :
+comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
+2 ans, frais fixes. Voir « Écarts avec le white paper » et « Limites » pour ce qui manque
+avant un mainnet.
 
 Auteur : Aziz Mernissi
 
-- Monnaie native : **REGAM Coin (RGC)**, 8 décimales, offre plafonnée à 1 000 000 000 RGC
-- `chain_id` : 7342
-- 1 dépendance : `cryptography` (Ed25519) ; Python 3.10 ou plus récent
+## Les règles en bref
+
+| Paramètre | Valeur |
+|---|---|
+| Monnaie | REGAM Coin (RGC), 9 décimales |
+| Offre maximale | 1 000 000 000 RGC, plafond dans le code |
+| Temps de bloc | 2 secondes, finalité immédiate à 2/3 des votes du comité |
+| Époque | 1 800 blocs, soit 1 heure |
+| Récompense de bloc | 9,5129 RGC au départ, divisée par 2 tous les 2 ans (31 536 000 blocs) |
+| Partage de la récompense | 50 % au validateur qui propose le bloc, 50 % au pool des mineurs légers |
+| Frais | 0,0001 RGC fixes, surtaxe de congestion plafonnée à ×10 |
+| Frais brûlés | 50 % jusqu'à l'année 10, puis tout va aux validateurs |
+| Dépôt minimum | 1 000 RGC pour miner et entrer au comité, rendus 21 jours après le retrait |
+| Comité | jusqu'à 101 sièges, tirés au sort chaque époque, un siège par identité |
+| Double vote | dépôt confisqué (brûlé) et identité exclue |
+| Signatures, comptes | Ed25519, modèle à comptes |
+
+### Répartition du milliard
+
+| Part | RGC | Règle dans le code |
+|---|---|---|
+| Minage et validation | 600 000 000 | créés uniquement par les récompenses de bloc |
+| Fonds écosystème | 150 000 000 | déblocage linéaire sur 4 ans |
+| Équipe fondatrice | 100 000 000 | 1 an de blocage, puis 4 ans linéaires |
+| Réserve de sécurité réseau | 100 000 000 | dépôts des premiers validateurs |
+| Communauté et liquidité | 50 000 000 | libres |
+
+La genèse refuse toute distribution qui toucherait à la réserve de minage. Les fonds bloqués
+ne peuvent ni être envoyés ni être déposés avant leur date.
+
+### Calendrier d'émission
+
+| Ère | Années | Récompense par bloc (RGC) | Émis (millions) | Cumul (millions) |
+|---|---|---|---|---|
+| 1 | 0 à 2 | 9,5129 | 300 | 300 |
+| 2 | 2 à 4 | 4,7565 | 150 | 450 |
+| 3 | 4 à 6 | 2,3782 | 75 | 525 |
+| 4 | 6 à 8 | 1,1891 | 37,5 | 562,5 |
+| 5 | 8 à 10 | 0,5946 | 18,75 | 581,25 |
+
+La série complète reste sous 600 millions. Un bloc ne peut pas arriver moins de 2 secondes
+après le précédent : c'est une règle de consensus, pour que personne n'accélère l'émission.
 
 ## Démarrage
 
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 32 tests (dont 7 sur de vrais nœuds TCP en localhost)
-python -m regam demo        # 4 validateurs simulés : transferts, panne, double-signature punie
+python -m pytest            # 46 tests (dont 8 sur de vrais nœuds en localhost)
+python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
-python -m regam keygen      # nouvelle paire de clés
+python -m regam keygen --out ma-cle.json
 ```
+
+Python 3.10 ou plus récent ; une seule dépendance, `cryptography`.
 
 ## Lancer un testnet
 
 ```bash
-python -m regam init --dir testnet            # genèse, 4 clés de validateurs, faucet
+python -m regam init --dir testnet            # genèse du white paper, 4 validateurs
 python -m regam node --home testnet/node1     # un terminal par nœud (node1 … node4)
 python -m regam status
-python -m regam send --key testnet/faucet.json --to RG… --amount 250.5
+python -m regam send --key testnet/faucet.json --to RG… --amount 250,5
 python -m regam balance RG…
 ```
 
-Un bloc est finalisé chaque seconde (`block_interval` dans `config.json`). Chaque nœud a son
-dossier : `key.json` (clé du validateur), `node_key.json` (identité réseau), `config.json`,
-`chain.db` (blocs), `sign_state.json` (ce que le validateur a déjà signé). Sans `key.json`,
-le nœud est un simple observateur.
+`init` écrit `genesis.json`, la clé du fonds communauté (`faucet.json`), celles des autres
+fonds (`fonds/`) et un dossier par nœud : `key.json` (identité du validateur), `node_key.json`
+(identité réseau), `config.json`. Chaque nœud y ajoute `chain.db` (blocs) et
+`sign_state.json` (ce qu'il a déjà signé). Sans `key.json`, un nœud est un observateur.
+
+Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 RGC`.
+
+## Minage léger
+
+Le minage distribue la monnaie et désigne qui peut entrer au comité. Il ne consomme presque
+rien : chaque identité résout **un** puzzle par époque, à difficulté fixe. Plus de matériel
+ne donne pas plus de tickets.
+
+```bash
+regam keygen --out mineur.json                      # une identité
+regam stake --key mineur.json --amount 1000         # dépôt minimum (après avoir reçu des RGC)
+regam mine  --key mineur.json                       # résout le puzzle, envoie le ticket
+regam mine  --key mineur.json --loop                # recommence à chaque époque
+regam unstake --key mineur.json --amount 1000       # retrait, rendu après 21 jours
+```
+
+À la fin de chaque époque, le pool est partagé à parts égales entre les tickets valides.
+
+- **Mineur léger** : un ordinateur ordinaire avec `regam mine`. Il touche sa part du pool,
+  sans siéger au comité.
+- **Validateur** : un nœud qui tourne avec une clé (`key.json`) et un dépôt. Il mine son
+  ticket tout seul et se déclare candidat au comité. S'il est tiré au sort, il vote les blocs
+  de l'époque suivante et reçoit la part des validateurs quand il propose un bloc.
+
+Le tirage est pondéré par le dépôt (une chance par tranche de 1 000 RGC, 100 au plus par
+identité) et ne donne qu'un siège par identité. Si trop peu de candidats se présentent, le
+comité précédent garde ses sièges.
 
 ## Installer sur un serveur
 
-Une seule commande, en root, sur un serveur Linux avec systemd (Ubuntu, Debian…) :
+En root, sur un serveur Linux avec systemd (Ubuntu, Debian…), une fois le code dans
+`/opt/regam` (dépôt privé : avec une clé de déploiement en lecture seule) :
 
 ```bash
-command -v git >/dev/null || apt-get install -y git
-( [ -d /opt/regam/.git ] && git -C /opt/regam pull --ff-only || git clone https://github.com/abouali50/regam-blockchain.git /opt/regam ) && bash /opt/regam/deploy/install-vps.sh
+bash /opt/regam/deploy/install-vps.sh
 ```
 
 Le script `deploy/install-vps.sh` :
 
-- crée un utilisateur système `regam` sans droits, et le réseau dans `/var/lib/regam`
-  (genèse, 4 validateurs, faucet) ;
-- lance les 4 nœuds comme services `regam-node@1` … `regam-node@4`, relancés au redémarrage du
-  serveur, isolés (écriture limitée à `/var/lib/regam`) et plafonnés en mémoire et en CPU ;
+- crée un utilisateur système `regam` sans droits, et le réseau dans `/var/lib/regam` ;
+- lance 4 nœuds validateurs comme services `regam-node@1` … `regam-node@4`, relancés au
+  redémarrage du serveur, isolés (écriture limitée à `/var/lib/regam`) et plafonnés en
+  mémoire et en CPU ;
 - ouvre les ports P2P et celui de la page d'état si un pare-feu est actif ;
 - vérifie que la chaîne avance, puis affiche l'adresse de la page en direct.
 
-Relancer la même commande met le code à jour en gardant la chaîne. Avec `REGAM_RESET=1` devant
-`bash`, la chaîne est effacée et une nouvelle genèse est créée.
+Relancer la commande après un `git pull` met le code à jour en gardant la chaîne. Quand une
+version change les règles de la chaîne, le script le détecte et s'arrête sans rien modifier ;
+`REGAM_RESET=1 bash /opt/regam/deploy/install-vps.sh` efface alors la chaîne d'essai et
+repart d'une nouvelle genèse.
 
 Ensuite, sur le serveur :
 
@@ -65,25 +138,54 @@ regam send --key /var/lib/regam/faucet.json --to RG… --amount 12,5
 journalctl -u regam-node@1 -f
 ```
 
-**Page d'état.** Le nœud 1 sert une page en direct (hauteur, validateurs, derniers blocs) sur
-`http://<IP du serveur>:26601/`. Ce nœud est en lecture seule : il refuse les transactions,
-qui passent par l'API locale des autres nœuds.
+**Page d'état.** Le nœud 1 sert une page en direct (hauteur, comité, époque, tickets,
+récompense, pool des mineurs, derniers blocs) sur `http://<IP du serveur>:26601/`. Ce nœud
+est en lecture seule : il refuse les transactions, qui passent par l'API locale des autres
+nœuds.
 
 **Faire rejoindre une autre machine** (nœud observateur, à travers Internet). Sur le serveur
 du réseau, `regam invite` affiche une invitation (une longue ligne). Puis, selon la machine :
 
 ```bash
-bash /opt/regam/deploy/join-server.sh <invitation>           # autre serveur, en root
+bash /opt/regam/deploy/join-server.sh <invitation>               # autre serveur, en root
 python3 -m regam join --home ~/regam-node --token <invitation>   # ordinateur
 python3 -m regam node --home ~/regam-node
 ```
 
 `deploy/join-server.sh` installe le nœud comme service `regam-observer`, isolé et plafonné
 comme les validateurs. Le nœud observateur suit la chaîne et vérifie chaque bloc ; il n'ouvre
-aucun port vers l'extérieur, il se connecte lui-même au réseau. L'invitation contient la genèse
-et les pairs épinglés à leur clé réseau, aucune clé privée.
+aucun port vers l'extérieur, il se connecte lui-même au réseau. L'invitation contient la
+genèse et les pairs épinglés à leur clé réseau, aucune clé privée. Une invitation vers une
+autre chaîne que celle suivie remplace le nœud.
 
-Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 RGC`.
+API (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
+`GET /mining/<adresse>`, `GET /block/<hauteur>`, `POST /tx {"tx": "<hex>"}`.
+
+## Écarts avec le white paper v0.2
+
+Le code suit le white paper, sauf sur ces points. Les trois premiers sont des constats faits
+en l'écrivant, à reporter dans le white paper.
+
+1. **Coût de vérification du puzzle.** Vérifier un ticket coûte autant qu'un essai du mineur :
+   environ 0,8 seconde et 256 Mo avec le réglage du white paper. Un nœud ne pourrait donc
+   vérifier que quelques milliers de tickets par heure, loin des 100 000 identités visées.
+   Le testnet utilise un puzzle plus léger (scrypt, 16 Mo, quelques secondes à résoudre) et
+   limite à 8 les tickets par bloc, soit 14 400 par époque au plus. Atteindre l'objectif
+   demandera un puzzle coûteux à résoudre mais bon marché à vérifier.
+2. **Candidature au comité.** Le white paper tire le comité parmi tous les porteurs de
+   ticket. Un mineur léger sans nœud serait alors tiré au sort sans jamais voter, et il
+   suffirait d'un tiers de sièges muets pour arrêter la chaîne. Dans le code, un ticket
+   indique si son auteur est candidat ; seuls les nœuds le sont.
+3. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
+   même famille de fonctions à mémoire intensive, sans dépendance de plus.
+4. **Part des validateurs.** Elle va au validateur qui propose le bloc. Comme les membres du
+   comité proposent à tour de rôle au hasard, elle se répartit entre eux dans la durée.
+5. **Taille minimale du comité.** 21 sièges dans les paramètres par défaut ; un testnet de 4
+   validateurs fixe ce minimum à 4.
+6. **Pas encore dans le code** : groupes de minage, gouvernance par vote (les paramètres sont
+   fixés à la genèse), chiffrement du Hidden Mode (les transactions portent déjà le champ
+   `payload_type`), points de contrôle pour nœuds légers, élagage de l'état, shards.
+7. **Ticker.** Le white paper signale que « RGC » est déjà utilisé par d'autres projets.
 
 ## Protocole réseau chiffré
 
@@ -105,61 +207,65 @@ L'implémentation est vérifiée par un test d'interopérabilité avec le paquet
 `noiseprotocol`, dans les deux rôles. Le chiffrement protège le lien ; le registre, lui,
 reste protégé par les signatures vérifiées à l'arrivée de chaque message.
 
-API RPC (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
-`GET /block/<hauteur>`, `POST /tx {"tx": "<hex>"}`.
-
 ## Ce que la chaîne reprend des blockchains existantes — et ce qu'elle corrige
 
 | Problème connu | Où | Réponse de REGAM |
 |---|---|---|
-| Minage énergivore, 10 min par bloc, confirmations probabilistes | Bitcoin (PoW) | Proof-of-Stake BFT : un bloc est **final** dès que plus de 2/3 de la mise l'a signé. Pas de fork, pas d'attente de « 6 confirmations ». |
-| Réorganisations de chaîne, attaque des 51 % | PoW, PoS à chaîne la plus longue | Impossible de finaliser deux blocs à la même hauteur tant que moins de 1/3 de la mise triche (règles de verrouillage Tendermint). |
-| Frais imprévisibles, enchères au premier prix | Bitcoin, Ethereum avant 2021 | Frais de base calculés par le protocole (±12,5 % max par bloc selon le remplissage) et **brûlés** ; pourboire séparé pour le proposeur (modèle EIP-1559). |
-| Exécution sur un seul cœur | Ethereum | Chaque transaction déclare les comptes touchés ; le bloc est découpé en vagues sans conflit, exécutables en parallèle (idée de Solana / Aptos). |
+| Minage énergivore, 10 min par bloc, confirmations probabilistes | Bitcoin | Un comité de validateurs finalise chaque bloc en 2 secondes ; le minage ne sert qu'à distribuer la monnaie, à difficulté fixe. |
+| Réorganisations de chaîne, attaque des 51 % | preuve de travail, chaîne la plus longue | Impossible de finaliser deux blocs à la même hauteur tant que moins de 1/3 du comité triche (règles de verrouillage Tendermint). |
+| Course au matériel de minage | Bitcoin | Un ticket par identité et par époque : plus de machines ne rapporte pas plus. |
+| Frais imprévisibles, enchères | Bitcoin, Ethereum | Frais fixes ; la surtaxe de congestion est calculée par le protocole et plafonnée à ×10. |
+| Exécution sur un seul cœur | Ethereum | Chaque transaction déclare les comptes touchés ; le bloc est découpé en vagues sans conflit, exécutables en parallèle. |
 | Racine d'état recalculée sur tout l'état | chaînes naïves | Arbre de Merkle à 65 536 compartiments mis à jour seulement pour les comptes modifiés. |
 | Malléabilité des transactions | Bitcoin avant SegWit | L'identifiant d'une transaction ne dépend pas de la signature ; signatures Ed25519 déterministes. |
-| Rejeu d'une transaction sur une autre chaîne | Ethereum / Ethereum Classic 2016 | `chain_id` dans chaque signature + nonce strictement séquentiel par compte. |
+| Rejeu d'une transaction sur une autre chaîne | Ethereum / Ethereum Classic 2016 | `chain_id` dans chaque signature + compteur strictement séquentiel par compte. |
 | Deux listes de transactions pour une même racine | Bitcoin CVE-2012-2459 | Merkle avec séparation feuille/nœud, jamais de duplication du dernier élément. |
 | Fonds envoyés à une adresse mal tapée | Bitcoin, Ethereum | Adresse avec somme de contrôle de 4 octets, vérifiée avant toute signature. |
 | Comptes vides qui gonflent l'état | Ethereum 2016 | Les comptes vides sont supprimés automatiquement. |
-| Spam du mempool | toutes | Contrôles bon marché avant la vérification de signature, file bornée par compte, éviction du moins offrant, remplacement seulement avec +10 % de pourboire. |
-| « Rien à perdre » en PoS, attaques longue portée | premiers PoS | Double-signature prouvée sur la chaîne : 10 % de la mise brûlée et validateur exclu ; la mise reste saisissable pendant toute la période de retrait. |
-| Arrêts de réseau par surcharge | Solana | Taille de bloc bornée, frais de base qui montent sous la charge. |
-| Inflation sans limite | plusieurs | Plafond d'offre vérifié à chaque émission ; les frais de base brûlés réduisent l'offre. |
-| Erreurs d'arrondi | applications en flottants | Uniquement des entiers ; l'égalité « somme des comptes = offre totale » est testée. |
+| Spam | toutes | Frais jamais nuls, contrôles bon marché avant les contrôles coûteux, file bornée par compte, blocs de taille bornée, une seule vérification de ticket par identité et par époque. |
+| « Rien à perdre », attaques longue portée | premiers systèmes à mise | Double vote prouvé sur la chaîne : dépôt confisqué ; le dépôt reste saisissable pendant les 21 jours de retrait. |
+| Émission accélérée par des blocs trop rapprochés | chaînes à récompense par bloc | L'écart minimal entre deux blocs est une règle de consensus. |
+| Inflation sans limite | plusieurs | Plafond vérifié à chaque émission ; la réserve de minage ne peut pas être pré-allouée ; les frais brûlés réduisent l'offre. |
+| Erreurs d'arrondi | applications en flottants | Uniquement des entiers ; l'égalité « comptes + pool des mineurs = offre » est testée. |
 
 ## Architecture
 
 ```
 regam/
-  config.py       paramètres de la chaîne (hachés dans le bloc de genèse)
+  config.py       paramètres de la chaîne (hachés dans la genèse), calendrier d'émission
   codec.py        encodage binaire déterministe
   crypto.py       BLAKE2b-256, Ed25519, adresses, arbres de Merkle
-  transaction.py  transfert, mise (stake), retrait de mise (unstake)
-  state.py        comptes, staking, racine d'état incrémentale, journal d'annulation
+  transaction.py  transfert, dépôt, retrait, ticket de minage
+  polw.py         puzzle du minage léger (résolution, vérification)
+  state.py        comptes, dépôts, déblocages, époques, pool des mineurs, tirage du comité
   executor.py     planification en vagues sans conflit
   block.py        bloc, vote, certificat de finalité, proposition
-  consensus.py    quorum 2/3, choix du proposeur pondéré par la mise
+  consensus.py    quorum des 2/3, choix du proposeur
   chain.py        genèse, construction / validation / validation finale des blocs
   mempool.py      transactions en attente
   storage.py      stockage SQLite (bloc + certificat), relecture complète au démarrage
-  node.py         un nœud : règles de vote du validateur, preuves de double-signature
+  node.py         un nœud : règles de vote, preuves de double vote, ticket du nœud
   driver.py       consensus sur réseau réel : tours, délais, rattrapage de tour
   noise.py        canal chiffré et authentifié (Noise XX)
   p2p.py          protocole réseau : poignée de main, enregistrements chiffrés, trames
-  service.py      nœud complet : gossip, synchronisation des blocs, câblage P2P/RPC
+  service.py      nœud complet : gossip, synchronisation, minage automatique, API
   rpc.py          API HTTP JSON
   webpage.py      page d'état en direct servie par le nœud
   network.py      réseau simulé dans un processus (démo, benchmark, tests rapides)
-deploy/           installation sur serveur (script + service systemd)
-tests/            32 tests
+deploy/           installation sur serveur (scripts + services systemd)
+tests/            46 tests
 ```
 
-Vie d'un bloc : le proposeur du tour (tiré au sort selon la mise) assemble le bloc →
-chaque validateur l'exécute et vérifie la racine d'état → **prevote** → à 2/3 de prevotes
-les validateurs se verrouillent sur le bloc et envoient un **precommit** → à 2/3 de
-precommits le bloc est final et stocké avec son certificat. Si le proposeur est absent,
-le tour suivant désigne un autre proposeur.
+Vie d'un bloc : le proposeur du tour (tiré au sort dans le comité) assemble le bloc →
+chaque membre l'exécute et vérifie la racine d'état → **prevote** → à 2/3 de prevotes les
+membres se verrouillent sur le bloc et envoient un **precommit** → à 2/3 de precommits le
+bloc est final et stocké avec son certificat. Si le proposeur est absent, le tour suivant
+désigne un autre proposeur.
+
+Vie d'une époque : au premier bloc, la graine du puzzle devient le hash du dernier bloc de
+l'époque précédente, que personne ne peut connaître à l'avance → chaque identité résout son
+puzzle et envoie son ticket → au premier bloc de l'époque suivante, le pool est partagé
+entre les tickets et le nouveau comité est tiré au sort parmi les candidats.
 
 ## Mesures
 
@@ -167,53 +273,50 @@ Machine de test : 2 cœurs, Python 3.13, 20 000 transferts signés, blocs de 5 0
 
 | Mesure | Résultat |
 |---|---|
-| Débit d'un nœud, de l'admission à la finalité | ≈ 14 900 tx/s |
+| Débit d'un nœud, de l'admission à la finalité | ≈ 11 000 tx/s |
 | Validation complète d'un bloc de 5 000 tx (4 validateurs, un processus) | ≈ 200 ms |
-| Finalité d'un petit bloc (4 validateurs, sans latence réseau) | 7 à 10 ms |
-| Transactions exécutables en même temps (par vague) | ≈ 50 |
+| Finalité d'un petit bloc (4 validateurs, sans latence réseau) | 8 à 11 ms |
+| Résolution du puzzle du testnet (16 Mo) | 2 à 6 secondes |
+| Vérification d'un ticket du testnet | ≈ 45 ms |
 
-Le goulot est la vérification des signatures (≈ 9 000 par seconde et par cœur) ; elle est
-répartie sur tous les cœurs, donc le débit monte avec la machine. Ces chiffres n'incluent
-pas la latence d'un vrai réseau : entre machines réelles, la finalité sera de l'ordre de la
-seconde.
+Le goulot du débit est la vérification des signatures ; elle est répartie sur tous les cœurs,
+donc le débit monte avec la machine. Sur le réseau, un bloc est produit toutes les 2 secondes
+quelle que soit la machine : c'est la règle, pas une limite.
 
 ## Limites actuelles
 
-- **Réseau testé en localhost seulement** (4 nœuds, panne, redémarrage, perte de quorum,
-  synchronisation d'un nouveau nœud). Pas encore essayé entre machines distantes.
-- Le script d'installation a été essayé de bout en bout sans systemd réel : le fichier de
-  service est validé par `systemd-analyze`, mais son premier vrai lancement se fait sur le serveur.
+- **Consensus jamais essayé entre machines distantes.** Un nœud observateur a suivi et vérifié
+  la chaîne entre deux serveurs distants ; les validateurs, eux, ont toujours tourné sur une
+  seule machine.
 - Les 4 validateurs installés par le script sont sur une seule machine : c'est un banc d'essai,
-  pas une décentralisation.
+  pas une décentralisation. Un nouveau validateur entre par dépôt et minage ; ce parcours est
+  testé en localhost.
+- **Sécurité sans énergie.** Elle repose sur les dépôts bloqués, donc sur la valeur réelle du
+  RGC. Sur un testnet sans valeur, n'importe qui disposant de RGC d'essai peut entrer au comité.
+- Un membre du comité qui ne vote pas n'est pas pénalisé ; il perd seulement son siège au
+  tirage suivant s'il ne mine plus.
 - **Pas de protection contre la saturation** : nombre de connexions borné (64), mais pas de
   limitation de débit ni de bannissement par pair. Un pare-feu reste nécessaire.
 - **Pairs fixes** (pas de découverte automatique). Un observateur du réseau voit quels nœuds
   se parlent et le volume échangé, pas le contenu.
 - Le protocole chiffré suit la spécification Noise et interopère avec une implémentation de
   référence, mais **n'a pas été audité**.
-- **Clés en clair sur disque** (`key.json`, droits 600) ; API sans authentification ni
-  limitation de débit : n'ouvrir à Internet qu'un nœud en lecture seule (`rpc_allow_tx: false`).
-- Des blocs vides sont produits en continu (et la récompense de bloc émise).
+- **Clés en clair sur disque** (droits 600) ; API sans authentification ni limitation de
+  débit : n'ouvrir à Internet qu'un nœud en lecture seule (`rpc_allow_tx: false`).
+- Des blocs vides sont produits en continu, comme le prévoit le calendrier d'émission.
 - **Python** : le planificateur parallèle est implémenté et testé, mais les vagues
-  s'exécutent l'une après l'autre ; le gain multi-cœur sur l'exécution demande un portage
-  du chemin critique en Rust.
-- **Pas de contrats intelligents**, pas encore de couche cachée (Hidden Layer) : le champ
-  `data` des transactions lui est réservé.
-- Le proposeur est connu un bloc à l'avance (pas de VRF) ; un proposeur qui publie deux
-  blocs n'est pas encore puni ; un validateur exclu ne peut pas revenir.
+  s'exécutent l'une après l'autre ; le white paper prévoit un cœur en Rust ou en Go.
+- Le proposeur est connu un bloc à l'avance ; un proposeur qui publie deux blocs n'est pas
+  encore puni ; une identité exclue ne peut pas revenir.
 - Redémarrage = relecture de toute la chaîne (pas d'instantanés d'état).
 - **Aucun audit de sécurité.** Ne pas y placer de valeur réelle en l'état.
 
-Un point de conception à connaître : aucune chaîne n'a « tous les avantages ». Le choix fait
-ici — finalité immédiate — a un prix : si plus de 1/3 de la mise est hors ligne, la chaîne
-s'arrête au lieu de forker, et le nombre de validateurs se compte en centaines, pas en
-dizaines de milliers.
+## Suite
 
-## Suite proposée
-
-1. Testnet sur plusieurs machines (VPS) ; limitation de débit, découverte de pairs
-2. Explorateur de blocs web, portefeuille (staking inclus)
-3. Hidden Layer au niveau transaction
-4. VRF pour le choix du proposeur, instantanés d'état
-5. Machine virtuelle de contrats (WASM)
-6. Portage Rust du chemin critique, puis audit externe avant tout mainnet
+1. Préparation des shards et simulateur local multi-shards
+2. Validateurs répartis sur plusieurs serveurs ; limitation de débit, découverte de pairs
+3. Groupes de minage ; puzzle bon marché à vérifier
+4. Gouvernance par vote des détenteurs de dépôts
+5. Hidden Mode au niveau transaction
+6. Points de contrôle pour nœuds légers, instantanés et élagage de l'état
+7. Cœur en Rust ou en Go, puis audit externe avant tout mainnet

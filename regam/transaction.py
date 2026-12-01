@@ -1,18 +1,28 @@
-"""Transactions (account model).
+"""Transactions (account model), with the fields of the white paper, chapter 5.
 
 Replay protection is two-fold: `chain_id` (other networks) and a strictly
 sequential per-account `nonce` (same network). The transaction id is the hash of
 the signed fields only, so nobody can change a tx id by tweaking the signature
 (the malleability problem Bitcoin had before SegWit).
+
+Kinds:
+  TRANSFER  move coins
+  STAKE     lock a deposit (needed to mine and to sit in the committee)
+  UNSTAKE   release a deposit; it comes back after the unbonding period
+  TICKET    a solved mining puzzle for the current epoch (see polw.py). Its
+            sender may declare itself a candidate for the validator committee:
+            only identities that run a validating node should, because a member
+            that never votes weakens the committee.
 """
 from __future__ import annotations
 
 from .codec import CodecError, Reader, Writer
 from .crypto import ADDR_LEN, ZERO_ADDR, KeyPair, address_from_pub, h, verify
 
-TRANSFER, STAKE, UNSTAKE = 1, 2, 3
-KINDS = (TRANSFER, STAKE, UNSTAKE)
-MAX_AMOUNT = 1 << 127
+TRANSFER, STAKE, UNSTAKE, TICKET = 1, 2, 3, 4
+KINDS = (TRANSFER, STAKE, UNSTAKE, TICKET)
+PUBLIC, HIDDEN = 0, 1          # payload_type: readable by all, or encrypted (Hidden Mode)
+U64 = 1 << 64
 
 
 class TxError(Exception):
@@ -20,21 +30,21 @@ class TxError(Exception):
 
 
 class Transaction:
-    __slots__ = ("chain_id", "kind", "sender_pub", "nonce", "to", "amount",
-                 "max_fee", "tip", "data", "signature", "_hash", "_sender")
+    __slots__ = ("chain_id", "kind", "sender_pub", "nonce", "to", "amount", "fee",
+                 "payload_type", "payload", "signature", "_hash", "_sender")
 
-    def __init__(self, chain_id: int, kind: int, sender_pub: bytes, nonce: int,
-                 to: bytes, amount: int, max_fee: int, tip: int = 0,
-                 data: bytes = b"", signature: bytes = b"") -> None:
+    def __init__(self, chain_id: int, kind: int, sender_pub: bytes, nonce: int, to: bytes,
+                 amount: int, fee: int, payload_type: int = PUBLIC, payload: bytes = b"",
+                 signature: bytes = b"") -> None:
         self.chain_id = chain_id
         self.kind = kind
         self.sender_pub = sender_pub
         self.nonce = nonce
         self.to = to
         self.amount = amount
-        self.max_fee = max_fee   # most the sender accepts to pay in total
-        self.tip = tip           # part of the fee offered to the block proposer
-        self.data = data         # opaque payload, reserved for the future Hidden Layer
+        self.fee = fee                    # the most the sender accepts to pay; the block's
+        self.payload_type = payload_type  # fee is charged, never more
+        self.payload = payload            # opaque to the chain when payload_type is HIDDEN
         self.signature = signature
         self._hash: bytes | None = None
         self._sender: bytes | None = None
@@ -43,7 +53,7 @@ class Transaction:
     def signing_bytes(self) -> bytes:
         w = Writer()
         w.u32(self.chain_id).u8(self.kind).raw(self.sender_pub).u64(self.nonce)
-        w.raw(self.to).u128(self.amount).u64(self.max_fee).u64(self.tip).var(self.data)
+        w.raw(self.to).u64(self.amount).u64(self.fee).u8(self.payload_type).var(self.payload)
         return w.done()
 
     @property
@@ -57,6 +67,20 @@ class Transaction:
         if self._sender is None:
             self._sender = address_from_pub(self.sender_pub)
         return self._sender
+
+    # mining ticket fields (kind TICKET):
+    # payload = epoch (8 bytes) | puzzle nonce (8 bytes) | candidate for the committee (1 byte)
+    @property
+    def ticket_epoch(self) -> int:
+        return int.from_bytes(self.payload[:8], "big")
+
+    @property
+    def puzzle_nonce(self) -> bytes:
+        return self.payload[8:16]
+
+    @property
+    def ticket_candidate(self) -> bool:
+        return self.payload[16] == 1
 
     # ----------------------------------------------------------------- signature
     def sign(self, kp: KeyPair) -> "Transaction":
@@ -77,19 +101,27 @@ class Transaction:
             raise TxError("malformed key or address")
         if len(self.signature) != 64:
             raise TxError("malformed signature")
-        if not 0 < self.amount < MAX_AMOUNT:
-            raise TxError("amount out of range")
-        if not 0 <= self.nonce < 1 << 64:
+        if not 0 <= self.nonce < U64:
             raise TxError("nonce out of range")
-        if not 0 <= self.tip <= self.max_fee < 1 << 64:
-            raise TxError("fee fields out of range")
-        if len(self.data) > params.max_tx_data:
-            raise TxError("data too large")
+        if not 0 < self.fee < U64:
+            raise TxError("fee out of range")
+        if self.payload_type not in (PUBLIC, HIDDEN):
+            raise TxError("unknown payload type")
+        if len(self.payload) > params.max_tx_payload:
+            raise TxError("payload too large")
+        if self.kind == TICKET:
+            if self.to != ZERO_ADDR or self.amount != 0:
+                raise TxError("a ticket carries no recipient and no amount")
+            if self.payload_type != PUBLIC or len(self.payload) != 17 or self.payload[16] > 1:
+                raise TxError("malformed ticket")
+            return
+        if not 0 < self.amount <= params.max_supply:
+            raise TxError("amount out of range")
         if self.kind == TRANSFER:
             if self.to == ZERO_ADDR:
                 raise TxError("transfer to the zero address")
-        elif self.to != ZERO_ADDR:
-            raise TxError("staking transactions take no recipient")
+        elif self.to != ZERO_ADDR or self.payload:
+            raise TxError("deposit transactions take no recipient and no payload")
 
     # ------------------------------------------------------------------ encoding
     def encode(self) -> bytes:
@@ -99,24 +131,30 @@ class Transaction:
     def decode(cls, data: bytes) -> "Transaction":
         r = Reader(data)
         try:
-            tx = cls(r.u32(), r.u8(), r.raw(32), r.u64(), r.raw(ADDR_LEN),
-                     r.u128(), r.u64(), r.u64(), r.var(1 << 16), r.raw(64))
+            tx = cls(r.u32(), r.u8(), r.raw(32), r.u64(), r.raw(ADDR_LEN), r.u64(), r.u64(),
+                     r.u8(), r.var(1 << 16), r.raw(64))
             r.end()
         except CodecError as e:
             raise TxError(f"malformed transaction: {e}") from e
         return tx
 
 
-def transfer(kp: KeyPair, to: bytes, amount: int, nonce: int, max_fee: int,
-             chain_id: int, tip: int = 0, data: bytes = b"") -> Transaction:
-    return Transaction(chain_id, TRANSFER, kp.public, nonce, to, amount, max_fee, tip, data).sign(kp)
+def transfer(kp: KeyPair, to: bytes, amount: int, nonce: int, fee: int, chain_id: int,
+             payload: bytes = b"", payload_type: int = PUBLIC) -> Transaction:
+    return Transaction(chain_id, TRANSFER, kp.public, nonce, to, amount, fee,
+                       payload_type, payload).sign(kp)
 
 
-def stake(kp: KeyPair, amount: int, nonce: int, max_fee: int, chain_id: int,
-          tip: int = 0) -> Transaction:
-    return Transaction(chain_id, STAKE, kp.public, nonce, ZERO_ADDR, amount, max_fee, tip).sign(kp)
+def stake(kp: KeyPair, amount: int, nonce: int, fee: int, chain_id: int) -> Transaction:
+    return Transaction(chain_id, STAKE, kp.public, nonce, ZERO_ADDR, amount, fee).sign(kp)
 
 
-def unstake(kp: KeyPair, amount: int, nonce: int, max_fee: int, chain_id: int,
-            tip: int = 0) -> Transaction:
-    return Transaction(chain_id, UNSTAKE, kp.public, nonce, ZERO_ADDR, amount, max_fee, tip).sign(kp)
+def unstake(kp: KeyPair, amount: int, nonce: int, fee: int, chain_id: int) -> Transaction:
+    return Transaction(chain_id, UNSTAKE, kp.public, nonce, ZERO_ADDR, amount, fee).sign(kp)
+
+
+def ticket(kp: KeyPair, epoch: int, puzzle_nonce: bytes, nonce: int, fee: int,
+           chain_id: int, candidate: bool = False) -> Transaction:
+    payload = epoch.to_bytes(8, "big") + puzzle_nonce + bytes([1 if candidate else 0])
+    return Transaction(chain_id, TICKET, kp.public, nonce, ZERO_ADDR, 0, fee, PUBLIC,
+                       payload).sign(kp)
