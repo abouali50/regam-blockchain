@@ -25,6 +25,7 @@ class Header:
     evidence_root: bytes
     receipt_root: bytes       # receipts this block sends to other shards
     inbound_root: bytes       # receipts from other shards this block credits
+    votes_root: bytes         # the votes that finalized the parent block, carried by this one
     state_root: bytes
     timestamp_ms: int
     proposer: bytes
@@ -35,7 +36,7 @@ class Header:
         w = Writer()
         w.u32(self.chain_id).u32(self.shard_id).u64(self.height)
         w.raw(self.parent_hash).raw(self.tx_root).raw(self.ticket_root).raw(self.evidence_root)
-        w.raw(self.receipt_root).raw(self.inbound_root).raw(self.state_root)
+        w.raw(self.receipt_root).raw(self.inbound_root).raw(self.votes_root).raw(self.state_root)
         w.u64(self.timestamp_ms)
         w.raw(self.proposer).u64(self.base_fee).u32(self.tx_count)
         return w.done()
@@ -45,7 +46,7 @@ class Header:
         r = Reader(data)
         hdr = cls(r.u32(), r.u32(), r.u64(), r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN),
                   r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN),
-                  r.u64(), r.raw(ADDR_LEN), r.u64(), r.u32())
+                  r.raw(HASH_LEN), r.u64(), r.raw(ADDR_LEN), r.u64(), r.u32())
         r.end()
         return hdr
 
@@ -111,6 +112,7 @@ class Block:
     txs: tuple
     evidence: tuple = ()
     inbound: tuple = ()       # receipts from other shards, credited before the transactions
+    votes: tuple = ()         # precommits that finalized the parent: who voted, who did not
 
     @property
     def hash(self) -> bytes:
@@ -132,6 +134,10 @@ class Block:
     def inbound_root(inbound) -> bytes:
         return merkle_root([i.encode() for i in inbound])
 
+    @staticmethod
+    def votes_root(votes) -> bytes:
+        return merkle_root([v.encode() for v in votes])
+
     def encode(self) -> bytes:
         w = Writer().var(self.header.encode()).u32(len(self.txs))
         for tx in self.txs:
@@ -142,6 +148,9 @@ class Block:
         w.u32(len(self.inbound))
         for inb in self.inbound:
             w.var(inb.encode())
+        w.u32(len(self.votes))
+        for v in self.votes:
+            w.raw(v.encode())
         return w.done()
 
     @classmethod
@@ -151,8 +160,9 @@ class Block:
         txs = tuple(Transaction.decode(r.var()) for _ in range(r.u32()))
         evidence = tuple(Evidence.decode(r.var()) for _ in range(r.u32()))
         inbound = tuple(Inbound.decode(r.var()) for _ in range(r.u32()))
+        votes = tuple(Vote.read(r) for _ in range(r.u32()))
         r.end()
-        return cls(header, txs, evidence, inbound)
+        return cls(header, txs, evidence, inbound, votes)
 
 
 @dataclass(frozen=True)

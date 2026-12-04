@@ -6,9 +6,9 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
-from .block import Block, Commit, Evidence, Header
+from .block import PRECOMMIT, Block, Commit, Evidence, Header, Vote
 from .config import CHAIN_FORMAT, MAX_SHARDS, Params, epoch_of, is_epoch_start
-from .consensus import ConsensusError, is_equivocation, verify_commit
+from .consensus import ConsensusError, is_equivocation, quorum, verify_commit
 from .crypto import (EMPTY_ROOT, ZERO_ADDR, address_from_pub, format_address, h,
                      parse_address, verify)
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
@@ -144,6 +144,7 @@ class Genesis:
             raise ValueError("genesis allocates more than the supply outside the mining reserve")
         st.committee = tuple(sorted(committee))
         st.committee_votes = tuple(committee[a] for a in st.committee)
+        st.committee_missed = (0,) * len(st.committee)
         return st
 
     def header(self, state: State) -> Header:
@@ -151,7 +152,7 @@ class Genesis:
             chain_id=self.params.chain_id, shard_id=state.shard_id, height=0,
             parent_hash=h(b"regam/params", self.params.encode()),
             tx_root=EMPTY_ROOT, ticket_root=EMPTY_ROOT, evidence_root=EMPTY_ROOT,
-            receipt_root=EMPTY_ROOT, inbound_root=EMPTY_ROOT,
+            receipt_root=EMPTY_ROOT, inbound_root=EMPTY_ROOT, votes_root=EMPTY_ROOT,
             state_root=state.root(), timestamp_ms=self.timestamp_ms, proposer=ZERO_ADDR,
             base_fee=self.params.base_fee, tx_count=0,
         )
@@ -186,6 +187,12 @@ class Blockchain:
         self.outgoing: dict[int, tuple] = {}  # height -> receipts that block sent to other shards
         self._inbound_ok: set[bytes] = set()  # receipts whose proof was already checked
         self._pending: bytes | None = None   # block executed speculatively, not yet final
+        # The votes that finalized the tip, and the committee that cast them: the next
+        # block carries these votes, so that the chain records who voted and who did not.
+        self.tip_validators: dict[bytes, int] = {}
+        self.tip_pubkeys: dict[bytes, bytes] = {}
+        self.tip_votes: dict[bytes, Vote] = {}
+        self.tip_round = 0
         self._refresh_validators()
         for height in range(1, self.store.height() + 1):   # replay and re-verify
             raw_block, raw_commit = self.store.get(height)
@@ -287,6 +294,44 @@ class Blockchain:
                 and verify(acc.pubkey, b.sign_hash, b.signature)):
             raise BlockError("evidence signature invalid")
 
+    def _tip_vote_ok(self, v: Vote, round_: int) -> bool:
+        return ((v.chain_id, v.shard_id, v.height, v.round, v.kind, v.block_hash) ==
+                (self.params.chain_id, self.shard_id, self.height, round_, PRECOMMIT,
+                 self.tip_hash)
+                and v.validator in self.tip_validators
+                and verify(self.tip_pubkeys[v.validator], v.sign_hash, v.signature))
+
+    def add_tip_vote(self, vote: Vote) -> bool:
+        """A vote for the tip that arrived after it was final: keep it for the next
+        block, so that a slow but honest validator is not counted as absent."""
+        if vote.validator in self.tip_votes or not self._tip_vote_ok(vote, self.tip_round):
+            return False
+        self.tip_votes[vote.validator] = vote
+        return True
+
+    def _check_votes(self, block: Block) -> None:
+        """A block carries the votes that finalized its parent: nothing else, no
+        vote twice, all of one round, and enough of them to be a finality
+        certificate. The round is the one of the votes themselves: two nodes may
+        hold certificates of different rounds for the same block."""
+        hdr = block.header
+        if hdr.votes_root != Block.votes_root(block.votes):
+            raise BlockError("votes root mismatch")
+        if hdr.height == 1:
+            if block.votes:
+                raise BlockError("the first block has no parent votes to carry")
+            return
+        seen: set[bytes] = set()
+        round_ = block.votes[0].round if block.votes else 0
+        for v in block.votes:
+            known = self.tip_votes.get(v.validator)
+            if v.validator in seen or v.round != round_ or \
+                    not (v == known or self._tip_vote_ok(v, round_)):
+                raise BlockError("invalid vote among the votes of the parent block")
+            seen.add(v.validator)
+        if sum(self.tip_validators[a] for a in seen) < quorum(sum(self.tip_validators.values())):
+            raise BlockError("the block does not carry the votes that finalized its parent")
+
     def _check_static(self, block: Block) -> None:
         hdr, p = block.header, self.params
         if hdr.chain_id != p.chain_id or hdr.shard_id != self.shard_id:
@@ -314,6 +359,7 @@ class Blockchain:
             raise BlockError("too many receipts in the block")
         if hdr.inbound_root != Block.inbound_root(block.inbound):
             raise BlockError("inbound receipt root mismatch")
+        self._check_votes(block)
         for inb in block.inbound:
             self.check_inbound(inb)
         self.warm_sig_cache(block.txs)
@@ -327,6 +373,7 @@ class Blockchain:
 
     def _execute(self, block: Block) -> bytes:
         st, hdr = self.state, block.header
+        st.note_votes(hdr.height, {v.validator for v in block.votes})
         st.begin_block(hdr.height, hdr.parent_hash)
         for ev in block.evidence:
             self._check_evidence(ev, hdr.height)
@@ -345,12 +392,15 @@ class Blockchain:
                     inbound=()) -> Block:
         """Assemble the next block. Candidates must already be signature-checked
         (the mempool does it); any that no longer apply are simply left out.
-        `inbound` are receipts from other shards, in the order of their numbers."""
+        `inbound` are receipts from other shards, in the order of their numbers.
+        The block carries every vote this node holds for the tip."""
         self.drop_pending()
         st, p = self.state, self.params
         height, base_fee = self.height + 1, self.next_base_fee()
         timestamp_ms = max(timestamp_ms, self.tip.timestamp_ms + p.block_time_ms)
+        votes = tuple(self.tip_votes[a] for a in sorted(self.tip_votes))
         st.snapshot()
+        st.note_votes(height, set(self.tip_votes))
         st.begin_block(height, self.tip_hash)
         included_ev = []
         for ev in evidence:
@@ -389,10 +439,11 @@ class Blockchain:
             tx_root=Block.tx_root(txs), ticket_root=Block.ticket_root(txs),
             evidence_root=Block.evidence_root(included_ev),
             receipt_root=receipt_root(st.receipts),
-            inbound_root=Block.inbound_root(included_in), state_root=st.root(),
+            inbound_root=Block.inbound_root(included_in),
+            votes_root=Block.votes_root(votes), state_root=st.root(),
             timestamp_ms=timestamp_ms, proposer=proposer, base_fee=base_fee, tx_count=len(txs),
         )
-        block = Block(header, tuple(txs), tuple(included_ev), tuple(included_in))
+        block = Block(header, tuple(txs), tuple(included_ev), tuple(included_in), votes)
         self._pending = block.hash
         return block
 
@@ -416,9 +467,10 @@ class Blockchain:
         height = self.height + 1
         if block.header.height != height:
             raise BlockError("block does not extend the current tip")
+        voters, pubkeys = self.validators, self.pubkeys      # the committee that voted on it
         try:
-            verify_commit(commit, block.hash, height, self.params.chain_id, self.shard_id,
-                          self.validators, self.pubkeys)
+            votes = verify_commit(commit, block.hash, height, self.params.chain_id,
+                                  self.shard_id, voters, pubkeys)
         except ConsensusError as e:
             raise BlockError(str(e)) from e
         self.execute_pending(block)
@@ -427,6 +479,8 @@ class Blockchain:
         if self.state.receipts:
             self.outgoing[height] = tuple(self.state.receipts)
         self.tip = block.header
+        self.tip_validators, self.tip_pubkeys = voters, pubkeys
+        self.tip_votes, self.tip_round = votes, commit.round
         self._refresh_validators()
         if persist:
             self.store.append(height, block.encode(), commit.encode())

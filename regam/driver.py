@@ -173,7 +173,13 @@ class ConsensusDriver:
 
     def on_vote(self, vote: Vote) -> bool:
         """Returns True when the vote is new and valid (worth relaying)."""
-        if not self._running or vote.height != self.height:
+        if not self._running:
+            return False
+        if vote.height == self.height - 1:
+            # A vote for the block just finalized, arriving late: the next block will
+            # carry it, so its author is not counted as absent.
+            return self.node.chain.add_tip_vote(vote)
+        if vote.height != self.height:
             return False
         if vote.kind not in (PREVOTE, PRECOMMIT) or vote.round > self.round + MAX_ROUND_AHEAD:
             return False

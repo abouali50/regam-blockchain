@@ -57,7 +57,7 @@ def forged_block(chain, inbound):
     honest = chain.build_block([], [], sorted(chain.validators)[0], 0)
     chain.drop_pending()
     header = replace(honest.header, inbound_root=Block.inbound_root(inbound))
-    return Block(header, honest.txs, honest.evidence, tuple(inbound))
+    return replace(honest, header=header, inbound=tuple(inbound))
 
 
 # ------------------------------------------------------------------ building blocks
@@ -330,7 +330,7 @@ def test_a_block_that_is_not_committed_leaves_no_receipt_behind():
     block = chain.build_block(node.mempool.select(chain.next_base_fee(), 100), [],
                               sorted(chain.validators)[0], 0)
     chain.drop_pending()
-    liar = Block(replace(block.header, receipt_root=EMPTY_ROOT), block.txs)
+    liar = replace(block, header=replace(block.header, receipt_root=EMPTY_ROOT))
     with pytest.raises(BlockError, match="receipt root"):
         net.shards[0].nodes[1].chain.execute_pending(liar)
 
@@ -364,14 +364,14 @@ def test_a_block_or_vote_of_one_shard_is_worthless_on_another():
     fresh = type(other.chain)(net.genesis, shard_id=1, cross=net.beacon)
     with pytest.raises(BlockError):                                # shard 1's block on shard 2
         fresh.commit_block(block0, commit0)
-    relabelled = Block(replace(block0.header, shard_id=1), block0.txs)
+    relabelled = replace(block0, header=replace(block0.header, shard_id=1))
     with pytest.raises(BlockError):
         fresh.commit_block(relabelled, commit0)
     assert not other.observe_vote(commit0.votes[0])
     # a block built on shard 2 but labelled "shard 1" is refused by shard 2's validators
     honest = other.chain.build_block([], [], sorted(other.chain.validators)[0], 0)
     other.chain.drop_pending()
-    mislabelled = Block(replace(honest.header, shard_id=0), honest.txs)
+    mislabelled = replace(honest, header=replace(honest.header, shard_id=0))
     net.shards[1].nodes[1].chain.execute_pending(honest)           # the honest one is fine
     with pytest.raises(BlockError, match="wrong chain"):
         net.shards[1].nodes[1].chain.execute_pending(mislabelled)

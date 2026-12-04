@@ -3,9 +3,10 @@ import asyncio
 import json
 import urllib.error
 import urllib.request
+from dataclasses import replace
 
 from regam import UNIT, Genesis, KeyPair, Params, format_address, stake, transfer
-from regam.block import Commit
+from regam.block import Block, Commit
 from regam.driver import Timing
 from regam.service import NodeService
 
@@ -246,6 +247,64 @@ def test_nodes_mine_every_epoch_and_a_new_validator_joins():
             assert all(s.node.chain.state.check_supply() for s in nodes)
             status, stt = await http(nodes[0].rpc.port, "/status")
             assert stt["validators"] == 5 and stt["epoch"] >= 2
+        finally:
+            for s in nodes:
+                await s.stop()
+
+    asyncio.run(scenario())
+
+
+def test_late_votes_are_recorded_and_a_silent_validator_is_put_aside(tmp_path):
+    async def scenario():
+        params = replace(P, max_missed_votes=8, exclusion_epochs=2)
+        genesis, vkeys, _ = make_genesis(params=params)
+        homes = [str(tmp_path / f"node{i}") for i in range(4)]
+        nodes = await launch(genesis, vkeys, homes)
+        chain, silent = nodes[0].node.chain, vkeys[3].address
+        port = nodes[0].rpc.port
+        try:
+            # Three votes out of four finalize a block, and the fourth often arrives just
+            # after: the next block carries it all the same, so that nobody is counted
+            # absent for being a little slow.
+            await wait_until(lambda: min(heights(nodes)) >= 14)
+            carried = [len(Block.decode(chain.store.get(h)[0]).votes) for h in range(2, 14)]
+            assert carried.count(4) >= len(carried) // 2, carried
+            assert all(chain.state.committed(k.address).strikes == 0 for k in vkeys)
+            status, blk = await http(port, "/block/5")
+            assert len(blk["signers"]) == len(Block.decode(chain.store.get(6)[0]).votes)
+
+            # one validator stops: after 8 blocks without its vote it is put aside, at once
+            # and without a fine, and the three others carry on
+            await nodes[3].stop()
+            alive = nodes[:3]
+            await wait_until(lambda: silent not in chain.validators, timeout=40)
+            account = chain.state.committed(silent)
+            assert account.strikes == 1 and account.stake == 10 * params.min_deposit
+            assert not account.jailed and len(chain.validators) == 3
+            status, st = await http(port, "/status")
+            assert (st["validators"], st["votes"], st["excluded"]) == (3, 30, 1)
+            status, acc = await http(port, f"/account/{format_address(silent)}")
+            assert acc["excluded_until_epoch"] == account.barred_until and acc["exclusions"] == 1
+            assert not acc["in_committee"]
+            status, vals = await http(port, "/validators")
+            assert [e["address"] for e in vals["excluded"]] == [format_address(silent)]
+            mark = max(heights(alive))
+            await wait_until(lambda: min(heights(alive)) >= mark + 5)
+
+            # back online, it catches up, mines its ticket, and sits again once its time is up
+            [back] = await launch(genesis, [vkeys[3]], [homes[3]], connect_to=alive)
+            nodes[3] = back
+            await wait_until(lambda: silent in chain.validators, timeout=60)
+            assert chain.state.committed_scalars()["epoch"] >= account.barred_until
+            assert len(chain.validators) == 4
+
+            def signs():
+                votes = Block.decode(chain.store.get(chain.height)[0]).votes
+                return silent in {v.validator for v in votes}
+
+            await wait_until(signs, timeout=30)
+            assert same_chain(nodes)
+            assert all(s.node.chain.state.check_supply() for s in nodes)
         finally:
             for s in nodes:
                 await s.stop()

@@ -13,7 +13,7 @@ SYMBOL = "REGAM"   # REGAM Coin
 DECIMALS = 9
 UNIT = 10 ** DECIMALS          # all amounts are integers in the smallest unit; no floats anywhere
 YEAR_BLOCKS = 15_768_000       # one year of 2-second blocks
-CHAIN_FORMAT = 4               # raised whenever blocks, transactions or the genesis change shape
+CHAIN_FORMAT = 5               # raised whenever blocks, transactions or the genesis change shape
 MAX_SHARDS = 1024
 
 
@@ -45,6 +45,9 @@ class Params:
     committee_max: int = 201                       # up to that many candidates all sit; beyond,
                                                    # that many votes are drawn among theirs
     max_lottery_entries: int = 100                 # votes per identity: one per min_deposit, capped
+    max_missed_votes: int = 300                    # blocks in a row a member may miss (10 minutes)
+    exclusion_epochs: int = 24                     # then it leaves the committee for a day, no fine
+    exclusion_epochs_max: int = 720                # doubled at each repeat, up to 30 days
 
     # --- light mining (memory-hard puzzle of fixed difficulty)
     puzzle_log_n: int = 14                         # memory = 128 * r * 2^log_n bytes (16 MiB)

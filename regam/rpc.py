@@ -114,6 +114,8 @@ class RpcServer:
                 "base_fee": str(chain.next_base_fee()),
                 "validators": len(chain.validators),
                 "votes": sum(chain.validators.values()),
+                "excluded": sum(1 for a in scalars["committee"]
+                                if chain.state.committed(a).barred_until > scalars["epoch"]),
                 "is_validator": node.is_validator,
                 "peers": self.service.p2p.peer_count(),
                 "mempool": len(node.mempool),
@@ -142,13 +144,21 @@ class RpcServer:
                 "unbonding": [{"amount": str(a), "release_height": r} for a, r in acc.unbonding],
                 "in_committee": addr in chain.validators,
                 "votes": chain.validators.get(addr, 0),
+                # put aside for not voting: no seat before this epoch (0: not put aside)
+                "excluded_until_epoch": acc.barred_until if acc.barred_until > scalars["epoch"] else 0,
+                "exclusions": acc.strikes,
                 "has_ticket": acc.ticket_epoch == epoch and acc.ticket_epoch >= 0,
             }
         if method == "GET" and parts == ["validators"]:
             return 200, {"validators": [
                 {"address": format_address(a), "deposit": str(chain.state.committed(a).stake),
                  "votes": chain.validators[a]}
-                for a in sorted(chain.validators)]}
+                for a in sorted(chain.validators)],
+                "excluded": [
+                {"address": format_address(a),
+                 "until_epoch": chain.state.committed(a).barred_until}
+                for a in sorted(scalars["committee"])
+                if chain.state.committed(a).barred_until > scalars["epoch"]]}
         if method == "GET" and parts == ["invite"]:
             # Saved by "regam invite --save": genesis and peers, nothing secret. It lets
             # another server join with the address of this node alone.
@@ -185,6 +195,13 @@ class RpcServer:
             raw_block, raw_commit = chain.store.get(height)
             block, commit = Block.decode(raw_block), Commit.decode(raw_commit)
             hdr = block.header
+            # Votes that came after the block was final are carried by the next block:
+            # the chain's own record of who signed is the one to show.
+            signers = {v.validator for v in commit.votes}
+            if height < chain.height:
+                signers |= {v.validator for v in Block.decode(chain.store.get(height + 1)[0]).votes}
+            else:
+                signers |= set(chain.tip_votes)
             return 200, {
                 "height": hdr.height, "hash": block.hash.hex(),
                 "parent_hash": hdr.parent_hash.hex(), "state_root": hdr.state_root.hex(),
@@ -199,7 +216,7 @@ class RpcServer:
                 "receipts_in": len(block.inbound),
                 "receipts_out": len(chain.outgoing.get(height, ())),
                 "commit_round": commit.round,
-                "signers": [format_address(v.validator) for v in commit.votes],
+                "signers": [format_address(a) for a in sorted(signers)],
             }
         if method == "POST" and parts == ["tx"]:
             if not self.allow_tx:

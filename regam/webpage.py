@@ -122,7 +122,8 @@ async function tick() {
   try {
     const st = await (await fetch('/status', {cache: 'no-store'})).json();
     $('height').textContent = st.height.toLocaleString('fr-FR');
-    $('validators').textContent = st.validators + ' · ' + st.votes + ' voix';
+    $('validators').textContent = st.validators + ' · ' + st.votes + ' voix' +
+      (st.excluded ? ' · ' + st.excluded + ' écarté' + (st.excluded > 1 ? 's' : '') : '');
     $('peers').textContent = st.peers;
     $('epoch').textContent = st.epoch + ' · bloc ' + st.epoch_block + '/' + st.epoch_blocks;
     $('tickets').textContent = st.tickets;

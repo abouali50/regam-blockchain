@@ -33,11 +33,11 @@ EMPTY_BUCKET = h(b"regam/bucket")
 
 class Account:
     __slots__ = ("balance", "nonce", "stake", "jailed", "pubkey", "unbonding", "vesting",
-                 "ticket_epoch")
+                 "ticket_epoch", "barred_until", "strikes")
 
     def __init__(self, balance: int = 0, nonce: int = 0, stake: int = 0, jailed: bool = False,
                  pubkey: bytes = b"", unbonding: tuple = (), vesting: tuple = (),
-                 ticket_epoch: int = -1) -> None:
+                 ticket_epoch: int = -1, barred_until: int = 0, strikes: int = 0) -> None:
         self.balance = balance
         self.nonce = nonce
         self.stake = stake                # locked deposit
@@ -46,16 +46,19 @@ class Account:
         self.unbonding = unbonding        # tuple of (amount, release_height)
         self.vesting = vesting            # () or (amount, cliff_height, end_height)
         self.ticket_epoch = ticket_epoch  # last epoch in which this identity mined a ticket
+        self.barred_until = barred_until  # first epoch it may sit again after it stopped voting
+        self.strikes = strikes            # times it was put aside for not voting
 
     def copy(self) -> "Account":
         return Account(self.balance, self.nonce, self.stake, self.jailed, self.pubkey,
-                       self.unbonding, self.vesting, self.ticket_epoch)
+                       self.unbonding, self.vesting, self.ticket_epoch, self.barred_until,
+                       self.strikes)
 
     def is_empty(self) -> bool:
         # A used account (nonce > 0) is never pruned: dropping its nonce would
         # let its old transactions be replayed.
         return not (self.balance or self.nonce or self.stake or self.jailed
-                    or self.unbonding or self.vesting)
+                    or self.unbonding or self.vesting or self.strikes)
 
     def total(self) -> int:
         return self.balance + self.stake + sum(a for a, _ in self.unbonding)
@@ -85,7 +88,7 @@ class Account:
             w.u8(1).u128(self.vesting[0]).u64(self.vesting[1]).u64(self.vesting[2])
         else:
             w.u8(0)
-        w.u64(self.ticket_epoch + 1)
+        w.u64(self.ticket_epoch + 1).u64(self.barred_until).u32(self.strikes)
         return w.done()
 
 
@@ -183,6 +186,9 @@ class State:
         self.epoch_seed = ZERO_HASH           # puzzle seed of the current epoch
         self.committee: tuple = ()            # addresses sitting in the committee this epoch
         self.committee_votes: tuple = ()      # votes of each of them, in the same order
+        self.committee_missed: tuple = ()     # blocks in a row each of them did not sign
+        self.excluded_votes = 0               # votes put aside this epoch for not voting
+        self.epoch = 0                        # epoch of the block being executed
         self.tickets: tuple = ()              # identities with a valid ticket this epoch
         self.candidates: tuple = ()           # those of them standing for the committee
         self.exported = 0                     # coins sent to other shards so far
@@ -221,7 +227,8 @@ class State:
     def _scalars(self) -> tuple:
         return (self.total_supply, self.burned, self.minted, self.ticket_pool,
                 self.epoch_seed, self.committee, self.tickets, self.candidates,
-                self.exported, self.imported, self.outbox, self.inbox, self.committee_votes)
+                self.exported, self.imported, self.outbox, self.inbox, self.committee_votes,
+                self.committee_missed, self.excluded_votes, self.epoch)
 
     def committed_scalars(self) -> dict:
         """The scalars of the last committed state, ignoring an open snapshot."""
@@ -229,7 +236,8 @@ class State:
         return {"total_supply": s[0], "burned": s[1], "minted": s[2], "ticket_pool": s[3],
                 "epoch_seed": s[4], "committee": s[5], "tickets": s[6], "candidates": s[7],
                 "exported": s[8], "imported": s[9], "outbox": s[10], "inbox": s[11],
-                "committee_votes": s[12]}
+                "committee_votes": s[12], "committee_missed": s[13],
+                "excluded_votes": s[14], "epoch": s[15]}
 
     # ------------------------------------------------------- snapshot / rollback
     def snapshot(self) -> None:
@@ -258,7 +266,8 @@ class State:
         (self.total_supply, self.burned, self.minted, self.ticket_pool,
          self.epoch_seed, self.committee, self.tickets, self.candidates,
          self.exported, self.imported, self.outbox, self.inbox,
-         self.committee_votes) = self._jscalars
+         self.committee_votes, self.committee_missed, self.excluded_votes,
+         self.epoch) = self._jscalars
         self.receipts = []
         self.commit()
 
@@ -297,7 +306,9 @@ class State:
         w.u128(self.total_supply).u128(self.burned).u128(self.minted).u128(self.ticket_pool)
         w.raw(self.epoch_seed)
         w.raw(h(b"regam/committee", b"".join(
-            a + n.to_bytes(4, "big") for a, n in zip(self.committee, self.committee_votes))))
+            a + n.to_bytes(4, "big") + m.to_bytes(4, "big")
+            for a, n, m in zip(self.committee, self.committee_votes, self.committee_missed))))
+        w.u32(self.excluded_votes)
         w.raw(h(b"regam/tickets", b"".join(self.tickets)))
         w.raw(h(b"regam/candidates", b"".join(self.candidates)))
         w.u32(self.shard_id).u128(self.exported).u128(self.imported)
@@ -323,7 +334,42 @@ class State:
 
     # ------------------------------------------------------------------ committee
     def eligible(self, acc: Account) -> bool:
-        return acc.stake >= self.params.min_deposit and not acc.jailed and bool(acc.pubkey)
+        return (acc.stake >= self.params.min_deposit and not acc.jailed and bool(acc.pubkey)
+                and acc.barred_until <= self.epoch)
+
+    def note_votes(self, height: int, signers) -> None:
+        """Count who signed the previous block: its votes travel in this one.
+
+        A member that misses `max_missed_votes` blocks in a row is put aside. It
+        pays no fine: it leaves the committee at once, so its silent votes stop
+        weighing on the quorum, and it may not sit again for `exclusion_epochs`
+        (doubled each time it happens again). Never more than a third of the
+        votes in one epoch: past that the chain would have stopped anyway, and a
+        fault in this count must not be able to empty the committee."""
+        p = self.params
+        if height < 2 or not p.max_missed_votes or is_epoch_start(p, height - 1):
+            return   # the first block of an epoch is voted by the committee of the epoch before
+        epoch = epoch_of(p, height)
+        total = sum(self.committee_votes)
+        missed = list(self.committee_missed)
+        for i, addr in enumerate(self.committee):
+            if addr in signers:
+                missed[i] = 0
+                continue
+            if not self.eligible(self.get(addr)):
+                continue
+            missed[i] += 1
+            if missed[i] < p.max_missed_votes:
+                continue
+            missed[i] = 0
+            votes = self.committee_votes[i]
+            if (self.excluded_votes + votes) * 3 < total:
+                acc = self.mut(addr)
+                acc.barred_until = epoch + min(p.exclusion_epochs << acc.strikes,
+                                               p.exclusion_epochs_max)
+                acc.strikes += 1
+                self.excluded_votes += votes
+        self.committee_missed = tuple(missed)
 
     def validator_set(self) -> dict[bytes, int]:
         """Committee members able to vote now, with the votes each one holds."""
@@ -346,10 +392,13 @@ class State:
         if len(candidates) >= p.committee_min:
             self.committee, self.committee_votes = draw_committee(candidates, seed, p)
         # otherwise too few candidates qualified: the previous committee stays
+        self.committee_missed = (0,) * len(self.committee)
+        self.excluded_votes = 0
 
     # ------------------------------------------------------------ block lifecycle
     def begin_block(self, height: int, parent_hash: bytes) -> None:
         self.receipts = []
+        self.epoch = epoch_of(self.params, height)
         addrs = self.queue.get(height)
         if addrs:                                   # deposits whose unbonding period ended
             self._queue_touch(height)

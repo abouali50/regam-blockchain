@@ -177,7 +177,7 @@ def test_congestion_surcharge_is_capped_at_ten_times():
 
     def header(base_fee, tx_count):
         return Header(CID, 0, 1, bytes(32), EMPTY_ROOT, EMPTY_ROOT, EMPTY_ROOT, EMPTY_ROOT,
-                      EMPTY_ROOT, bytes(32), 0, ZERO_ADDR, base_fee, tx_count)
+                      EMPTY_ROOT, EMPTY_ROOT, bytes(32), 0, ZERO_ADDR, base_fee, tx_count)
 
     assert next_base_fee(params, header(params.base_fee, 0)) == params.base_fee   # never below
     assert next_base_fee(params, header(params.base_fee, 2)) == params.base_fee   # half full
@@ -549,7 +549,7 @@ def test_forged_commit_and_tampered_block_rejected():
         fresh.commit_block(block, fake)
 
     def with_header(**changes):
-        return Block(replace(block.header, **changes), block.txs)
+        return replace(block, header=replace(block.header, **changes))
 
     # a block whose state root lies about the result is rejected by validators
     with pytest.raises(BlockError, match="state root"):
@@ -787,9 +787,10 @@ def test_batch_admission_rejects_bad_signatures():
     assert len(block.txs) == len(txs) - 10
     # a block carrying the bad transaction is refused by validators
     chain = net.nodes[1].chain
+    votes = tuple(chain.tip_votes.values())
     hdr = Header(CID, 0, chain.height + 1, chain.tip_hash, Block.tx_root([txs[5]]), EMPTY_ROOT,
-                 EMPTY_ROOT, EMPTY_ROOT, EMPTY_ROOT, bytes(32),
+                 EMPTY_ROOT, EMPTY_ROOT, EMPTY_ROOT, Block.votes_root(votes), bytes(32),
                  chain.tip.timestamp_ms + params.block_time_ms,
                  block.header.proposer, chain.next_base_fee(), 1)
     with pytest.raises(BlockError, match="signature"):
-        chain.execute_pending(Block(hdr, (txs[5],)))
+        chain.execute_pending(Block(hdr, (txs[5],), votes=votes))

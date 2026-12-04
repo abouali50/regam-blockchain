@@ -42,32 +42,40 @@ def make_vote(kp: KeyPair, chain_id: int, shard_id: int, height: int, round_: in
     return Vote(chain_id, shard_id, height, round_, kind, block_hash, kp.address, sig)
 
 
-def tally(votes, chain_id: int, shard_id: int, height: int, round_: int, kind: int,
-          block_hash: bytes, validators: dict[bytes, int], pubkeys: dict[bytes, bytes]) -> int:
-    """Stake behind `block_hash`, counting each validator once and only valid signatures."""
-    seen: set[bytes] = set()
-    stake = 0
+def valid_votes(votes, chain_id: int, shard_id: int, height: int, round_: int, kind: int,
+                block_hash: bytes, validators: dict[bytes, int],
+                pubkeys: dict[bytes, bytes]) -> dict:
+    """The votes for `block_hash` that count: one per validator, correctly signed."""
+    good: dict[bytes, Vote] = {}
     for v in votes:
         if (v.chain_id, v.shard_id, v.height, v.round, v.kind, v.block_hash) != \
                 (chain_id, shard_id, height, round_, kind, block_hash):
             continue
-        if v.validator in seen or v.validator not in validators:
+        if v.validator in good or v.validator not in validators:
             continue
         if not verify(pubkeys[v.validator], v.sign_hash, v.signature):
             continue
-        seen.add(v.validator)
-        stake += validators[v.validator]
-    return stake
+        good[v.validator] = v
+    return good
+
+
+def tally(votes, chain_id: int, shard_id: int, height: int, round_: int, kind: int,
+          block_hash: bytes, validators: dict[bytes, int], pubkeys: dict[bytes, bytes]) -> int:
+    """Stake behind `block_hash`, counting each validator once and only valid signatures."""
+    return sum(validators[a] for a in valid_votes(votes, chain_id, shard_id, height, round_,
+                                                  kind, block_hash, validators, pubkeys))
 
 
 def verify_commit(commit: Commit, block_hash: bytes, height: int, chain_id: int, shard_id: int,
-                  validators: dict[bytes, int], pubkeys: dict[bytes, bytes]) -> None:
+                  validators: dict[bytes, int], pubkeys: dict[bytes, bytes]) -> dict:
+    """Check a finality certificate; returns its valid votes, by validator."""
     if commit.height != height or commit.block_hash != block_hash:
         raise ConsensusError("commit is for another block")
-    stake = tally(commit.votes, chain_id, shard_id, height, commit.round, PRECOMMIT, block_hash,
-                  validators, pubkeys)
-    if stake < quorum(sum(validators.values())):
+    good = valid_votes(commit.votes, chain_id, shard_id, height, commit.round, PRECOMMIT,
+                       block_hash, validators, pubkeys)
+    if sum(validators[a] for a in good) < quorum(sum(validators.values())):
         raise ConsensusError("commit lacks a 2/3 stake quorum")
+    return good
 
 
 def is_equivocation(ev: Evidence) -> bool:
