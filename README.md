@@ -213,6 +213,18 @@ récompense, pool des mineurs, derniers blocs) sur `http://<IP du serveur>:26601
 est en lecture seule : il refuse les transactions, qui passent par l'API locale des autres
 nœuds.
 
+**Un nom et le cadenas (HTTPS).** Une fois le nom pointé vers le serveur (enregistrement
+DNS de type A), sur le serveur qui porte la page :
+
+```bash
+cd /opt/regam && git pull --ff-only && bash deploy/https.sh blockchain.pay212.online
+```
+
+Le script vérifie que le nom pointe bien vers ce serveur, ajoute le site au Caddy déjà en
+place (sans toucher aux autres sites, avec retour arrière si Caddy refuse la configuration)
+et attend le certificat, que Caddy renouvelle ensuite tout seul. Par cette adresse, seule la
+lecture passe : toute écriture est refusée.
+
 **Répartir les validateurs sur deux serveurs.** Sur le premier serveur, une nouvelle genèse
 dont 2 des 4 validateurs sont laissés à un second serveur :
 

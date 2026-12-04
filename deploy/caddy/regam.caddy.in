@@ -1,0 +1,24 @@
+# REGAM Blockchain - page en direct et API en lecture seule, servies en HTTPS par le Caddy
+# du serveur. Auteur : Aziz Mernissi
+# Installé par deploy/https.sh dans /etc/caddy/regam.caddy, importé depuis /etc/caddy/Caddyfile.
+
+@DOMAIN@ {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=63072000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+	}
+	# Le noeud public ne sert que la lecture : aucune transaction ne passe par ici.
+	@ecriture method POST PUT PATCH DELETE
+	respond @ecriture "lecture seule" 403
+	request_body {
+		max_size 1KB
+	}
+	reverse_proxy 127.0.0.1:@PORT@ {
+		header_up X-Real-IP {remote_host}
+	}
+}
