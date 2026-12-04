@@ -214,3 +214,87 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
              regam("balance", dest, "--rpc", observer_rpc).stdout)
     for p in procs:
         assert p.poll() is None, p.stderr.read().decode()
+
+
+def test_validators_split_between_two_servers(tmp_path, procs):
+    first, second = str(tmp_path / "first"), str(tmp_path / "second")
+    base = free_base_port(8)
+    code = regam("code").stdout.strip()
+    assert re.fullmatch(r"[A-HJKMNP-Z2-9]{4}(-[A-HJKMNP-Z2-9]{4}){3}", code)
+    assert regam("code").stdout.strip() != code
+
+    def init(directory, *more, check=True):
+        return regam("init", "--dir", directory, "--host", "127.0.0.1", "--listen", "0.0.0.0",
+                     "--base-port", str(base), "--public-status", "--block-time-ms", "200",
+                     "--epoch-blocks", "40", "--puzzle-bits", "2", *more, check=check)
+
+    # a code too short, or with characters that are easy to misread, creates nothing
+    for bad in ("ABCD-EFGH", "ABCD-EFGH-JKMN-PQR0", ""):
+        refused = init(first, "--remote", "2", "--code", bad, check=False)
+        assert refused.returncode != 0 and "code refusé" in refused.stderr
+    assert init(first, "--remote", "4", "--code", code, check=False).returncode != 0
+    assert not os.path.exists(first)
+    out = init(first, "--remote", "2", "--code", code).stdout
+    assert "node1 … node2" in out and "second serveur" in out
+
+    # the first server holds two validators out of four, and none of the keys of the others
+    assert sorted(n for n in os.listdir(first) if n.startswith("node")) == ["node1", "node2"]
+    genesis = json.load(open(os.path.join(first, "genesis.json")))
+    assert len(genesis["validators"]) == 4
+    cfg1 = json.load(open(os.path.join(first, "node1", "config.json")))
+    assert len(cfg1["peers"]) == 1 and cfg1["peers"][0].endswith(f"@127.0.0.1:{base + 2}")
+    start_node(procs, os.path.join(first, "node1"))
+    start_node(procs, os.path.join(first, "node2"))
+    status_port = base + 1
+    wait_for(lambda: json.loads(get(status_port, "/status")[2])["peers"] == 1)
+    regam("invite", "--dir", first, "--host", "127.0.0.1", "--save")
+    token = json.loads(get(status_port, "/invite")[2])["invitation"]
+
+    # the second server needs the invitation and the code, nothing else
+    for wrong in (regam("code").stdout.strip(), "abc"):
+        refused = regam("adopt", "--dir", second, "--token", token, "--code", wrong,
+                        "--base-port", str(base), check=False)
+        assert refused.returncode != 0 and "code refusé" in refused.stderr
+    assert not os.path.exists(second)
+    mistaken = regam("adopt", "--dir", first, "--token", token, "--code", code,
+                     "--base-port", str(base), check=False)       # pasted on the wrong server
+    assert mistaken.returncode != 0 and "second serveur" in mistaken.stderr
+    assert sorted(n for n in os.listdir(first) if n.startswith("node")) == ["node1", "node2"]
+    spaced = code.lower().replace("-", " ")                       # typed loosely: the same code
+    out = regam("adopt", "--dir", second, "--token", token, "--code", spaced,
+                "--base-port", str(base)).stdout
+    assert "Validateurs 3 et 4 créés" in out
+    assert json.load(open(os.path.join(second, "genesis.json"))) == genesis
+    wanted = [v["pubkey"] for v in genesis["validators"]]
+    for i in (3, 4):
+        home = os.path.join(second, f"node{i}")
+        key = json.load(open(os.path.join(home, "key.json")))
+        assert key["public_key"] == wanted[i - 1]
+        assert oct(os.stat(os.path.join(home, "key.json")).st_mode & 0o777) == "0o600"
+        cfg = json.load(open(os.path.join(home, "config.json")))
+        assert cfg["listen_host"] == "127.0.0.1" and cfg["rpc_host"] == "127.0.0.1"
+        assert cfg["p2p_port"] == base + 2 * (i - 1) and len(cfg["peers"]) == 3
+    again = regam("adopt", "--dir", second, "--token", token, "--code", code,
+                  "--base-port", str(base)).stdout
+    assert "déjà en place" in again
+
+    # two validators hold half of the votes: no block until the second server runs its own
+    time.sleep(2)
+    status = json.loads(get(status_port, "/status")[2])
+    assert status["height"] == 0 and status["validators"] == 4 and status["votes"] == 40
+    start_node(procs, os.path.join(second, "node3"))
+    start_node(procs, os.path.join(second, "node4"))
+    wait_for(lambda: json.loads(get(status_port, "/status")[2])["height"] >= 4, timeout=60)
+    wait_for(lambda: json.loads(get(base + 7, "/status")[2])["height"] >= 4)
+    there = json.loads(get(base + 7, "/status")[2])
+    assert there["is_validator"] and there["peers"] == 3
+    assert there["genesis_hash"] == json.loads(get(status_port, "/status")[2])["genesis_hash"]
+    block = json.loads(get(status_port, "/block/2")[2])
+    assert len(block["signers"]) >= 3
+
+    # a network created again gives other keys, even with the same code
+    other = str(tmp_path / "other")
+    base2 = free_base_port(8)
+    regam("init", "--dir", other, "--base-port", str(base2), "--remote", "2", "--code", code)
+    assert json.load(open(os.path.join(other, "genesis.json")))["validators"][2]["pubkey"] \
+        != wanted[2]

@@ -2,6 +2,7 @@
 
   demo, bench, shards         essais locaux, sans réseau
   init, node, invite, join    créer un réseau, lancer un nœud, relier une autre machine
+  code, adopt                 répartir les validateurs d'un réseau sur deux serveurs
   keygen, status, balance     clés et consultation
   send, stake, unstake, mine  envoyer des REGAM, déposer, retirer, miner un ticket
 """
@@ -10,9 +11,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import random
+import secrets
 import signal
 import socket
 import time
@@ -120,6 +123,34 @@ def _local_ip() -> str | None:
             return s.getsockname()[0]
     except OSError:
         return None
+
+
+# A code shared by two servers: each one derives from it the keys of the validators
+# that run on the second one, so that no key ever travels between them.
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"    # no I, L, O, 0, 1: nothing to misread
+CODE_LENGTH = 16
+
+
+def new_code() -> str:
+    chars = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+    return "-".join(chars[i:i + 4] for i in range(0, CODE_LENGTH, 4))
+
+
+def _code_chars(code: str) -> str:
+    """The characters that count: case, spaces and dashes are free."""
+    chars = "".join(ch for ch in (code or "").upper() if ch not in " -")
+    if len(chars) < CODE_LENGTH or any(ch not in CODE_ALPHABET for ch in chars):
+        raise SystemExit(f"code refusé : il faut au moins {CODE_LENGTH} caractères pris parmi "
+                         f"{CODE_ALPHABET} (les tirets sont libres)")
+    return chars
+
+
+def remote_key(code: str, timestamp_ms: int, index: int) -> KeyPair:
+    """Key of the validator number `index` of the second server, for the network born
+    at `timestamp_ms`: another network gives other keys, even with the same code."""
+    salt = b"regam second server/%d/%d" % (timestamp_ms, index)
+    return KeyPair.from_seed(hashlib.scrypt(_code_chars(code).encode(), salt=salt,
+                                            n=1 << 14, r=8, p=1, dklen=32))
 
 
 # ------------------------------------------------------------------ local trials
@@ -413,22 +444,34 @@ def _rpc(url: str, path: str, body=None):
 
 def init(directory: str, n: int, host: str, base_port: int, listen: str | None = None,
          public_status: bool = False, block_time_ms: int | None = None,
-         epoch_blocks: int | None = None, puzzle_bits: int | None = None) -> None:
+         epoch_blocks: int | None = None, puzzle_bits: int | None = None,
+         remote: int = 0, code: str | None = None) -> None:
     """Create a network with the distribution of the white paper (chapter 6).
 
     `host` is the address nodes use to reach each other, `listen` the address
     they accept connections on. With `public_status`, node 1 serves its status
-    page and read-only API on every interface."""
+    page and read-only API on every interface.
+
+    With `remote`, the last `remote` validators are left to a second server: their
+    keys come from `code`, their nodes are not created here, and the chain starts
+    when that server runs them ("regam adopt")."""
     if os.path.exists(os.path.join(directory, "genesis.json")):
         raise SystemExit(f"{directory} contient déjà un réseau ; choisis un autre dossier")
     if n < 1:
         raise SystemExit("il faut au moins un validateur")
+    if not 0 <= remote < n:
+        raise SystemExit("il faut garder au moins un validateur sur ce serveur")
+    if remote:
+        _code_chars(code)   # refused before anything is written
     os.makedirs(os.path.join(directory, "fonds"), exist_ok=True)
     extra = {k: v for k, v in (("block_time_ms", block_time_ms), ("epoch_blocks", epoch_blocks),
                                ("puzzle_bits", puzzle_bits)) if v is not None}
     # The committee never shrinks below the founding validators.
     params = Params(committee_min=min(n, Params.committee_min), **extra)
-    vkeys = [KeyPair.generate() for _ in range(n)]
+    born = int(time.time() * 1000)
+    local = n - remote
+    vkeys = [KeyPair.generate() for _ in range(local)] + \
+            [remote_key(code, born, j + 1) for j in range(remote)]
     faucet, eco, team, reserve = (KeyPair.generate() for _ in range(4))
     deposit, liquid = 10 * params.min_deposit, 10 * UNIT
     million = 1_000_000 * UNIT
@@ -448,7 +491,7 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
     for i, kp in enumerate(vkeys):
         balances[kp.address] = liquid
         labels[kp.address] = f"validateur {i + 1} : frais de fonctionnement (pris sur la réserve)"
-    genesis = Genesis(params, int(time.time() * 1000), balances,
+    genesis = Genesis(params, born, balances,
                       [(k.public, deposit) for k in vkeys], vesting, labels)
     genesis.build_state()   # refuses a distribution that breaks the rules
     with open(os.path.join(directory, "genesis.json"), "w") as f:
@@ -456,13 +499,13 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
     _write_key(os.path.join(directory, "faucet.json"), faucet)
     for name, kp in (("ecosysteme", eco), ("equipe", team), ("reserve", reserve)):
         _write_key(os.path.join(directory, "fonds", f"{name}.json"), kp)
-    homes = [os.path.join(directory, f"node{i + 1}") for i in range(n)]
+    homes = [os.path.join(directory, f"node{i + 1}") for i in range(local)]
     node_ids = []
     for home in homes:   # network identity of each node, so peers can be pinned to it
         os.makedirs(home, exist_ok=True)
         node_key = load_or_create_node_key(os.path.join(home, "node_key.json"))
         node_ids.append(noise.public_bytes(node_key).hex())
-    for i, kp in enumerate(vkeys):
+    for i, kp in enumerate(vkeys[:local]):
         home = homes[i]
         _write_key(os.path.join(home, "key.json"), kp)
         config = {
@@ -471,12 +514,18 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
             "rpc_host": "0.0.0.0" if public_status and i == 0 else "127.0.0.1",
             "rpc_port": base_port + 2 * i + 1,
             "rpc_allow_tx": not (public_status and i == 0),
-            "peers": [f"{node_ids[j]}@{host}:{base_port + 2 * j}" for j in range(n) if j != i],
+            "peers": [f"{node_ids[j]}@{host}:{base_port + 2 * j}" for j in range(local)
+                      if j != i],
             "allowed_peers": [],
         }
         with open(os.path.join(home, "config.json"), "w") as f:
             json.dump(config, f, indent=2)
-    print(f"Réseau créé dans {directory}/ : genesis.json, node1 … node{n}")
+    print(f"Réseau créé dans {directory}/ : genesis.json, node1 … node{local}")
+    if remote:
+        print(f"Validateurs {local + 1} à {n} : laissés au second serveur, qui les lance avec "
+              "« regam adopt » et le code")
+        print(f"La chaîne démarre quand ils tournent : il faut plus des deux tiers des "
+              f"{n * 10} voix pour écrire un bloc")
     print("Répartition du milliard de REGAM (white paper, chapitre 6) :")
     print("  600 000 000  minage et validation, créés bloc après bloc")
     print("  150 000 000  fonds écosystème          fonds/ecosysteme.json")
@@ -537,11 +586,8 @@ def invite(directory: str, host: str | None, save: bool = False) -> None:
     print("python3 -m regam node --home ~/regam-node")
 
 
-def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
-    """Create the home of an observer node from an invitation."""
-    home = os.path.abspath(os.path.expanduser(home))
-    if os.path.exists(os.path.join(home, "config.json")):
-        raise SystemExit(f"{home} contient déjà un nœud ; choisis un autre dossier")
+def _read_invitation(token: str) -> tuple[str, Genesis, list[str]]:
+    """The genesis file, the genesis and the pinned peers an invitation holds."""
     try:
         data = json.loads(zlib.decompress(base64.urlsafe_b64decode(token.strip())))
         genesis = Genesis.from_json(data["genesis"])
@@ -560,9 +606,18 @@ def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
                 raise ValueError("bad peer")
     except Exception:
         raise SystemExit("invitation illisible : recopie la ligne entière, sans coupure")
+    return data["genesis"], genesis, peers
+
+
+def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
+    """Create the home of an observer node from an invitation."""
+    home = os.path.abspath(os.path.expanduser(home))
+    if os.path.exists(os.path.join(home, "config.json")):
+        raise SystemExit(f"{home} contient déjà un nœud ; choisis un autre dossier")
+    text, genesis, peers = _read_invitation(token)
     os.makedirs(home, exist_ok=True)
     with open(os.path.join(home, "genesis.json"), "w") as f:
-        f.write(data["genesis"])
+        f.write(text)
     load_or_create_node_key(os.path.join(home, "node_key.json"))
     config = {"listen_host": "127.0.0.1", "p2p_port": p2p_port, "rpc_host": "127.0.0.1",
               "rpc_port": rpc_port, "rpc_allow_tx": True, "peers": peers, "allowed_peers": []}
@@ -572,6 +627,85 @@ def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
           f"{len(peers)} pairs épinglés).")
     print(f"Lancer   : python3 -m regam node --home {home}")
     print(f"Vérifier : python3 -m regam status --rpc http://127.0.0.1:{rpc_port}")
+
+
+def _busy_ports(ports, host: str = "127.0.0.1") -> list[int]:
+    busy = []
+    for port in ports:
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # only a live listener blocks
+            try:
+                s.bind((host, port))
+            except OSError:
+                busy.append(port)
+    return busy
+
+
+def adopt(directory: str, token: str, code: str, base_port: int, check: bool = False) -> None:
+    """Second server: create the validators the first server left to it.
+
+    Their keys are derived from the code on both sides, so only the invitation,
+    which holds nothing secret, crosses the network. The nodes keep the number
+    they have in the genesis (node3, node4 …) and connect by themselves to the
+    first server: no port has to be opened here."""
+    directory = os.path.abspath(os.path.expanduser(directory))
+    text, genesis, peers = _read_invitation(token)
+    wanted = [pub for pub, _ in genesis.validators]
+    mine: dict[int, KeyPair] = {}
+    for j in range(1, len(wanted) + 1):
+        kp = remote_key(code, genesis.timestamp_ms, j)
+        if kp.public not in wanted:
+            break
+        mine[wanted.index(kp.public) + 1] = kp
+    if not mine:
+        raise SystemExit("code refusé : il ne correspond à aucun validateur de ce réseau. "
+                         "Recopie le code donné à la création du réseau ; si le réseau a été "
+                         "recréé depuis, c'est le code de cette dernière création qu'il faut")
+    names = " et ".join(str(i) for i in sorted(mine))
+    if check:     # the code goes with this network: nothing is written
+        print(f"code reconnu : validateurs {names} sur {len(wanted)}")
+        return
+    genesis_path = os.path.join(directory, "genesis.json")
+    if os.path.exists(genesis_path):
+        with open(genesis_path) as f:
+            if json.load(f) != json.loads(text):
+                raise SystemExit(f"{directory} contient un autre réseau")
+
+        def in_place(i: int) -> bool:
+            path = os.path.join(directory, f"node{i}", "key.json")
+            return os.path.exists(path) and _load_key(path).public == mine[i].public
+
+        if all(in_place(i) for i in mine):
+            print(f"Validateurs {names} : déjà en place dans {directory}")
+            return
+        raise SystemExit("ce serveur fait déjà tourner les autres validateurs de ce réseau : "
+                         "cette commande est à lancer sur le second serveur")
+    ports = {i: base_port + 2 * (i - 1) for i in mine}
+    busy = _busy_ports([p for port in ports.values() for p in (port, port + 1)])
+    if busy:
+        raise SystemExit("ports occupés : " + " ".join(map(str, busy)) + ". Choisis une autre "
+                         "base avec --base-port (avec le script : REGAM_BASE_PORT=27600 devant "
+                         "« bash »)")
+    homes = {i: os.path.join(directory, f"node{i}") for i in mine}
+    node_ids = {}
+    for i, home in homes.items():
+        os.makedirs(home, exist_ok=True)
+        node_key = load_or_create_node_key(os.path.join(home, "node_key.json"))
+        node_ids[i] = noise.public_bytes(node_key).hex()
+    with open(genesis_path, "w") as f:
+        f.write(text)
+    for i, kp in mine.items():
+        _write_key(os.path.join(homes[i], "key.json"), kp)
+        config = {
+            "listen_host": "127.0.0.1", "p2p_port": ports[i],
+            "rpc_host": "127.0.0.1", "rpc_port": ports[i] + 1, "rpc_allow_tx": True,
+            "peers": peers + [f"{node_ids[j]}@127.0.0.1:{ports[j]}" for j in mine if j != i],
+            "allowed_peers": [],
+        }
+        with open(os.path.join(homes[i], "config.json"), "w") as f:
+            json.dump(config, f, indent=2)
+    print(f"Validateurs {names} créés dans {directory} (réseau {genesis.params.chain_id}, "
+          f"{len(wanted)} validateurs en tout, {len(peers)} nœuds du premier serveur épinglés).")
 
 
 def run_node(home: str, genesis_path: str | None) -> None:
@@ -747,6 +881,18 @@ def main() -> None:
     i.add_argument("--block-time-ms", type=int, help="pour les essais : durée d'un bloc")
     i.add_argument("--epoch-blocks", type=int, help="pour les essais : blocs par époque")
     i.add_argument("--puzzle-bits", type=int, help="pour les essais : difficulté du puzzle")
+    i.add_argument("--remote", type=int, default=0,
+                   help="nombre de validateurs laissés à un second serveur (avec --code)")
+    i.add_argument("--code", default=os.environ.get("REGAM_CODE"),
+                   help="le code partagé avec le second serveur (voir « regam code »)")
+    sub.add_parser("code", help="tire un code à partager entre deux serveurs")
+    ad = sub.add_parser("adopt", help="second serveur : crée les validateurs qui lui reviennent")
+    ad.add_argument("--dir", default=os.environ.get("REGAM_DIR", "testnet"))
+    ad.add_argument("--token", required=True, help="l'invitation du premier serveur")
+    ad.add_argument("--code", default=os.environ.get("REGAM_CODE"))
+    ad.add_argument("--base-port", type=int, default=26600)
+    ad.add_argument("--check", action="store_true",
+                    help="vérifie seulement que le code va avec l'invitation")
     inv = sub.add_parser("invite", help="affiche la commande pour qu'une autre machine rejoigne")
     inv.add_argument("--dir", default=os.environ.get("REGAM_DIR", "testnet"))
     inv.add_argument("--host", help="adresse publique de cette machine (défaut : détectée)")
@@ -791,7 +937,12 @@ def main() -> None:
         keygen(args.out)
     elif args.cmd == "init":
         init(args.dir, args.validators, args.host, args.base_port, args.listen,
-             args.public_status, args.block_time_ms, args.epoch_blocks, args.puzzle_bits)
+             args.public_status, args.block_time_ms, args.epoch_blocks, args.puzzle_bits,
+             args.remote, args.code)
+    elif args.cmd == "code":
+        print(new_code())
+    elif args.cmd == "adopt":
+        adopt(args.dir, args.token, args.code, args.base_port, args.check)
     elif args.cmd == "invite":
         invite(args.dir, args.host, args.save)
     elif args.cmd == "join":
