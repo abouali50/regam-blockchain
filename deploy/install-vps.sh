@@ -240,7 +240,7 @@ if [ "$H2" -le "$H1" ]; then
   if [ "$LOCAL" = "$TOTAL" ]; then
     die "les noeuds tournent mais la chaine n'avance pas (hauteur $H1 puis $H2)"
   elif [ "${PEERS:-0}" -lt $((TOTAL - 1)) ]; then
-    die "la chaine n'avance pas (hauteur $H1 puis $H2) : les validateurs de l'autre serveur ne sont pas tous connectes (${PEERS:-0} noeuds connectes sur $((TOTAL - 1))). Verifie que l'autre serveur est en marche et que les ports P2P du premier serveur sont ouverts (pare-feu du serveur et de l'hebergeur), puis relance cette meme ligne."
+    die "la chaine n'avance pas (hauteur $H1 puis $H2) : les validateurs de l'autre serveur ne sont pas tous connectes (${PEERS:-0} noeuds connectes sur $((TOTAL - 1))). Verifie que l'autre serveur est en marche et que les ports P2P du premier serveur sont ouverts (pare-feu du serveur et de l'hebergeur), puis relance cette meme ligne. Si le reseau a ete recree sur le premier serveur, c'est la ligne de deploy/join-server.sh, avec le code, qu'il faut relancer ici."
   else
     die "les validateurs des deux serveurs sont connectes mais la chaine n'avance pas (hauteur $H1 puis $H2)"
   fi

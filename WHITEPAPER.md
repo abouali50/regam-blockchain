@@ -1,6 +1,6 @@
 # REGAM — White Paper v0.3
 
-Brouillon du 1er décembre 2026 · Projet REGAM Blockchain
+Brouillon du 4 décembre 2026 · Projet REGAM Blockchain
 
 Auteur : Aziz Mernissi
 
@@ -81,6 +81,8 @@ Bitcoin fait deux choses en même temps : distribuer la monnaie et décider quel
 - Tant qu'il y a 201 candidats ou moins, tous siègent avec toutes leurs voix : il n'y a pas de tirage, donc aucune part de hasard. Au-delà, 201 voix sont tirées au sort parmi toutes les voix des candidats.
 - À chaque bloc, un proposeur propose et le comité vote en deux tours. Le bloc est final avec plus de 2/3 des voix (135 sur 201), donc sans fourche tant que moins de 1/3 des voix sont malhonnêtes.
 - Le réseau tolère moins de 1/3 de voix en panne ou malhonnêtes. Dès que 1/3 des voix ne votent plus, la chaîne s'arrête plutôt que de se diviser. Elle ne repart qu'au retour de ces voix : une époque se compte en blocs, donc un comité bloqué n'est pas remplacé au bout d'une heure.
+
+Un membre du comité qui cesse de voter est écarté, sans amende. S'il manque 300 blocs de suite, soit dix minutes, il quitte le comité aussitôt et n'y revient pas pendant un jour (24 époques) ; la durée double à chaque récidive, jusqu'à 30 jours. Son dépôt reste intact. La chaîne tient ce compte elle-même : chaque bloc porte les votes qui ont finalisé le bloc précédent, y compris ceux arrivés juste après. Jamais plus de 1/3 des voix n'est écarté dans une même époque.
 
 Ce que doit détenir un attaquant, en part des voix du comité :
 
@@ -249,7 +251,7 @@ Ces points sont les plus importants du document : ils disent ce que ce brouillon
 - **Nom du ticker.** Vérifié le 13 novembre 2026 : « RGC », le symbole de la v0.2, est déjà utilisé par d'autres projets, dont Ringcold et RGCoin (sources en fin de chapitre 11). Décision du 1er décembre 2026 : le symbole devient « REGAM », comme le nom du réseau ; le nom « REGAM Coin » ne change pas. Les recherches faites ce jour-là n'ont trouvé aucune cryptomonnaie portant ce symbole. Cela reste à confirmer sur CoinMarketCap et CoinGecko et, pour la marque, auprès d'un avocat, avant tout lancement public.
 - **Coût de vérification des tickets.** Avec un puzzle à mémoire intensive, vérifier un ticket coûte autant qu'un essai du mineur (chapitre 4). Il faut choisir : une preuve coûteuse à produire mais rapide à vérifier, ou un plafond de tickets par époque. Le nombre d'identités que le réseau peut accueillir en dépend. Décision du 1er décembre 2026 : on suit la feuille de route. Le testnet garde son puzzle léger et son plafond pendant les phases fermées ; le puzzle définitif se choisit avant le testnet public (phase 4).
 - **Taille du comité.** Décidée le 1er décembre 2026 : une voix par part de dépôt, tous les candidats siègent jusqu'à 201, puis 201 voix sont tirées au sort (chapitre 4). Le chiffre de 201 reste à confirmer par mesure de vitesse sur le testnet ; 301 serait plus sûr si le réseau le supporte (chapitre 11).
-- **Sièges muets.** Un membre du comité qui ne vote pas n'est pas pénalisé aujourd'hui : il garde ses voix jusqu'à la fin de l'époque. Décision du 1er décembre 2026 : exclusion sans amende. Un membre qui manque trop de votes d'affilée sort aussitôt du comité et n'y revient pas pendant un jour (24 époques), le double en cas de récidive ; son dépôt n'est pas touché. Le nombre de votes manqués toléré reste à régler sur le testnet, et la règle n'est pas encore dans le code.
+- **Sièges muets.** Un membre du comité qui ne vote pas restait sans pénalité jusqu'à la version 0.7 du code. Décision du 1er décembre 2026 : exclusion sans amende. Un membre qui manque 300 blocs de suite (dix minutes) sort aussitôt du comité et n'y revient pas pendant un jour (24 époques), le double à chaque récidive, jusqu'à 30 jours ; son dépôt n'est pas touché. Le code applique la règle depuis la version 0.8 (chapitre 4). Le seuil de 300 blocs et la durée d'un jour restent à confirmer sur le testnet.
 - **Comité bloqué.** Si 1/3 des voix cessent de voter, la chaîne s'arrête et ne repart pas seule (chapitre 4). La procédure de reprise est à écrire avant le mainnet : attendre le retour des membres, ou redémarrer avec un comité sans eux, sur décision des opérateurs de nœuds.
 - **Graine du tirage.** Elle vient aujourd'hui du hash du dernier bloc de l'époque, que son proposeur peut influencer. Avant d'activer le tirage du comité ou les shards, il faut une valeur que personne ne peut choisir, par exemple une fonction aléatoire vérifiable (VRF).
 - **Shards.** Le chapitre 16 propose leur conception. Elle reste à simuler, à tester sur testnet et à faire auditer avant toute construction.
@@ -382,7 +384,7 @@ Le travail de calcul est presque gratuit pour un attaquant : la sécurité contr
 | Point | Chapitres corrigés en v0.3 | Ce qu'il reste à décider |
 | --- | --- | --- |
 | 1. Vérifier un ticket coûte autant que le résoudre | 4 et 10 | Le puzzle définitif, avant le testnet public (phase 4) |
-| 2. Un mineur sans nœud ne doit pas siéger au comité | 3, 4 et 10 | Rien : exclusion sans amende (chapitre 10) ; la règle reste à écrire dans le code |
+| 2. Un mineur sans nœud ne doit pas siéger au comité | 3, 4 et 10 | Rien : exclusion sans amende, appliquée par le code depuis la version 0.8 (chapitres 4 et 10) |
 | 3. Le testnet utilisait encore le ticker « RGC » | 10 | Rien : le symbole devient « REGAM » ; à confirmer avant tout lancement public |
 | 4. Les shards n'étaient pas décrits | 3, 9, 10 et 16 | Valider la conception du chapitre 16 par simulation et audit |
 | 5. Un bloc est final avec plus de 2/3 des votes, pas « dès 2/3 » | 2, 4, 5, 7, 11, 13 et 14 | Rien |
@@ -407,7 +409,7 @@ La v0.2 tirait le comité au sort parmi tous les porteurs de ticket. Or un mineu
 
 Règle retenue dans le code : chaque ticket indique si son auteur est candidat au comité, et seules les identités qui font tourner un nœud validateur se déclarent candidates. Le tirage se fait parmi les candidats. Les mineurs légers gardent leur part égale du pool.
 
-Reporté en v0.3 aux chapitres 3 et 4. Question encore ouverte (chapitre 10) : un membre du comité qui ne vote pas n'est pas pénalisé aujourd'hui ; il garde son siège jusqu'au tirage suivant. Décision du 1er décembre 2026 : exclusion sans amende, décrite au chapitre 10.
+Reporté en v0.3 aux chapitres 3 et 4. Restait une question (chapitre 10) : un membre du comité qui cessait de voter gardait son siège jusqu'au tirage suivant, sans pénalité. Décision du 1er décembre 2026 : exclusion sans amende. Le code l'applique depuis la version 0.8 : 300 blocs manqués de suite, un jour hors du comité, le double à chaque récidive (chapitres 4 et 10).
 
 ### 3. Le testnet utilisait encore le ticker « RGC »
 
@@ -484,7 +486,7 @@ Le code applique la nouvelle règle depuis la version 0.7. Cette version change 
 
 La v0.2 parlait du blocage « d'une époque (1 heure) ». Or une époque se compte en blocs : 1 800 blocs. Si 1/3 des voix cessent de voter, plus aucun bloc n'est finalisé, l'époque ne se termine pas et le comité n'est jamais remplacé. La chaîne reste arrêtée jusqu'au retour de ces voix. Un essai local du testnet s'est arrêté de cette façon (point 2).
 
-Changer de comité sans bloc final risquerait de diviser la chaîne. La reprise passe donc par le retour des membres, ou par un redémarrage décidé par les opérateurs de nœuds ; cette procédure reste à écrire. C'est une raison de plus de ne pas tirer le comité au sort tant que tous les validateurs peuvent siéger.
+Changer de comité sans bloc final risquerait de diviser la chaîne. La reprise passe donc par le retour des membres, ou par un redémarrage décidé par les opérateurs de nœuds ; cette procédure reste à écrire. L'exclusion des membres silencieux (point 2) n'y change rien : elle compte les absences en blocs, donc elle n'agit que tant que la chaîne avance. C'est une raison de plus de ne pas tirer le comité au sort tant que tous les validateurs peuvent siéger.
 
 Reporté aux chapitres 4 et 10.
 

@@ -1,7 +1,7 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin (symbole REGAM)**. Version 0.7.0 — le code applique les règles du
+**REGAM Coin (symbole REGAM)**. Version 0.8.0 — le code applique les règles du
 [white paper v0.3](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
@@ -25,6 +25,7 @@ Auteur : Aziz Mernissi
 | Dépôt minimum | 1 000 REGAM pour miner et entrer au comité, rendus 21 jours après le retrait |
 | Comité | une voix par tranche de 1 000 REGAM bloquée ; jusqu'à 201 validateurs tous siègent, au-delà 201 voix sont tirées au sort |
 | Double vote | dépôt confisqué (brûlé) et identité exclue |
+| Membre du comité qui ne vote plus | écarté du comité après 300 blocs manqués d'affilée (10 minutes), pour un jour, sans amende ; la durée double à chaque récidive, jusqu'à 30 jours |
 | Signatures, comptes | Ed25519, modèle à comptes |
 
 ### Répartition du milliard
@@ -58,7 +59,7 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 87 tests (dont 10 sur de vrais nœuds en localhost)
+python -m pytest            # 95 tests (dont 12 sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
@@ -182,7 +183,8 @@ En root, sur un serveur Linux avec systemd (Ubuntu, Debian…), une fois le code
 bash /opt/regam/deploy/install-vps.sh
 ```
 
-Le script `deploy/install-vps.sh` :
+Le script `deploy/install-vps.sh` installe ou met à jour les nœuds du serveur. La
+première fois, il :
 
 - crée un utilisateur système `regam` sans droits, et le réseau dans `/var/lib/regam` ;
 - lance 4 nœuds validateurs comme services `regam-node@1` … `regam-node@4`, relancés au
@@ -210,6 +212,41 @@ journalctl -u regam-node@1 -f
 récompense, pool des mineurs, derniers blocs) sur `http://<IP du serveur>:26601/`. Ce nœud
 est en lecture seule : il refuse les transactions, qui passent par l'API locale des autres
 nœuds.
+
+**Répartir les validateurs sur deux serveurs.** Sur le premier serveur, une nouvelle genèse
+dont 2 des 4 validateurs sont laissés à un second serveur :
+
+```bash
+REGAM_RESET=1 REGAM_SECOND_SERVER=2 bash /opt/regam/deploy/install-vps.sh
+```
+
+Le script lance les validateurs 1 et 2, puis affiche la ligne à coller sur le second
+serveur, avec un code. Sur le second serveur :
+
+```bash
+cd /opt/regam && git pull --ff-only && bash deploy/join-server.sh http://<IP du premier serveur>:26601 <code>
+```
+
+Le second serveur lit l'invitation du premier, crée les validateurs 3 et 4 et les lance. Les
+clés de ces deux validateurs sont dérivées du code, des deux côtés : aucune clé ne circule
+entre les serveurs, et le premier serveur ne garde pas le code. `REGAM_CODE=<code>` devant la
+première commande impose un code choisi (16 caractères au moins, voir `regam code`) ; sinon
+le script en tire un. Le second serveur n'ouvre aucun port : ses nœuds se connectent
+eux-mêmes au premier. S'il portait un nœud observateur, celui-ci est retiré.
+
+Il faut plus des deux tiers des voix pour écrire un bloc, et chaque serveur en porte la
+moitié : la chaîne ne démarre que lorsque le second serveur a lancé ses validateurs, et
+elle s'arrête dès qu'un des deux serveurs s'arrête, jusqu'à son retour. Si un seul
+validateur s'arrête, les trois autres continuent et la chaîne l'écarte au bout de 300 blocs :
+dix minutes au rythme normal, une vingtaine sur ce réseau de quatre, où chaque tour du
+validateur absent fait attendre les autres. Pour que la chaîne survive à la perte d'un
+serveur entier, il en faut au moins quatre.
+
+Ensuite, la mise à jour est la même ligne sur les deux serveurs :
+
+```bash
+cd /opt/regam && git pull --ff-only && bash deploy/install-vps.sh
+```
 
 **Faire rejoindre une autre machine** (nœud observateur, à travers Internet). Un autre
 serveur n'a besoin que de l'adresse de la page d'état du réseau :
@@ -239,6 +276,9 @@ autre chaîne que celle suivie remplace le nœud.
 
 API (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
 `GET /mining/<adresse>`, `GET /block/<hauteur>`, `GET /invite`, `POST /tx {"tx": "<hex>"}`.
+`/status` et `/validators` indiquent les membres écartés du comité, `/account` jusqu'à
+quelle époque ; `/block` donne toutes les signatures que la chaîne a enregistrées pour le
+bloc, y compris celles arrivées juste après sa finalité.
 
 ## Écarts avec le white paper v0.3
 
@@ -248,11 +288,12 @@ un nœud entrent au comité, et un bloc est final avec plus de 2/3 des voix. Son
 garde la trace de ces constats, et `simulations/committee_sim.py --v02` redonne les chiffres
 de l'ancienne règle.
 
-1. **Membre du comité qui ne vote pas.** Le white paper retient l'exclusion sans amende :
-   un membre qui manque trop de votes d'affilée sort du comité pour un jour. Le code ne le
-   fait pas encore ; un membre silencieux garde ses voix jusqu'à la fin de l'époque.
-2. **Renouvellement du comité.** Le code ne tire un nouveau comité que s'il y a au moins 21
+1. **Renouvellement du comité.** Le code ne tire un nouveau comité que s'il y a au moins 21
    candidats (4 sur le testnet) ; sinon le précédent reste. Le white paper n'en parle pas.
+2. **Membre écarté : détails que le white paper ne fixe pas.** Les absences se comptent sur
+   les votes que chaque bloc porte pour le bloc précédent ; un vote arrivé juste après la
+   finalité est repris par le bloc suivant. Jamais plus d'un tiers des voix n'est écarté
+   dans une même époque, pour qu'une panne étendue n'emporte pas le comité.
 3. **Coût de vérification du puzzle.** Le white paper vise un puzzle de 256 Mo et 100 000
    identités. Or vérifier un ticket coûte autant qu'un essai du mineur : environ 0,8 seconde
    et 256 Mo avec ce réglage, soit quelques milliers de tickets par heure pour un nœud.
@@ -329,7 +370,8 @@ regam/
   state.py        comptes, dépôts, déblocages, époques, pool des mineurs, tirage du comité,
                   reçus envoyés et crédités
   executor.py     planification en vagues sans conflit
-  block.py        bloc, vote, certificat de finalité, proposition
+  block.py        bloc (avec les votes qui ont finalisé le précédent), vote, certificat
+                  de finalité, proposition
   consensus.py    quorum des 2/3, choix du proposeur
   chain.py        genèse, construction / validation / validation finale des blocs
   mempool.py      transactions en attente
@@ -346,14 +388,16 @@ regam/
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus
 simulations/      simulateur du comité : blocage, falsification, coût d'une attaque
 deploy/           installation sur serveur (scripts + services systemd)
-tests/            83 tests
+tests/            95 tests
 ```
 
 Vie d'un bloc : le proposeur du tour (tiré au sort dans le comité) assemble le bloc →
 chaque membre l'exécute et vérifie la racine d'état → **prevote** → à 2/3 de prevotes les
 membres se verrouillent sur le bloc et envoient un **precommit** → à 2/3 de precommits le
 bloc est final et stocké avec son certificat. Si le proposeur est absent, le tour suivant
-désigne un autre proposeur.
+désigne un autre proposeur. Le bloc suivant porte ces precommits, ceux arrivés après la
+finalité compris : c'est ainsi que la chaîne sait qui vote, et écarte un membre resté
+silencieux 300 blocs de suite.
 
 Redémarrage : avant qu'un vote quitte le nœud, ce vote est écrit sur disque
 (`sign_state.json`), et le bloc sur lequel le validateur se verrouille l'est aussi
@@ -401,19 +445,21 @@ qu'un réseau réel atteindra.
 
 ## Limites actuelles
 
-- **Consensus jamais essayé entre machines distantes.** Un nœud observateur a suivi et vérifié
-  la chaîne entre deux serveurs distants ; les validateurs, eux, ont toujours tourné sur une
-  seule machine.
-- Les 4 validateurs installés par le script sont sur une seule machine : c'est un banc d'essai,
-  pas une décentralisation. Un nouveau validateur entre par dépôt et minage ; ce parcours est
-  testé en localhost.
+- **Deux serveurs, un seul exploitant.** Les validateurs se répartissent sur deux serveurs
+  (version 0.8) : aucun des deux ne peut écrire un bloc seul, mais la chaîne s'arrête dès que
+  l'un des deux s'arrête, et les deux appartiennent à la même personne. C'est un banc d'essai
+  du consensus à distance, pas une décentralisation. Un nouveau validateur entre par dépôt et
+  minage ; ce parcours est testé en localhost.
+- Les clés des validateurs du second serveur viennent d'un code partagé : commode pour un
+  testnet, à remplacer par des clés créées sur place avant tout réseau ouvert.
 - **Sécurité sans énergie.** Elle repose sur les dépôts bloqués, donc sur la valeur réelle du
   REGAM. Sur un testnet sans valeur, n'importe qui disposant de REGAM d'essai peut entrer au comité.
-- Un membre du comité qui ne vote pas n'est pas pénalisé ; il perd seulement ses voix à
-  l'époque suivante s'il ne mine plus.
-- **Un comité bloqué ne repart pas seul.** Si un tiers des voix cessent de voter, la chaîne
-  s'arrête jusqu'à leur retour : une époque se compte en blocs, donc le comité n'est pas
-  remplacé entre-temps.
+- Un membre écarté pour silence revient de lui-même à la fin de son exclusion, s'il mine de
+  nouveau. Un proposeur peut omettre le vote d'un autre membre dans son bloc ; il ne peut le
+  faire écarter que s'il propose 300 blocs de suite.
+- **Un comité bloqué ne repart pas seul.** Si un tiers des voix cessent de voter en même
+  temps, la chaîne s'arrête jusqu'à leur retour : les absences se comptent en blocs, donc
+  personne n'est écarté tant qu'aucun bloc ne s'écrit.
 - **Deux blocs finals** sont possibles si un peu plus d'un tiers des voix votent deux fois ;
   ces votes se prouvent et coûtent le dépôt. Jamais reproduit sur le testnet.
 - La graine du tirage du comité est le hash du dernier bloc de l'époque : son proposeur peut
@@ -439,7 +485,8 @@ qu'un réseau réel atteindra.
 
 ## Suite
 
-1. Validateurs répartis sur plusieurs serveurs ; limitation de débit, découverte de pairs
+1. Validateurs sur quatre serveurs et plus, tenus par des personnes différentes ; limitation
+   de débit, découverte de pairs
 2. Shards sur le réseau réel : chaîne de coordination, répartition aléatoire des validateurs,
    transport des reçus
 3. Groupes de minage ; puzzle bon marché à vérifier
