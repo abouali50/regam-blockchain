@@ -631,11 +631,81 @@ def read_candidature(line: str) -> dict:
     return {"name": name, "validator": validator, "node": node_id, "addr": addr}
 
 
+def _fetch_text(url: str) -> str:
+    """A candidature or an invitation served by "regam share" on another server."""
+    try:
+        with urllib.request.urlopen(url, timeout=20) as resp:
+            text = resp.read(4 << 20).decode().strip()
+    except (OSError, UnicodeError) as e:
+        raise SystemExit(f"impossible de lire {url} : {e}. Sur l'autre serveur, la commande "
+                         "de partage tourne-t-elle encore, et son port est-il ouvert ?")
+    if text.startswith("{"):           # the /invite answer of a running node
+        text = json.loads(text).get("invitation", "")
+    return text
+
+
+def _summary(text: str) -> str:
+    """What a shared file holds, in one line the other side can compare."""
+    if text.startswith(CANDIDATE_PREFIX):
+        c = read_candidature(text)
+        return (f"candidature « {c['name']} », validateur "
+                f"{format_address(address_from_pub(c['validator']))}")
+    return f"empreinte {hashlib.sha256(text.encode()).hexdigest()[:16]}"
+
+
+def share(path: str, port: int, host: str | None) -> None:
+    """Serve one file (a candidature or an invitation) over HTTP until Ctrl+C.
+    Nothing in it is secret; what proves it is the summary both sides compare."""
+    with open(os.path.expanduser(path)) as f:
+        text = f.read().strip()
+    summary = _summary(text)
+    body = (text + "\n").encode()
+
+    async def handle(reader, writer):
+        try:
+            await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                         b"Content-Length: " + str(len(body)).encode() +
+                         b"\r\nConnection: close\r\n\r\n" + body)
+            await writer.drain()
+            print(time.strftime("%H:%M:%S"), "lu par",
+                  writer.get_extra_info("peername")[0], flush=True)
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    async def serve():
+        server = await asyncio.start_server(handle, "0.0.0.0", port)
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        where = host or _local_ip() or "<IP de ce serveur>"
+        print(f"Partage de {path} : {summary}")
+        print("Adresse à utiliser sur l'autre machine :\n")
+        print(f"http://{where}:{port}\n")
+        print("Ctrl+C pour arrêter le partage une fois le fichier lu.", flush=True)
+        async with server:
+            await stop.wait()
+
+    try:
+        asyncio.run(serve())
+    except OSError as e:
+        raise SystemExit(f"port {port} indisponible : {e}")
+
+
 def read_candidatures(path: str) -> list[dict]:
     with open(path) as f:
         lines = [l for l in f if l.strip() and not l.lstrip().startswith("#")]
     out = []
     for n, line in enumerate(lines, 1):
+        line = line.strip()
+        if line.startswith(("http://", "https://")):    # served by "regam share"
+            line = _fetch_text(line)
+        elif not line.startswith(CANDIDATE_PREFIX) and os.path.isfile(line):
+            with open(line) as f:                         # a candidature.txt on this machine
+                line = f.read().strip()
         try:
             out.append(read_candidature(line))
         except ValueError as e:
@@ -672,8 +742,12 @@ def _ceremony_done(directory: str, genesis: Genesis, candidates: list[dict]) -> 
     print(f"Empreinte de genesis.json (sha256sum) : {hashlib.sha256(text.encode()).hexdigest()}")
     print("Les fonds (faucet.json, fonds/) sont ici : garde-les hors ligne.")
     print(f"La chaîne démarre quand plus des deux tiers des {len(candidates) * 10} voix tournent.")
-    print("\nSur chaque serveur validateur, en root (une seule ligne) :\n")
-    print(f"cd /opt/regam && git pull --ff-only && bash deploy/validator.sh demarrer {token}")
+    inv = os.path.join(os.path.abspath(directory), "invitation.txt")
+    print(f"\nL'invitation est dans {inv} ({len(token)} caractères).")
+    print("Pour la donner aux serveurs sans la recopier, ici :\n")
+    print(f"python3 -m regam share --file {inv}\n")
+    print("puis sur chaque serveur validateur, en root, avec l'adresse affichée :\n")
+    print("cd /opt/regam && git pull --ff-only && bash deploy/validator.sh demarrer http://<IP>:26600")
 
 
 def invite(directory: str, host: str | None, save: bool = False) -> None:
@@ -723,6 +797,8 @@ def invite(directory: str, host: str | None, save: bool = False) -> None:
 
 def _read_invitation(token: str) -> tuple[str, Genesis, list[str]]:
     """The genesis file, the genesis and the pinned peers an invitation holds."""
+    if token.strip().startswith(("http://", "https://")):
+        token = _fetch_text(token.strip())
     try:
         data = json.loads(zlib.decompress(base64.urlsafe_b64decode(token.strip())))
         genesis = Genesis.from_json(data["genesis"])
@@ -1064,6 +1140,10 @@ def main() -> None:
     c.add_argument("--name", default=socket.gethostname()[:40] or "validateur")
     c.add_argument("--p2p-port", type=int, default=26600)
     c.add_argument("--rpc-port", type=int, default=26601)
+    sh2 = sub.add_parser("share", help="partage une candidature ou une invitation par HTTP")
+    sh2.add_argument("--file", required=True)
+    sh2.add_argument("--port", type=int, default=26600)
+    sh2.add_argument("--host", help="adresse publique affichée (défaut : détectée)")
     sub.add_parser("code", help="tire un code à partager entre deux serveurs")
     ad = sub.add_parser("adopt", help="second serveur : crée les validateurs qui lui reviennent")
     ad.add_argument("--dir", default=os.environ.get("REGAM_DIR", "testnet"))
@@ -1118,6 +1198,8 @@ def main() -> None:
         init(args.dir, args.validators, args.host, args.base_port, args.listen,
              args.public_status, args.block_time_ms, args.epoch_blocks, args.puzzle_bits,
              args.remote, args.code, args.candidatures)
+    elif args.cmd == "share":
+        share(args.file, args.port, args.host)
     elif args.cmd == "candidate":
         candidate(args.home, args.host, args.p2p_port, args.rpc_port, args.name)
     elif args.cmd == "code":

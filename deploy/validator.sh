@@ -17,6 +17,12 @@
 #        bash deploy/validator.sh demarrer <invitation>
 #      -> installe le service regam-validator et le demarre.
 #
+#   Partager sans recopier (les cles post-quantiques font des lignes tres longues) :
+#        bash deploy/validator.sh partager            sert la candidature sur le port P2P
+#        bash deploy/validator.sh partager <fichier>  sert un autre fichier (l'invitation)
+#      L'autre machine utilise l'adresse http://IP:26600 a la place de la ligne :
+#      dans candidatures.txt, ou apres "demarrer".
+#
 #   Sans argument : met a jour un validateur deja installe (apres "git pull").
 #
 #   REGAM_P2P_PORT=26600 REGAM_RPC_PORT=26601   ports (defaut ci-contre)
@@ -111,7 +117,18 @@ case "$ACTION" in
     chown -R "$RUN_USER:$RUN_USER" "$DATA_DIR"
     chmod 700 "$DATA_DIR"
     echo
-    echo "Envoie la ligne 'regam-candidat:...' ci-dessus au coordinateur du reseau."
+    echo "La candidature est longue (cles post-quantiques). Pour la donner au coordinateur"
+    echo "sans la recopier : bash deploy/validator.sh partager"
+    ;;
+  partager)
+    # Serves the public candidature (or, with a file, an invitation) on the P2P port
+    # until Ctrl+C: the other machine reads it with the address printed below.
+    FILE="${2:-$DATA_DIR/candidature.txt}"
+    [ -e "$FILE" ] || die "rien a partager : $FILE est absent"
+    systemctl is-active --quiet regam-validator && die "le validateur tourne deja sur le port $P2P_PORT"
+    open_port
+    regam share --file "$FILE" --port "$P2P_PORT" \
+      --host "$( (ip -4 route get 1.1.1.1 2>/dev/null || true) | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)"
     ;;
   demarrer)
     TOKEN="${2:-}"
@@ -139,6 +156,6 @@ case "$ACTION" in
     echo "validateur relance, hauteur ${H:-$(height)}"
     ;;
   *)
-    die "action inconnue '$ACTION' : candidature, demarrer, ou rien pour mettre a jour"
+    die "action inconnue '$ACTION' : candidature, partager, demarrer, ou rien pour mettre a jour"
     ;;
 esac
