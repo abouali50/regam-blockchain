@@ -6,11 +6,11 @@ import json
 import os
 import threading
 
-from .block import Block, Commit, Proposal, Vote
+from .block import Block, Commit, Proposal, Vote, proposal_hash
 from .chain import BlockError, Genesis
 from .codec import CodecError, Reader, Writer
 from .consensus import ConsensusError
-from .crypto import KeyPair, h
+from .crypto import KeyPair, h, verify
 from . import noise, polw
 from .driver import ConsensusDriver, Timing
 from .mempool import MempoolError
@@ -213,16 +213,25 @@ class NodeService:
             if mtype == MSG_TX:
                 try:
                     self.node.mempool.add(Transaction.decode(payload))
-                except MempoolError:
+                except MempoolError as e:
+                    if str(e) == "invalid signature":
+                        # An honest node relays only what it verified: this was forged.
+                        raise ValueError("forged transaction signature") from e
                     return
             elif mtype == MSG_VOTE:
                 r = Reader(payload)
                 vote = Vote.read(r)
                 r.end()
+                if self._forged_vote(vote):
+                    raise ValueError("forged vote signature")
                 if not self.driver.on_vote(vote):
                     return
-            elif not self.driver.on_proposal(Proposal.decode(payload)):
-                return
+            else:
+                proposal = Proposal.decode(payload)
+                if self._forged_proposal(proposal):
+                    raise ValueError("forged proposal signature")
+                if not self.driver.on_proposal(proposal):
+                    return
             self._mark(key)
             self.p2p.broadcast(mtype, payload, exclude=peer)   # relay what was new and valid
         elif mtype == MSG_STATUS:
@@ -240,6 +249,32 @@ class NodeService:
             self._send_blocks(peer, start, count)
         elif mtype == MSG_BLOCKS:
             self._on_blocks(peer, payload)
+
+    # ------------------------------------------------------------- forged messages
+    # Checking a post-quantum signature costs CPU: a peer that sends signatures that
+    # cannot be valid is cut off and its address scored (guard.py), instead of being
+    # allowed to make the node verify them for free. Votes and proposals that are
+    # merely late or for another round are never punished: only a signature that
+    # fails under the very key of its author.
+    def _known_pubkey(self, addr: bytes) -> bytes | None:
+        chain = self.node.chain
+        return chain.pubkeys.get(addr) or chain.tip_pubkeys.get(addr)
+
+    def _forged_vote(self, vote: Vote) -> bool:
+        chain = self.node.chain
+        pub = self._known_pubkey(vote.validator)
+        return (pub is not None and vote.chain_id == chain.params.chain_id
+                and vote.shard_id == chain.shard_id
+                and not verify(pub, vote.sign_hash, vote.signature))
+
+    def _forged_proposal(self, p: Proposal) -> bool:
+        chain = self.node.chain
+        pub = self._known_pubkey(p.proposer)
+        if pub is None or p.height != chain.height + 1:
+            return False
+        digest = proposal_hash(chain.params.chain_id, p.height, p.round, p.block.hash,
+                               p.pol_round)
+        return not verify(pub, digest, p.signature)
 
     # ---------------------------------------------------------------------- sync
     def _sync_if_behind(self) -> None:

@@ -37,8 +37,17 @@ _VERIFY_POOL = ThreadPoolExecutor(max_workers=os.cpu_count() or 1)
 _VERIFY_CHUNK = 256
 
 
+def sig_key(tx) -> bytes:
+    """What the signature cache remembers: the transaction AND its signature.
+    The tx id leaves the signature out (no malleability), so it cannot be the key:
+    a proposer could put in a block a copy of a known transaction with a forged
+    signature, accepted thanks to the cache, then rejected by every node that
+    replays the chain from disk (security review, December 2026)."""
+    return h(b"regam/sigok", tx.hash, tx.signature)
+
+
 def _verify_chunk(txs) -> list:
-    return [tx.hash for tx in txs if tx.verify_signature()]
+    return [sig_key(tx) for tx in txs if tx.verify_signature()]
 
 
 class Genesis:
@@ -253,18 +262,19 @@ class Blockchain:
     def verify_tx_sig(self, tx: Transaction) -> bool:
         """Signature check with a cache: a tx verified on entering the mempool
         is not verified a second time when it shows up in a block."""
-        if tx.hash in self.sig_cache:
+        key = sig_key(tx)
+        if key in self.sig_cache:
             return True
         if not tx.verify_signature():
             return False
         if len(self.sig_cache) > 500_000:
             self.sig_cache.clear()
-        self.sig_cache.add(tx.hash)
+        self.sig_cache.add(key)
         return True
 
     def warm_sig_cache(self, txs) -> None:
         """Verify many signatures at once on all cores; valid ones enter the cache."""
-        todo = [tx for tx in txs if tx.hash not in self.sig_cache]
+        todo = [tx for tx in txs if sig_key(tx) not in self.sig_cache]
         if len(todo) < 2 * _VERIFY_CHUNK:
             return   # too few to be worth dispatching; verify_tx_sig handles them
         chunks = [todo[i:i + _VERIFY_CHUNK] for i in range(0, len(todo), _VERIFY_CHUNK)]

@@ -1,0 +1,96 @@
+# REGAM Blockchain — revue de sécurité interne
+
+Auteur : Aziz Mernissi
+
+Revue faite en interne, sans auditeur extérieur, le 5 décembre 2026, sur la version 0.9
+(post-quantique), le jour du lancement du mainnet à trois validateurs. Chaque attaque trouvée
+est rejouée par un test dans `tests/test_security.py` : si une attaque redevient possible, la
+suite de tests échoue.
+
+## Ce qui a été relu
+
+| Partie | Fichiers | Verdict |
+|---|---|---|
+| Consensus et finalité | `chain.py`, `consensus.py`, `node.py`, `driver.py`, `block.py` | 1 faille grave, corrigée |
+| Transactions, soldes, dépôts, émission | `transaction.py`, `state.py`, `mempool.py`, `config.py` | rien trouvé |
+| Signatures et hachage | `crypto.py`, `polw.py` | rien trouvé |
+| Réseau et API | `p2p.py`, `service.py`, `rpc.py`, `guard.py`, Caddy | 1 faille moyenne, corrigée |
+| Exploitation | serveurs, clés, fonds | 1 risque grave, à traiter (voir plus bas) |
+
+## Failles corrigées
+
+### 1. Signature falsifiée acceptée grâce au cache (grave)
+
+**Le problème.** Un nœud garde en mémoire les transactions dont il a déjà vérifié la
+signature, pour ne pas la vérifier deux fois. La clé de ce cache était l'identifiant de la
+transaction, qui ne contient pas la signature (c'est voulu : un identifiant ne doit pas pouvoir
+changer quand on modifie la signature). Un validateur malveillant, quand c'était son tour de
+proposer, pouvait donc copier une transaction connue de tous, remplacer sa signature par
+n'importe quoi, et la mettre dans son bloc. Les autres validateurs, qui avaient la vraie
+transaction en cache, acceptaient le bloc. Mais un nœud qui relit la chaîne depuis son disque
+(après un redémarrage, ou un nouveau nœud) vérifie toutes les signatures sans cache : il
+refusait ce bloc et ne pouvait plus démarrer. Un seul validateur malveillant pouvait ainsi
+rendre la chaîne impossible à redémarrer.
+
+**La correction.** Le cache retient la transaction **et** sa signature
+(`chain.sig_key`). Une signature différente n'est jamais considérée comme déjà vérifiée.
+
+**Le test.** `test_block_with_a_forged_signature_is_refused_even_if_the_tx_is_known` :
+il échoue sur l'ancien code, il passe sur le nouveau.
+
+### 2. Signatures fausses envoyées en masse (moyenne)
+
+**Le problème.** Vérifier une signature post-quantique (ML-DSA-65) coûte du calcul. Un pair
+pouvait envoyer des transactions, des votes ou des propositions dont la signature est fausse :
+le nœud les vérifiait, les jetait, et gardait la connexion. Sans limite de nombre, c'est une
+façon d'occuper le processeur d'un validateur.
+
+**La correction.** Un nœud honnête ne relaie que ce qu'il a vérifié. Une signature qui échoue
+sous la clé même de son auteur est donc forcément fabriquée : la connexion est coupée et
+l'adresse reçoit des points de mauvaise conduite (bannie à 100 points, voir `guard.py`). Les
+votes simplement en retard, ou d'un autre tour, ne sont jamais punis.
+
+**Les tests.** `test_peer_sending_forged_transactions_is_cut_off`,
+`test_peer_sending_a_forged_vote_is_cut_off_but_late_votes_are_not`.
+
+## Vérifié, sans faille trouvée
+
+- **Finalité** : un bloc n'est écrit qu'avec plus des deux tiers des voix signées
+  (`verify_commit`) ; la synchronisation depuis un pair passe par la même vérification.
+- **Double vote** : un validateur ne signe jamais deux votes différents pour la même hauteur,
+  le même tour et la même étape, même après un redémarrage (`sign_state.json`) ; un double vote
+  observé devient une preuve qui brûle son dépôt.
+- **Rejeu de transactions** : identifiant de chaîne signé, compteur (nonce) strictement
+  croissant, comptes jamais effacés une fois utilisés.
+- **Monnaie** : toutes les vérifications ont lieu avant toute modification ; montants entiers,
+  bornés ; émission plafonnée par la réserve de minage ; fonds bloqués (équipe, écosystème)
+  impossibles à dépenser ou à déposer avant leur date.
+- **Arbres de Merkle** : un nœud impair est remonté, jamais dupliqué (pas de faille du type
+  CVE-2012-2459 de Bitcoin).
+- **Blocs** : le bloc s'engage sur les signatures des transactions (racine des transactions) ;
+  un bloc ne peut pas arriver moins de 2 secondes après le précédent.
+- **API publique** : en lecture seule derrière Caddy (`POST` refusé), débit limité par client.
+
+## Risques connus, non corrigés par du code
+
+1. **Clés des fonds sur un serveur (grave, à traiter maintenant).** La création du mainnet a
+   laissé les clés des fonds (communauté, écosystème, équipe, réserve, 400 millions de REGAM)
+   sur le serveur de Boston, dans `/root/regam-mainnet`. Il faut les copier hors ligne (clé USB,
+   deux copies) et les effacer du serveur.
+2. **Trois validateurs, un seul exploitant.** Les trois doivent tourner pour que la chaîne
+   avance ; un quatrième permettra d'en perdre un. Tant qu'une seule personne tient tous les
+   serveurs, la chaîne n'est pas décentralisée.
+3. **Clés des validateurs en clair sur disque** (lisibles par l'utilisateur `regam` seul).
+   Quiconque prend le contrôle d'un serveur peut voter à sa place.
+4. **Découverte des pairs sans réputation.** Un attaquant qui annonce beaucoup d'adresses peut
+   occuper les connexions sortantes d'un nouveau nœud ; les pairs écrits dans `config.json`
+   restent toujours connectés, ce qui protège les validateurs.
+5. **Le proposeur du bloc suivant est connu un bloc à l'avance**, et le dernier proposeur
+   d'une époque peut influencer la graine du tirage du comité.
+6. **Revue interne seulement.** Ceux qui ont écrit le code l'ont relu. Une relecture séparée
+   par d'autres (ChatGPT et Gemini dans la REGAM Genius Room, puis une prime aux failles
+   ouverte à la communauté) réduira les angles morts.
+
+## Signaler une faille
+
+Écrire à contact@pay212.online, sans publier la faille avant sa correction.

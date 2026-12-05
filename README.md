@@ -61,7 +61,7 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 108 tests (dont une partie sur de vrais nœuds en localhost)
+python -m pytest            # 112 tests (dont une partie sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
@@ -483,7 +483,7 @@ regam/
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus
 simulations/      simulateur du comité : blocage, falsification, coût d'une attaque
 deploy/           installation sur serveur (scripts + services systemd)
-tests/            108 tests
+tests/            112 tests
 ```
 
 Vie d'un bloc : le proposeur du tour (tiré au sort dans le comité) assemble le bloc →
@@ -589,7 +589,7 @@ qu'un réseau réel atteindra.
   X25519 (elles authentifient une connexion, elles ne signent ni bloc ni transaction), et
   chaque transaction transporte encore sa clé publique de 1 953 octets. Voir le chapitre 17 du
   white paper.
-- **Aucun audit de sécurité.** Ne pas y placer de valeur réelle en l'état.
+- **Revue de sécurité interne** (décembre 2026, voir [SECURITY.md](SECURITY.md)) : deux failles corrigées, risques restants listés. Pas d'audit extérieur.
 
 ## Suite
 
