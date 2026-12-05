@@ -59,7 +59,7 @@ prepare() {
         die "installe pip pour python3 puis relance"
       fi
     fi
-    python3 -m pip install -q --upgrade --break-system-packages 'cryptography>=48' 2>/dev/null \
+    python3 -m pip install -q --upgrade --ignore-installed --break-system-packages 'cryptography>=48' \
       || python3 -m pip install -q --upgrade 'cryptography>=48' \
       || die "impossible d'installer cryptography 48 ou plus"
     python3 -c "$CHECK" || die "cryptography est installe mais ML-DSA / ML-KEM restent indisponibles"
