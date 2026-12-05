@@ -188,7 +188,9 @@ class RpcServer:
                 "pending_nonce": node.mempool.pending_nonce(addr),
                 "fee": str(p.base_fee * p.max_fee_multiplier),
             }
-        if method == "GET" and len(parts) == 2 and parts[0] == "block":
+        # "/h/<height>" is the same as "/block/<height>", for the live page: some content
+        # filters block every address that holds the word "block".
+        if method == "GET" and len(parts) == 2 and parts[0] in ("block", "h"):
             height = int(parts[1])
             if not 1 <= height <= chain.height:
                 return 404, {"error": "no such block"}

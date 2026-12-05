@@ -271,6 +271,7 @@ def test_late_votes_are_recorded_and_a_silent_validator_is_put_aside(tmp_path):
             assert carried.count(4) >= len(carried) // 2, carried
             assert all(chain.state.committed(k.address).strikes == 0 for k in vkeys)
             status, blk = await http(port, "/block/5")
+            assert (await http(port, "/h/5"))[1] == blk
             assert len(blk["signers"]) == len(Block.decode(chain.store.get(6)[0]).votes)
 
             # one validator stops: after 8 blocks without its vote it is put aside, at once

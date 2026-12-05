@@ -136,7 +136,11 @@ async function tick() {
       st.shards + ' · genèse ' + st.genesis_hash;
     const wanted = [];
     for (let h = st.height; h > Math.max(0, st.height - KEEP); h--) if (!blocks.has(h)) wanted.push(h);
-    const fresh = await Promise.all(wanted.map(h => fetch('/block/' + h).then(r => r.ok ? r.json() : null)));
+    // '/h/' and not '/block/': some ad and threat filters block every address holding the
+    // word "block", and the page would lose its list of blocks. A block that fails to load
+    // is fetched again at the next second; it does not make the node look unreachable.
+    const fresh = await Promise.all(wanted.map(h =>
+      fetch('/h/' + h).then(r => r.ok ? r.json() : null).catch(() => null)));
     for (const b of fresh) if (b) blocks.set(b.height, b);
     if (fresh.some(Boolean)) draw();
     const top = blocks.get(st.height);
