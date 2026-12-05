@@ -11,7 +11,15 @@ Layers, bottom to top:
 Who may connect:
   - a dialled peer can be pinned to its node key ("key@host:port"): a server that
     answers with another key is dropped, which defeats man-in-the-middle attacks;
-  - `allowed` (optional) restricts every connection to a list of node keys.
+  - `allowed` (optional) restricts every connection to a list of node keys;
+  - an address that floods, sends invalid messages or stalls handshakes is banned
+    for a while (guard.py). Addresses of configured peers and loopback are never banned.
+
+Peer discovery (version 0.9): nodes exchange addresses with GET_PEERS / PEERS.
+Every address is learned together with the node key that must answer there, so a
+false address costs the liar nothing but costs the victim only one failed dial.
+A node keeps dialling learned addresses until it has `target_peers` peers, and
+saves its address book in `peers.json` so it finds the network again after a restart.
 
 Encryption protects the link. It is not what protects the ledger: every
 transaction, vote and block is still verified by signature on arrival.
@@ -19,14 +27,40 @@ transaction, vote and block is still verified by signature on arrival.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import json
+import os
+import random
+import re
+import time
 
+from .codec import CodecError, Reader, Writer
+from .guard import (FAULT_BAD_HANDSHAKE, FAULT_BAD_MESSAGE, FAULT_FLOOD, Guard, TokenBucket,
+                    is_loopback)
 from .noise import TAG_LEN, MAX_MESSAGE, NoiseXX, public_bytes
 
-MSG_HELLO, MSG_STATUS, MSG_TX, MSG_PROPOSAL, MSG_VOTE, MSG_GET_BLOCKS, MSG_BLOCKS = range(1, 8)
+(MSG_HELLO, MSG_STATUS, MSG_TX, MSG_PROPOSAL, MSG_VOTE, MSG_GET_BLOCKS, MSG_BLOCKS,
+ MSG_GET_PEERS, MSG_PEERS) = range(1, 10)
 MAX_FRAME = 32 * 1024 * 1024
 RECORD = MAX_MESSAGE - TAG_LEN     # plaintext bytes per encrypted record
 HANDSHAKE_TIMEOUT = 5.0
 _ERRORS = (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, OSError, ValueError)
+
+# Per-connection limits. Generous for an honest node (a full block every 2 seconds,
+# a committee of 201 voting, catching up 8 MiB at a time), fatal for a flood.
+MSG_RATE, MSG_BURST = 3_000, 12_000           # messages per second
+BYTE_RATE, BYTE_BURST = 8 << 20, 80 << 20     # bytes per second
+CONN_RATE, CONN_BURST = 2, 10                 # new connections per second from one address
+MAX_PER_IP = 8                                # live connections from one address
+
+# Peer discovery
+MAX_BOOK = 1_000                  # addresses kept
+PEERS_PER_REPLY = 32
+MAX_PEERS_IN = 64                 # addresses read from one PEERS message
+GET_PEERS_EVERY = 60.0            # seconds between two address requests to the network
+ANSWER_EVERY = 10.0               # a peer gets at most one answer per this many seconds
+FORGET_AFTER = 7 * 86_400         # an address not confirmed for a week is dropped
+_HOSTNAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 
 
 class Peer:
@@ -40,6 +74,13 @@ class Peer:
         self._tx = None
         self._rx = None
         self._buf = bytearray()
+        try:
+            self.ip = str(writer.get_extra_info("peername")[0])
+        except Exception:
+            self.ip = "?"
+        self.msgs = TokenBucket(MSG_RATE, MSG_BURST)
+        self.bytes = TokenBucket(BYTE_RATE, BYTE_BURST)
+        self.answered_at = -ANSWER_EVERY
 
     # ------------------------------------------------------------- raw (handshake)
     def write_raw(self, message: bytes) -> None:
@@ -91,9 +132,54 @@ class Peer:
                 pass
 
 
+def valid_host(host: str) -> bool:
+    if not host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(_HOSTNAME.match(host))
+
+
+def _local_only(host: str) -> bool:
+    """An address that only means something inside one machine or one private network."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host.lower() == "localhost"
+    return (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified
+            or ip.is_multicast or ip.is_reserved)
+
+
+def encode_peers(entries) -> bytes:
+    """entries: (node key, host, port)."""
+    entries = list(entries)
+    w = Writer().u32(len(entries))
+    for node_id, host, port in entries:
+        w.raw(node_id).var(host.encode()).u32(port)
+    return w.done()
+
+
+def decode_peers(payload: bytes) -> list[tuple[bytes, str, int]]:
+    r = Reader(payload)
+    n = r.u32()
+    if n > MAX_PEERS_IN:
+        raise CodecError("too many addresses")
+    out = []
+    for _ in range(n):
+        node_id, host, port = r.raw(32), r.var(253).decode("ascii"), r.u32()
+        out.append((node_id, host, port))
+    r.end()
+    return out
+
+
 class P2P:
     def __init__(self, service, host: str, port: int, static_key, prologue: bytes,
-                 allowed=None, max_conns: int = 64, redial: float = 1.0) -> None:
+                 allowed=None, max_conns: int = 64, redial: float = 1.0,
+                 public_addr: tuple[str, int] | None = None, book_path: str | None = None,
+                 target_peers: int = 8, discover: bool = True, discover_every: float = 5.0,
+                 guard: Guard | None = None) -> None:
         self.service = service
         self.host = host
         self.port = port
@@ -103,16 +189,32 @@ class P2P:
         self.allowed = set(allowed) if allowed else None
         self.max_conns = max_conns
         self.redial = redial
+        self.public_addr = public_addr          # where other nodes can reach us, if anywhere
+        self.book_path = book_path
+        self.target_peers = target_peers
+        self.discover = discover
+        self.discover_every = discover_every
+        self.guard = guard or Guard()
         self.peers: dict[bytes, list[Peer]] = {}   # node key -> live connections
+        self.book: dict[bytes, dict] = {}          # node key -> {"host", "port", "seen", "fails", "next"}
+        self._pinned: set[bytes] = set()           # configured peers: dialled for ever
+        self._dialing: set[bytes] = set()
         self._conns: set[Peer] = set()
         self._tasks: set[asyncio.Task] = set()
         self._server = None
+        self._asked_at = 0.0
+        self._saved_at = 0.0
+        self._load_book()
 
+    # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._accept, self.host, self.port)
         self.port = self._server.sockets[0].getsockname()[1]
+        if self.discover:
+            self._spawn(self._discover_loop())
 
     async def stop(self) -> None:
+        self.save_book()
         for task in self._tasks:
             task.cancel()
         for peer in list(self._conns):
@@ -122,9 +224,20 @@ class P2P:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         await asyncio.sleep(0)
 
-    def add_peer(self, host: str, port: int, node_key: bytes | None = None) -> None:
-        task = asyncio.get_running_loop().create_task(self._dial_loop(host, port, node_key))
+    def _spawn(self, coro) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
         self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def add_peer(self, host: str, port: int, node_key: bytes | None = None) -> None:
+        """A configured peer: dialled again and again, never banned."""
+        self.guard.trusted.add(host)
+        if node_key is not None:
+            self._pinned.add(node_key)
+            if valid_host(host) and node_key not in self.book:   # shared with the network
+                self.book[node_key] = {"host": host, "port": port, "seen": time.time(),
+                                       "fails": 0, "next": 0.0}
+        self._spawn(self._dial_loop(host, port, node_key))
 
     def peer_count(self) -> int:
         return len(self.peers)
@@ -135,21 +248,30 @@ class P2P:
             if node_id != skip:
                 conns[0].send(mtype, payload)
 
+    # ---------------------------------------------------------------- connections
     async def _accept(self, reader, writer) -> None:
-        if len(self._conns) >= self.max_conns:
+        peer = Peer(reader, writer, False)
+        same_ip = sum(1 for c in self._conns if c.ip == peer.ip)
+        if (len(self._conns) >= self.max_conns or self.guard.is_banned(peer.ip)
+                or not self.guard.allow(peer.ip, "conn", CONN_RATE, CONN_BURST)
+                or (same_ip >= MAX_PER_IP and not self.guard.exempt(peer.ip))):
             writer.close()
             return
-        await self._run(Peer(reader, writer, False), None)
+        await self._run(peer, None)
 
     async def _dial_loop(self, host: str, port: int, node_key: bytes | None) -> None:
         while True:
-            try:
-                reader, writer = await asyncio.open_connection(host, port)
-            except OSError:
-                pass
-            else:
-                await self._run(Peer(reader, writer, True), node_key)
+            await self._dial_once(host, port, node_key)
             await asyncio.sleep(self.redial)
+
+    async def _dial_once(self, host: str, port: int, node_key: bytes | None) -> bool:
+        """One connection attempt; returns once it is closed. True if it got through."""
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port),
+                                                    HANDSHAKE_TIMEOUT)
+        except (OSError, asyncio.TimeoutError, ValueError):
+            return False
+        return await self._run(Peer(reader, writer, True), node_key)
 
     async def _handshake(self, peer: Peer, expected: bytes | None) -> bool:
         hs = NoiseXX(peer.outbound, self.static_key, self.prologue)
@@ -171,22 +293,43 @@ class P2P:
         peer.node_id, peer._tx, peer._rx = remote, hs.send_cipher, hs.recv_cipher
         return True
 
-    async def _run(self, peer: Peer, expected: bytes | None) -> None:
+    async def _run(self, peer: Peer, expected: bytes | None) -> bool:
         self._conns.add(peer)
         registered = False
         try:
-            if not await asyncio.wait_for(self._handshake(peer, expected), HANDSHAKE_TIMEOUT):
-                return
+            try:
+                ok = await asyncio.wait_for(self._handshake(peer, expected), HANDSHAKE_TIMEOUT)
+            except _ERRORS:
+                if not peer.outbound:      # garbage or a stalled handshake
+                    self.guard.fault(peer.ip, FAULT_BAD_HANDSHAKE, "poignée de main ratée")
+                return False
+            if not ok:
+                return False
             peer.send(MSG_HELLO, self.service.hello_payload())
             mtype, payload = await asyncio.wait_for(peer.read(), HANDSHAKE_TIMEOUT)
             if mtype != MSG_HELLO or not self.service.check_hello(peer, payload):
-                return
+                return False
             self.peers.setdefault(peer.node_id, []).append(peer)
             registered = True
+            self._confirm(peer)
             self.service.on_peer(peer)
+            if self.discover:
+                peer.send(MSG_GET_PEERS, b"")
             while True:
                 mtype, payload = await peer.read()
-                self.service.on_message(peer, mtype, payload)
+                if not (peer.msgs.take() and peer.bytes.take(len(payload) + 5)):
+                    self.guard.fault(peer.ip, FAULT_FLOOD, "trop de messages")
+                    return True
+                try:
+                    if mtype == MSG_GET_PEERS:
+                        self._answer_peers(peer)
+                    elif mtype == MSG_PEERS:
+                        self._learn(peer, payload)
+                    else:
+                        self.service.on_message(peer, mtype, payload)
+                except (ValueError, UnicodeError) as e:
+                    self.guard.fault(peer.ip, FAULT_BAD_MESSAGE, str(e)[:80])
+                    return True
         except _ERRORS:
             pass
         finally:
@@ -198,3 +341,120 @@ class P2P:
                     conns.remove(peer)
                 if not conns:
                     self.peers.pop(peer.node_id, None)
+        return registered
+
+    # ------------------------------------------------------------- peer discovery
+    def _confirm(self, peer: Peer) -> None:
+        """A dialled address answered with the right key: it is known good."""
+        entry = self.book.get(peer.node_id)
+        if entry is not None and peer.outbound:
+            entry.update(seen=time.time(), fails=0, next=0.0)
+
+    def _answer_peers(self, peer: Peer) -> None:
+        now = time.monotonic()
+        if now - peer.answered_at < ANSWER_EVERY:
+            return                                  # asked too often: ignored, not punished
+        peer.answered_at = now
+        horizon = time.time() - FORGET_AFTER
+        local_asker = _local_only(peer.ip)
+        entries = [(k, e["host"], e["port"]) for k, e in self.book.items()
+                   if k != peer.node_id and e["seen"] > horizon and e["fails"] < 3
+                   and (local_asker or not _local_only(e["host"]))]
+        random.shuffle(entries)
+        entries = entries[:PEERS_PER_REPLY - 1]
+        if self.public_addr is not None:
+            entries.insert(0, (self.node_id, self.public_addr[0], self.public_addr[1]))
+        peer.send(MSG_PEERS, encode_peers(entries))
+
+    def _learn(self, peer: Peer, payload: bytes) -> int:
+        """Addresses sent by a peer. Returns how many were new."""
+        new = 0
+        local_sender = _local_only(peer.ip)
+        for node_id, host, port in decode_peers(payload):
+            if node_id == self.node_id or not 1 <= port <= 65535 or not valid_host(host):
+                continue
+            if _local_only(host) and not local_sender:
+                continue        # a stranger pointing us at our own machine or private network
+            entry = self.book.get(node_id)
+            if entry is None:
+                if len(self.book) >= MAX_BOOK:
+                    oldest = min(self.book, key=lambda k: self.book[k]["seen"])
+                    del self.book[oldest]
+                self.book[node_id] = {"host": host, "port": port, "seen": time.time(),
+                                      "fails": 0, "next": 0.0}
+                new += 1
+            elif node_id == peer.node_id or entry["fails"] >= 3:
+                # the node announcing itself, or an address that kept failing: take the new one
+                entry.update(host=host, port=port)
+        return new
+
+    async def _discover_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self.discover_every)
+            try:
+                self._discover_step()
+            except Exception:
+                pass
+
+    def _discover_step(self) -> None:
+        now = time.monotonic()
+        if self.peers and now - self._asked_at > GET_PEERS_EVERY:
+            self._asked_at = now
+            conns = random.choice(list(self.peers.values()))
+            conns[0].send(MSG_GET_PEERS, b"")
+        if now - self._saved_at > 60:
+            self.save_book()
+        missing = self.target_peers - len(self.peers)
+        if missing <= 0:
+            return
+        horizon = time.time() - FORGET_AFTER
+        for k in [k for k, e in self.book.items() if e["seen"] < horizon]:
+            del self.book[k]
+        candidates = [k for k, e in self.book.items()
+                      if k not in self.peers and k not in self._dialing and k not in self._pinned
+                      and e["next"] <= now and not self.guard.is_banned(e["host"])
+                      and (self.allowed is None or k in self.allowed)]
+        random.shuffle(candidates)
+        for node_id in candidates[:missing]:
+            self._dialing.add(node_id)
+            self._spawn(self._dial_learned(node_id))
+
+    async def _dial_learned(self, node_id: bytes) -> None:
+        entry = self.book.get(node_id)
+        try:
+            if entry is None:
+                return
+            if not await self._dial_once(entry["host"], entry["port"], node_id):
+                entry["fails"] += 1
+                # back off: 30 s, 1 min, 2 min … up to an hour
+                entry["next"] = time.monotonic() + min(3600.0, 30.0 * 2 ** (entry["fails"] - 1))
+        finally:
+            self._dialing.discard(node_id)
+
+    def _load_book(self) -> None:
+        if not self.book_path or not os.path.exists(self.book_path):
+            return
+        try:
+            with open(self.book_path) as f:
+                data = json.load(f)
+            for key, e in data.items():
+                node_id = bytes.fromhex(key)
+                if len(node_id) == 32 and valid_host(e["host"]) and 1 <= int(e["port"]) <= 65535:
+                    self.book[node_id] = {"host": e["host"], "port": int(e["port"]),
+                                          "seen": float(e.get("seen", 0)), "fails": 0, "next": 0.0}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            self.book = {}     # a damaged file only costs the learned addresses
+
+    def save_book(self) -> None:
+        self._saved_at = time.monotonic()
+        if not self.book_path:
+            return
+        data = {k.hex(): {"host": e["host"], "port": e["port"], "seen": round(e["seen"])}
+                for k, e in self.book.items()}
+        tmp = self.book_path + ".tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump(data, f, indent=1)
+            os.replace(tmp, self.book_path)
+        except OSError:
+            pass

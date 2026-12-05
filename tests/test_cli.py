@@ -298,3 +298,54 @@ def test_validators_split_between_two_servers(tmp_path, procs):
     regam("init", "--dir", other, "--base-port", str(base2), "--remote", "2", "--code", code)
     assert json.load(open(os.path.join(other, "genesis.json")))["validators"][2]["pubkey"] \
         != wanted[2]
+
+
+def test_genesis_ceremony_keys_created_on_each_server(tmp_path, procs):
+    """Version 0.9: each validator makes its own key; only signed public candidatures
+    travel; the genesis is built from them and each server starts with its own key."""
+    base = free_base_port(8)
+    homes, lines = [], []
+    for i in range(4):
+        home = str(tmp_path / f"serveur{i + 1}")
+        out = regam("candidate", "--home", home, "--host", "127.0.0.1", "--name", f"srv-{i + 1}",
+                    "--p2p-port", str(base + 2 * i), "--rpc-port", str(base + 2 * i + 1)).stdout
+        lines.append(out.strip().splitlines()[-1])
+        homes.append(home)
+        with open(os.path.join(home, "key.json")) as f:
+            private = json.load(f)["private_key"]
+        assert private not in lines[-1]                       # nothing secret in a candidature
+    # running it again prints the same candidature and keeps the key
+    assert regam("candidate", "--home", homes[0]).stdout.strip().splitlines()[-1] == lines[0]
+
+    cands = tmp_path / "candidatures.txt"
+    # a candidature whose address was changed after signing is refused
+    import base64
+    raw = json.loads(base64.urlsafe_b64decode(lines[0].split(":", 1)[1]))
+    raw["addr"] = "127.0.0.1:1"
+    forged = "regam-candidat:" + base64.urlsafe_b64encode(json.dumps(raw).encode()).decode()
+    cands.write_text("\n".join([forged] + lines[1:]) + "\n")
+    out = regam("init", "--dir", str(tmp_path / "net0"), "--candidatures", str(cands), check=False)
+    assert out.returncode != 0 and "signature invalide" in out.stderr
+
+    cands.write_text("# serveurs du réseau\n" + "\n".join(lines) + "\n")
+    out = regam("init", "--dir", str(tmp_path / "net"), "--candidatures", str(cands),
+                "--block-time-ms", "300", "--epoch-blocks", "40", "--puzzle-bits", "2").stdout
+    assert "4 validateurs" in out and "srv-3" in out
+    assert not any(n.startswith("node") for n in os.listdir(tmp_path / "net"))   # no keys made here
+    token = (tmp_path / "net" / "invitation.txt").read_text().strip()
+
+    # a server whose key is not in the genesis is refused
+    stranger = str(tmp_path / "intrus")
+    regam("candidate", "--home", stranger, "--host", "127.0.0.1", "--p2p-port", "1")
+    out = regam("join", "--home", stranger, "--token", token, check=False)
+    assert out.returncode != 0 and "pas dans cette genèse" in out.stderr
+
+    for home in homes:
+        assert "Validateur prêt" in regam("join", "--home", home, "--token", token).stdout
+        start_node(procs, home)
+    status = lambda: json.loads(get(base + 1, "/status")[2])
+    wait_for(lambda: status()["height"] >= 5 and status()["peers"] == 3, timeout=60)
+    st = status()
+    assert st["is_validator"] and st["validators"] == 4
+    peers = json.loads(get(base + 1, "/peers")[2])
+    assert peers["public_address"] == f"127.0.0.1:{base}" and len(peers["connected"]) == 3

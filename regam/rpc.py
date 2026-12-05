@@ -7,7 +7,11 @@
   GET  /invite                 the invitation another server needs to join (if one was saved)
   GET  /mining/<address>       the puzzle a light miner must solve this epoch
   GET  /block/<height>         block header, transaction ids, finality signatures
+  GET  /peers                  connected peers, known addresses, banned addresses (counts)
   POST /tx  {"tx": "<hex>"}    submit a signed transaction
+
+Each client address is rate limited (HTTP 429 beyond it). Behind a reverse proxy on
+the same machine (Caddy), the client is the last address of X-Forwarded-For.
 
 Amounts are strings in the smallest unit, so JavaScript clients lose no precision.
 
@@ -23,6 +27,7 @@ import os
 from .block import Block, Commit
 from .config import block_reward, epoch_of
 from .crypto import format_address, parse_address
+from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from .transaction import TICKET, Transaction, TxError
@@ -30,12 +35,21 @@ from .webpage import STATUS_PAGE
 
 MAX_BODY = 1 << 20
 MAX_CONNECTIONS = 200
-_REASONS = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found"}
+_REASONS = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
+            429: "Too Many Requests"}
+READ_RATE, READ_BURST = 20, 60      # requests per second and per client
+TX_RATE, TX_BURST = 10, 50          # transactions per second and per client
+
+
+class _Limited(Exception):
+    pass
 
 
 class RpcServer:
-    def __init__(self, service, host: str, port: int, allow_tx: bool = True) -> None:
+    def __init__(self, service, host: str, port: int, allow_tx: bool = True,
+                 guard: Guard | None = None) -> None:
         self.service = service
+        self.guard = guard or Guard()
         self.host = host
         self.port = port
         self.allow_tx = allow_tx
@@ -75,6 +89,13 @@ class RpcServer:
                 raise ValueError("body too large")
             body = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""
             path = path.split("?")[0]
+            client = self._client(writer, lines)
+            if self.guard.is_banned(client):
+                raise _Limited()
+            kind, rate, burst = (("tx", TX_RATE, TX_BURST) if method == "POST"
+                                 else ("read", READ_RATE, READ_BURST))
+            if not self.guard.allow(client, "rpc-" + kind, rate, burst):
+                raise _Limited()
             if method == "GET" and path == "/":
                 status, result, ctype = 200, STATUS_PAGE, "text/html; charset=utf-8"
             else:
@@ -84,6 +105,8 @@ class RpcServer:
             status, result = 400, {"error": str(e) or "bad request"}
         except MempoolError as e:
             status, result = 400, {"error": str(e)}
+        except _Limited:
+            status, result = 429, {"error": "too many requests, slow down"}
         try:
             payload = (result if isinstance(result, str) else json.dumps(result)).encode()
             writer.write(f"HTTP/1.1 {status} {_REASONS[status]}\r\nContent-Type: {ctype}\r\n"
@@ -94,6 +117,19 @@ class RpcServer:
             pass
         finally:
             writer.close()
+
+    @staticmethod
+    def _client(writer, lines) -> str:
+        try:
+            ip = str(writer.get_extra_info("peername")[0])
+        except Exception:
+            return "?"
+        if is_loopback(ip):   # a local reverse proxy: the client is the address it saw
+            for line in lines[1:]:
+                name, _, value = line.partition(":")
+                if name.strip().lower() == "x-forwarded-for" and value.strip():
+                    return value.split(",")[-1].strip()
+        return ip
 
     def _route(self, method: str, path: str, body: bytes):
         node = self.service.node
@@ -118,6 +154,7 @@ class RpcServer:
                                 if chain.state.committed(a).barred_until > scalars["epoch"]),
                 "is_validator": node.is_validator,
                 "peers": self.service.p2p.peer_count(),
+                "known_addresses": len(self.service.p2p.book),
                 "mempool": len(node.mempool),
                 "total_supply": str(scalars["total_supply"]),
                 "burned": str(scalars["burned"]),
@@ -159,6 +196,17 @@ class RpcServer:
                  "until_epoch": chain.state.committed(a).barred_until}
                 for a in sorted(scalars["committee"])
                 if chain.state.committed(a).barred_until > scalars["epoch"]]}
+        if method == "GET" and parts == ["peers"]:
+            p2p = self.service.p2p
+            return 200, {
+                "node_id": p2p.node_id.hex(),
+                "public_address": (f"{p2p.public_addr[0]}:{p2p.public_addr[1]}"
+                                   if p2p.public_addr else None),
+                "connected": sorted(k.hex() for k in p2p.peers),
+                "known_addresses": len(p2p.book),
+                "target": p2p.target_peers,
+                "banned": len(p2p.guard.banned()),
+            }
         if method == "GET" and parts == ["invite"]:
             # Saved by "regam invite --save": genesis and peers, nothing secret. It lets
             # another server join with the address of this node alone.

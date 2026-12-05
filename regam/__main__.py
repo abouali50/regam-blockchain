@@ -2,6 +2,7 @@
 
   demo, bench, shards         essais locaux, sans réseau
   init, node, invite, join    créer un réseau, lancer un nœud, relier une autre machine
+  candidate                   clé d'un validateur créée sur son serveur (genèse à plusieurs)
   code, adopt                 répartir les validateurs d'un réseau sur deux serveurs
   keygen, status, balance     clés et consultation
   send, stake, unstake, mine  envoyer des REGAM, déposer, retirer, miner un ticket
@@ -32,7 +33,7 @@ from . import noise, polw
 from .block import PREVOTE
 from .config import YEAR_BLOCKS, block_reward
 from .consensus import make_vote
-from .crypto import h
+from .crypto import PUB_LEN, address_from_pub, h, verify
 from .driver import Timing
 from .executor import parallelism
 from .multishard import ShardedNetwork, keys_on_shard, run_load, try_submit
@@ -445,7 +446,8 @@ def _rpc(url: str, path: str, body=None):
 def init(directory: str, n: int, host: str, base_port: int, listen: str | None = None,
          public_status: bool = False, block_time_ms: int | None = None,
          epoch_blocks: int | None = None, puzzle_bits: int | None = None,
-         remote: int = 0, code: str | None = None) -> None:
+         remote: int = 0, code: str | None = None,
+         candidates_path: str | None = None) -> None:
     """Create a network with the distribution of the white paper (chapter 6).
 
     `host` is the address nodes use to reach each other, `listen` the address
@@ -457,6 +459,9 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
     when that server runs them ("regam adopt")."""
     if os.path.exists(os.path.join(directory, "genesis.json")):
         raise SystemExit(f"{directory} contient déjà un réseau ; choisis un autre dossier")
+    candidates = read_candidatures(candidates_path) if candidates_path else None
+    if candidates is not None:     # every validator runs on its own server, with its own keys
+        n, remote = len(candidates), 0
     if n < 1:
         raise SystemExit("il faut au moins un validateur")
     if not 0 <= remote < n:
@@ -470,8 +475,12 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
     params = Params(committee_min=min(n, Params.committee_min), **extra)
     born = int(time.time() * 1000)
     local = n - remote
-    vkeys = [KeyPair.generate() for _ in range(local)] + \
-            [remote_key(code, born, j + 1) for j in range(remote)]
+    if candidates is not None:
+        local = 0
+        vkeys = [_PublicKeyOnly(c["validator"]) for c in candidates]
+    else:
+        vkeys = [KeyPair.generate() for _ in range(local)] + \
+                [remote_key(code, born, j + 1) for j in range(remote)]
     faucet, eco, team, reserve = (KeyPair.generate() for _ in range(4))
     deposit, liquid = 10 * params.min_deposit, 10 * UNIT
     million = 1_000_000 * UNIT
@@ -490,7 +499,8 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
     vesting = {eco.address: (0, 4 * YEAR_BLOCKS), team.address: (YEAR_BLOCKS, 5 * YEAR_BLOCKS)}
     for i, kp in enumerate(vkeys):
         balances[kp.address] = liquid
-        labels[kp.address] = f"validateur {i + 1} : frais de fonctionnement (pris sur la réserve)"
+        who = f"validateur {i + 1}" + (f" ({candidates[i]['name']})" if candidates else "")
+        labels[kp.address] = f"{who} : frais de fonctionnement (pris sur la réserve)"
     genesis = Genesis(params, born, balances,
                       [(k.public, deposit) for k in vkeys], vesting, labels)
     genesis.build_state()   # refuses a distribution that breaks the rules
@@ -518,8 +528,13 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
                       if j != i],
             "allowed_peers": [],
         }
+        if host != "127.0.0.1":   # reachable from outside: announced to the other nodes
+            config["public_addr"] = f"{host}:{base_port + 2 * i}"
         with open(os.path.join(home, "config.json"), "w") as f:
             json.dump(config, f, indent=2)
+    if candidates is not None:
+        _ceremony_done(directory, genesis, candidates)
+        return
     print(f"Réseau créé dans {directory}/ : genesis.json, node1 … node{local}")
     if remote:
         print(f"Validateurs {local + 1} à {n} : laissés au second serveur, qui les lance avec "
@@ -539,6 +554,126 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
         print(f"Envoi de transactions (nœud 2)      : http://127.0.0.1:{base_port + 3}")
     else:
         print(f"RPC du nœud 1      :  http://127.0.0.1:{base_port + 1}")
+
+
+
+# ------------------------------------------------------------------ genesis ceremony
+# Version 0.9: every validator creates its keys on its own server. Only a public
+# "candidature" (validator key, network key, address, signed) leaves the server;
+# the genesis is built from these, and no private key ever travels.
+
+CANDIDATE_PREFIX = "regam-candidat:"
+
+
+def _candidate_message(node_id: bytes, addr: str, name: str) -> bytes:
+    return h(b"regam/candidat1", node_id, addr.encode(), name.encode())
+
+
+def candidate(home: str, host: str | None, p2p_port: int, rpc_port: int, name: str) -> None:
+    """Create a validator's keys on this server and print its public candidature."""
+    home = os.path.abspath(os.path.expanduser(home))
+    key_path = os.path.join(home, "key.json")
+    if os.path.exists(key_path):     # already created: print the same candidature again
+        with open(os.path.join(home, "config.json")) as f:
+            cfg = json.load(f)
+        with open(os.path.join(home, "candidature.txt")) as f:
+            line = f.read().strip()
+        print(f"Clés déjà créées dans {home} (adresse annoncée {cfg.get('public_addr')}).")
+    else:
+        host = host or _local_ip()
+        if not host:
+            raise SystemExit("adresse publique introuvable : ajoute --host <adresse de ce serveur>")
+        if not (0 < len(name) <= 40 and name.isprintable()):
+            raise SystemExit("nom de validateur : 1 à 40 caractères imprimables")
+        os.makedirs(home, exist_ok=True)
+        kp = KeyPair.generate()
+        node_key = load_or_create_node_key(os.path.join(home, "node_key.json"))
+        node_id = noise.public_bytes(node_key)
+        addr = f"{host}:{p2p_port}"
+        data = {"v": 1, "name": name, "validator": kp.public.hex(), "node": node_id.hex(),
+                "addr": addr, "sig": kp.sign(_candidate_message(node_id, addr, name)).hex()}
+        line = CANDIDATE_PREFIX + base64.urlsafe_b64encode(
+            json.dumps(data, separators=(",", ":")).encode()).decode()
+        config = {"listen_host": "0.0.0.0", "p2p_port": p2p_port, "rpc_host": "127.0.0.1",
+                  "rpc_port": rpc_port, "rpc_allow_tx": True, "peers": [],
+                  "allowed_peers": [], "public_addr": addr}
+        with open(os.path.join(home, "config.json"), "w") as f:
+            json.dump(config, f, indent=2)
+        with open(os.path.join(home, "candidature.txt"), "w") as f:
+            f.write(line + "\n")
+        _write_key(key_path, kp)     # last: its presence means the folder is complete
+        print(f"Clés du validateur « {name} » créées dans {home}.")
+        print(f"  adresse du validateur : {format_address(kp.address)}")
+        print(f"  adresse réseau        : {addr}")
+        print("  la clé privée reste sur ce serveur (key.json, lisible par regam seul)")
+    print("\nCandidature à envoyer au coordinateur (publique, rien de secret) :\n")
+    print(line)
+
+
+def read_candidature(line: str) -> dict:
+    """Decode and check one candidature line: the validator key signed its node key,
+    its address and its name, so nobody can attach another server to someone's key."""
+    line = line.strip()
+    if not line.startswith(CANDIDATE_PREFIX):
+        raise ValueError("ce n'est pas une candidature REGAM")
+    try:
+        data = json.loads(base64.urlsafe_b64decode(line[len(CANDIDATE_PREFIX):]))
+        validator, node_id = bytes.fromhex(data["validator"]), bytes.fromhex(data["node"])
+        addr, name, sig = str(data["addr"]), str(data["name"]), bytes.fromhex(data["sig"])
+        host, _, port = addr.rpartition(":")
+        if data.get("v") != 1 or len(validator) != PUB_LEN or len(node_id) != 32 \
+                or not host or not 1 <= int(port) <= 65535:
+            raise ValueError
+    except Exception:
+        raise ValueError("candidature illisible : recopie la ligne entière")
+    if not verify(validator, _candidate_message(node_id, addr, name), sig):
+        raise ValueError(f"candidature « {name} » : signature invalide")
+    return {"name": name, "validator": validator, "node": node_id, "addr": addr}
+
+
+def read_candidatures(path: str) -> list[dict]:
+    with open(path) as f:
+        lines = [l for l in f if l.strip() and not l.lstrip().startswith("#")]
+    out = []
+    for n, line in enumerate(lines, 1):
+        try:
+            out.append(read_candidature(line))
+        except ValueError as e:
+            raise SystemExit(f"{path}, candidature {n} : {e}")
+    for field in ("validator", "node", "addr"):
+        if len({c[field] for c in out}) != len(out):
+            raise SystemExit(f"{path} : deux candidatures ont la même valeur pour « {field} »")
+    if not out:
+        raise SystemExit(f"{path} ne contient aucune candidature")
+    return out
+
+
+class _PublicKeyOnly:
+    """A validator known by its public key only (its private key stays on its server)."""
+
+    def __init__(self, public: bytes) -> None:
+        self.public = public
+        self.address = address_from_pub(public)
+
+
+def _ceremony_done(directory: str, genesis: Genesis, candidates: list[dict]) -> None:
+    peers = [f"{c['node'].hex()}@{c['addr']}" for c in candidates]
+    with open(os.path.join(directory, "genesis.json")) as f:
+        text = f.read()
+    blob = json.dumps({"genesis": text, "peers": peers}, separators=(",", ":")).encode()
+    token = base64.urlsafe_b64encode(zlib.compress(blob, 9)).decode()
+    with open(os.path.join(directory, "invitation.txt"), "w") as f:
+        f.write(token + "\n")
+    print(f"Genèse créée dans {directory}/ avec {len(candidates)} validateurs, chacun sur "
+          "son serveur :")
+    for i, c in enumerate(candidates, 1):
+        print(f"  {i}. {c['name']:<20} {c['addr']:<24} "
+              f"{format_address(address_from_pub(c['validator']))}")
+    print(f"Empreinte de genesis.json (sha256sum) : {hashlib.sha256(text.encode()).hexdigest()}")
+    print("Les fonds (faucet.json, fonds/) sont ici : garde-les hors ligne.")
+    print(f"La chaîne démarre quand plus des deux tiers des {len(candidates) * 10} voix tournent.")
+    print("\nSur chaque serveur validateur, en root (une seule ligne) :\n")
+    print(f"cd /opt/regam && git pull --ff-only && bash deploy/validator.sh demarrer {token}")
 
 
 def invite(directory: str, host: str | None, save: bool = False) -> None:
@@ -612,9 +747,13 @@ def _read_invitation(token: str) -> tuple[str, Genesis, list[str]]:
 def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
     """Create the home of an observer node from an invitation."""
     home = os.path.abspath(os.path.expanduser(home))
+    text, genesis, peers = _read_invitation(token)
+    if os.path.exists(os.path.join(home, "key.json")) and \
+            os.path.exists(os.path.join(home, "candidature.txt")):
+        _join_as_validator(home, text, genesis, peers)
+        return
     if os.path.exists(os.path.join(home, "config.json")):
         raise SystemExit(f"{home} contient déjà un nœud ; choisis un autre dossier")
-    text, genesis, peers = _read_invitation(token)
     os.makedirs(home, exist_ok=True)
     with open(os.path.join(home, "genesis.json"), "w") as f:
         f.write(text)
@@ -627,6 +766,32 @@ def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
           f"{len(peers)} pairs épinglés).")
     print(f"Lancer   : python3 -m regam node --home {home}")
     print(f"Vérifier : python3 -m regam status --rpc http://127.0.0.1:{rpc_port}")
+
+
+def _join_as_validator(home: str, text: str, genesis: Genesis, peers: list[str]) -> None:
+    """A server that sent its candidature receives the genesis: its validator starts
+    with the key it created itself."""
+    kp = _load_key(os.path.join(home, "key.json"))
+    if kp.public not in [pub for pub, _ in genesis.validators]:
+        raise SystemExit("la clé de ce serveur n'est pas dans cette genèse : vérifie que sa "
+                         "candidature a bien été ajoutée avant la création du réseau")
+    genesis_path = os.path.join(home, "genesis.json")
+    if os.path.exists(genesis_path):
+        with open(genesis_path) as f:
+            if json.load(f) != json.loads(text):
+                raise SystemExit(f"{home} suit déjà un autre réseau")
+    node_id = load_or_create_node_key(os.path.join(home, "node_key.json"))
+    mine = noise.public_bytes(node_id).hex()
+    with open(os.path.join(home, "config.json")) as f:
+        config = json.load(f)
+    config["peers"] = [p for p in peers if not p.startswith(mine + "@")]
+    with open(genesis_path, "w") as f:
+        f.write(text)
+    with open(os.path.join(home, "config.json"), "w") as f:
+        json.dump(config, f, indent=2)
+    print(f"Validateur prêt dans {home} (réseau {genesis.params.chain_id}, "
+          f"{len(config['peers'])} autres validateurs épinglés).")
+    print(f"Lancer : python3 -m regam node --home {home}")
 
 
 def _busy_ports(ports, host: str = "127.0.0.1") -> list[int]:
@@ -732,6 +897,10 @@ def run_node(home: str, genesis_path: str | None) -> None:
         host, _, port = addr.rpartition(":")
         peers.append((host, int(port), bytes.fromhex(pinned) if pinned else None))
     allowed = [bytes.fromhex(k) for k in cfg.get("allowed_peers", [])] or None
+    public_addr = None
+    if cfg.get("public_addr"):      # "host:port" other servers can dial; announced to the network
+        pub_host, _, pub_port = cfg["public_addr"].rpartition(":")
+        public_addr = (pub_host.strip("[]"), int(pub_port))
     block_time = genesis.params.block_time_ms / 1000
     timing = Timing(block_interval=block_time, propose=max(2.0, 2 * block_time))
 
@@ -744,7 +913,9 @@ def run_node(home: str, genesis_path: str | None) -> None:
                           rpc_host=cfg.get("rpc_host", "127.0.0.1"), peers=peers,
                           timing=timing, log=log, allowed_peers=allowed,
                           rpc_allow_tx=cfg.get("rpc_allow_tx", True),
-                          mine=cfg.get("mine", True))
+                          mine=cfg.get("mine", True), public_addr=public_addr,
+                          target_peers=int(cfg.get("target_peers", 8)),
+                          discover=cfg.get("discover", True))
         await svc.start()
         role = "validateur" if svc.node.is_validator else "observateur"
         log(f"nœud démarré ({role}) hauteur={svc.node.chain.height} "
@@ -885,6 +1056,14 @@ def main() -> None:
                    help="nombre de validateurs laissés à un second serveur (avec --code)")
     i.add_argument("--code", default=os.environ.get("REGAM_CODE"),
                    help="le code partagé avec le second serveur (voir « regam code »)")
+    i.add_argument("--candidatures",
+                   help="fichier des candidatures : un validateur par serveur, clés créées sur place")
+    c = sub.add_parser("candidate", help="crée la clé d'un validateur sur ce serveur et sa candidature")
+    c.add_argument("--home", required=True)
+    c.add_argument("--host", help="adresse publique de ce serveur (défaut : détectée)")
+    c.add_argument("--name", default=socket.gethostname()[:40] or "validateur")
+    c.add_argument("--p2p-port", type=int, default=26600)
+    c.add_argument("--rpc-port", type=int, default=26601)
     sub.add_parser("code", help="tire un code à partager entre deux serveurs")
     ad = sub.add_parser("adopt", help="second serveur : crée les validateurs qui lui reviennent")
     ad.add_argument("--dir", default=os.environ.get("REGAM_DIR", "testnet"))
@@ -938,7 +1117,9 @@ def main() -> None:
     elif args.cmd == "init":
         init(args.dir, args.validators, args.host, args.base_port, args.listen,
              args.public_status, args.block_time_ms, args.epoch_blocks, args.puzzle_bits,
-             args.remote, args.code)
+             args.remote, args.code, args.candidatures)
+    elif args.cmd == "candidate":
+        candidate(args.home, args.host, args.p2p_port, args.rpc_port, args.name)
     elif args.cmd == "code":
         print(new_code())
     elif args.cmd == "adopt":
