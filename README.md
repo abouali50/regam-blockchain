@@ -1,7 +1,7 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin (symbole REGAM)**. Version 0.8.0 — le code applique les règles du
+**REGAM Coin (symbole REGAM)**. Version 0.9.0 — le code applique les règles du
 [white paper v0.3](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
@@ -59,7 +59,7 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 95 tests (dont 12 sur de vrais nœuds en localhost)
+python -m pytest            # 106 tests (dont une partie sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
@@ -287,10 +287,85 @@ genèse et les pairs épinglés à leur clé réseau, aucune clé privée. Une i
 autre chaîne que celle suivie remplace le nœud.
 
 API (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
-`GET /mining/<adresse>`, `GET /block/<hauteur>`, `GET /invite`, `POST /tx {"tx": "<hex>"}`.
+`GET /mining/<adresse>`, `GET /block/<hauteur>`, `GET /invite`, `GET /peers`,
+`POST /tx {"tx": "<hex>"}`. Chaque client est limité à 20 requêtes par seconde (pointe à 60)
+et 10 transactions par seconde (pointe à 50) ; au-delà, réponse 429. Derrière Caddy, le
+client est l'adresse que Caddy a vue.
 `/status` et `/validators` indiquent les membres écartés du comité, `/account` jusqu'à
 quelle époque ; `/block` donne toutes les signatures que la chaîne a enregistrées pour le
 bloc, y compris celles arrivées juste après sa finalité.
+
+## Un validateur par serveur : la genèse à plusieurs (v0.9)
+
+Pour le mainnet, chaque validateur tourne sur son serveur, chez son hébergeur, et **crée sa
+clé lui-même**. La clé privée ne quitte jamais la machine : seule une *candidature* publique
+circule (clé publique du validateur, identité réseau, adresse, nom), signée par la clé du
+validateur pour que personne ne puisse rattacher un autre serveur à sa clé.
+
+**1. Sur chaque serveur validateur** (en root) :
+
+```bash
+cd /opt/regam && git pull --ff-only && bash deploy/validator.sh candidature
+```
+
+Le script détecte l'adresse IP publique (sinon : `candidature <IP> <nom>`), crée la clé dans
+`/var/lib/regam-validator` et affiche une ligne `regam-candidat:…` à envoyer au coordinateur.
+
+**2. Chez le coordinateur**, les lignes reçues dans un fichier (une par ligne, `#` pour
+commenter) :
+
+```bash
+python3 -m regam init --dir mainnet --candidatures candidatures.txt
+```
+
+La commande vérifie chaque signature, refuse les doublons, crée la genèse (répartition du
+white paper, un dépôt par validateur pris sur la réserve) et affiche la ligne de l'étape 3.
+Aucune clé de validateur n'est créée chez le coordinateur ; les clés des fonds
+(`faucet.json`, `fonds/`) y restent, à garder hors ligne. L'empreinte `sha256sum` de
+`genesis.json` est affichée : chaque exploitant peut la comparer avant de démarrer.
+
+**3. Sur chaque serveur validateur** :
+
+```bash
+cd /opt/regam && git pull --ff-only && bash deploy/validator.sh demarrer <invitation>
+```
+
+Le serveur vérifie que sa clé figure dans la genèse, épingle les autres validateurs à leur
+clé réseau, ouvre le port P2P (26600) et lance le service `regam-validator`. La chaîne écrit
+son premier bloc quand plus des deux tiers des voix sont en ligne. Mise à jour ensuite :
+`git pull --ff-only && bash deploy/validator.sh`.
+
+### Découverte des pairs
+
+Chaque nœud annonce son adresse publique (`public_addr` dans `config.json`) et échange avec
+ses pairs les adresses qu'il connaît (messages `GET_PEERS` / `PEERS`). Une adresse apprise
+vient toujours avec la clé réseau qui doit y répondre : une fausse adresse ne coûte qu'une
+connexion ratée. Un nœud se connecte aux adresses apprises jusqu'à avoir 8 pairs
+(`target_peers`), garde son carnet dans `peers.json` pour retrouver le réseau après un
+redémarrage, et réessaie une adresse qui échoue de plus en plus rarement (30 s, 1 min, 2 min…
+jusqu'à 1 h). Une adresse privée ou locale (127.0.0.1, 10.x, 192.168.x) envoyée par un nœud
+d'Internet est ignorée. Un nœud qui ne connaît qu'une seule adresse du réseau finit donc
+relié à tous les autres, et le réseau continue si ce premier nœud s'arrête.
+
+### Protection contre la saturation
+
+| Règle | Valeur |
+|---|---|
+| Messages par connexion | 3 000 par seconde, pointe à 12 000 |
+| Volume par connexion | 8 Mo par seconde, pointe à 80 Mo (le rattrapage envoie 8 Mo à la fois) |
+| Nouvelles connexions d'une même adresse | 2 par seconde, pointe à 10 |
+| Connexions simultanées d'une même adresse | 8 |
+| Message invalide (illisible ou mal signé) | connexion coupée, +25 points |
+| Poignée de main ratée ou trop lente | +10 points |
+| Débit dépassé | connexion coupée, +100 points |
+| Bannissement | à 100 points : 1 minute, puis le double à chaque récidive, jusqu'à 1 jour |
+
+Les points s'effacent d'un par seconde : une erreur isolée est oubliée en quelques minutes.
+Les bannissements visent l'adresse IP, pas la clé réseau (une clé neuve ne coûte rien).
+Les pairs écrits dans `config.json` et les nœuds du même serveur (127.0.0.1) ne sont jamais
+bannis, pour qu'une erreur ne coupe pas un validateur de ses pairs. Les bannissements sont
+gardés en mémoire : redémarrer le nœud les efface. `GET /peers` donne les
+pairs connectés, le nombre d'adresses connues et d'adresses bannies.
 
 ## Écarts avec le white paper v0.3
 
@@ -392,7 +467,9 @@ regam/
                   reprise après un redémarrage
   driver.py       consensus sur réseau réel : tours, délais, rattrapage de tour
   noise.py        canal chiffré et authentifié (Noise XX)
-  p2p.py          protocole réseau : poignée de main, enregistrements chiffrés, trames
+  p2p.py          protocole réseau : poignée de main, enregistrements chiffrés, trames,
+                  découverte des pairs, limites par connexion
+  guard.py        limitation de débit, score de mauvaise conduite, bannissements
   service.py      nœud complet : gossip, synchronisation, minage automatique, API
   rpc.py          API HTTP JSON
   webpage.py      page d'état en direct servie par le nœud
@@ -400,7 +477,7 @@ regam/
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus
 simulations/      simulateur du comité : blocage, falsification, coût d'une attaque
 deploy/           installation sur serveur (scripts + services systemd)
-tests/            95 tests
+tests/            106 tests
 ```
 
 Vie d'un bloc : le proposeur du tour (tiré au sort dans le comité) assemble le bloc →
@@ -457,13 +534,13 @@ qu'un réseau réel atteindra.
 
 ## Limites actuelles
 
-- **Deux serveurs, un seul exploitant.** Les validateurs se répartissent sur deux serveurs
-  (version 0.8) : aucun des deux ne peut écrire un bloc seul, mais la chaîne s'arrête dès que
-  l'un des deux s'arrête, et les deux appartiennent à la même personne. C'est un banc d'essai
-  du consensus à distance, pas une décentralisation. Un nouveau validateur entre par dépôt et
-  minage ; ce parcours est testé en localhost.
-- Les clés des validateurs du second serveur viennent d'un code partagé : commode pour un
-  testnet, à remplacer par des clés créées sur place avant tout réseau ouvert.
+- **Serveurs d'un seul exploitant.** Depuis la version 0.9, chaque validateur peut tourner
+  sur son serveur avec une clé créée sur place (genèse à plusieurs), et les nœuds se
+  découvrent seuls. Tant que tous les serveurs appartiennent à la même personne, le réseau
+  résiste aux pannes d'hébergeur, pas à son exploitant : la décentralisation viendra des
+  validateurs tenus par d'autres personnes. Le testnet actuel (deux serveurs, clés du second
+  serveur tirées d'un code partagé, `regam adopt`) reste compatible ; la genèse à plusieurs
+  est la voie prévue pour le mainnet.
 - **Sécurité sans énergie.** Elle repose sur les dépôts bloqués, donc sur la valeur réelle du
   REGAM. Sur un testnet sans valeur, n'importe qui disposant de REGAM d'essai peut entrer au comité.
 - Un membre écarté pour silence revient de lui-même à la fin de son exclusion, s'il mine de
@@ -476,10 +553,15 @@ qu'un réseau réel atteindra.
   ces votes se prouvent et coûtent le dépôt. Jamais reproduit sur le testnet.
 - La graine du tirage du comité est le hash du dernier bloc de l'époque : son proposeur peut
   l'influencer. Sans effet tant que tous les candidats siègent.
-- **Pas de protection contre la saturation** : nombre de connexions borné (64), mais pas de
-  limitation de débit ni de bannissement par pair. Un pare-feu reste nécessaire.
-- **Pairs fixes** (pas de découverte automatique). Un observateur du réseau voit quels nœuds
-  se parlent et le volume échangé, pas le contenu.
+- **Saturation** : débit limité par connexion et par client de l'API, bannissement
+  temporaire des adresses abusives (version 0.9). Une attaque venue de milliers d'adresses
+  à la fois reste possible : les limites protègent un nœud, pas la bande passante de son
+  serveur. Un pare-feu chez l'hébergeur reste conseillé.
+- **Découverte des pairs** sans réputation : un nœud tire au hasard parmi les adresses
+  apprises ; un attaquant qui annonce beaucoup d'adresses peut occuper une partie des
+  connexions sortantes d'un nouveau nœud (les pairs épinglés dans `config.json` restent
+  toujours connectés). Un observateur du réseau voit quels nœuds se parlent et le volume
+  échangé, pas le contenu.
 - Le protocole chiffré suit la spécification Noise et interopère avec une implémentation de
   référence, mais **n'a pas été audité**.
 - **Clés en clair sur disque** (droits 600) ; API sans authentification ni limitation de
@@ -497,8 +579,9 @@ qu'un réseau réel atteindra.
 
 ## Suite
 
-1. Validateurs sur quatre serveurs et plus, tenus par des personnes différentes ; limitation
-   de débit, découverte de pairs
+1. Validateurs sur quatre serveurs et plus, tenus par des personnes différentes. Fait en
+   v0.9 : clés créées sur chaque serveur, découverte des pairs, limitation de débit.
+   Reste : lancer le réseau sur les serveurs loués, puis l'ouvrir à d'autres exploitants
 2. Shards sur le réseau réel : chaîne de coordination, répartition aléatoire des validateurs,
    transport des reçus
 3. Groupes de minage ; puzzle bon marché à vérifier

@@ -44,7 +44,9 @@ class NodeService:
                  rpc_port: int = 0, rpc_host: str = "127.0.0.1", peers=(),
                  timing: Timing | None = None, name: str = "", log=None,
                  allowed_peers=None, max_peers: int = 64, rpc_allow_tx: bool = True,
-                 mine: bool = True) -> None:
+                 mine: bool = True, public_addr: tuple[str, int] | None = None,
+                 target_peers: int = 8, discover: bool = True,
+                 discover_every: float = 5.0, guard=None) -> None:
         if genesis.params.shard_count != 1:
             # Receipts between shards are not carried by the network protocol yet:
             # coins sent to another shard would never arrive.
@@ -67,8 +69,11 @@ class NodeService:
         self._solution: tuple | None = None        # ((epoch, seed), puzzle nonce)
         self.node_id = noise.public_bytes(node_key)
         prologue = b"regam/p2p/1" + self.node.chain.genesis_hash
-        self.p2p = P2P(self, host, p2p_port, node_key, prologue, allowed_peers, max_peers)
-        self.rpc = RpcServer(self, rpc_host, rpc_port, rpc_allow_tx)
+        book = os.path.join(home, "peers.json") if home else None
+        self.p2p = P2P(self, host, p2p_port, node_key, prologue, allowed_peers, max_peers,
+                       public_addr=public_addr, book_path=book, target_peers=target_peers,
+                       discover=discover, discover_every=discover_every, guard=guard)
+        self.rpc = RpcServer(self, rpc_host, rpc_port, rpc_allow_tx, guard=self.p2p.guard)
         self.driver = ConsensusDriver(self.node, self.broadcast, self.timing, self._committed)
         self.initial_peers = list(peers)
         self.log = log
