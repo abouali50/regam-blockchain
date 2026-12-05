@@ -63,14 +63,37 @@ def test_handshake_fails_across_networks_and_on_garbage():
         a.read(bytes(96))
 
 
+def test_handshake_is_hybrid_post_quantum():
+    """The session keys also depend on an ML-KEM-768 exchange: its public key goes in
+    the first message, its ciphertext (encrypted) in the second, and changing a
+    single byte of that ciphertext makes the handshake fail."""
+    a, b = NoiseXX(True, noise.generate_key(), b"p"), NoiseXX(False, noise.generate_key(), b"p")
+    m1 = a.write()
+    assert len(m1) == noise.DH_LEN + noise.KEM_PUB_LEN + 0    # e, e1 (no key yet), no payload
+    b.read(m1)
+    m2 = bytearray(b.write())
+    assert len(m2) == noise.DH_LEN + (noise.KEM_CT_LEN + 16) + (noise.DH_LEN + 16) + 16
+    m2[noise.DH_LEN + 100] ^= 1                                # inside the ML-KEM ciphertext
+    with pytest.raises(NoiseError):
+        a.read(bytes(m2))
+    # the hybrid and the classic handshakes never agree on keys
+    a, b = NoiseXX(True, noise.generate_key(), b"p"), NoiseXX(False, noise.generate_key(), b"p",
+                                                               hybrid=False)
+    with pytest.raises(NoiseError):
+        b.read(a.write())
+        a.read(b.write())
+
+
 def test_interoperates_with_reference_implementation():
+    """Cross-check the Noise machinery (classic XX pattern) against the independent
+    `noiseprotocol` package; the hybrid pattern reuses the very same code."""
     """Cross-check against the independent `noiseprotocol` package."""
     pytest.importorskip("noise.connection")
     from noise.connection import Keypair, NoiseConnection
     for we_initiate in (True, False):
         our_key, their_key = noise.generate_key(), noise.generate_key()
-        ours = NoiseXX(we_initiate, our_key, b"regam-test")
-        theirs = NoiseConnection.from_name(noise.PROTOCOL_NAME)
+        ours = NoiseXX(we_initiate, our_key, b"regam-test", hybrid=False)
+        theirs = NoiseConnection.from_name(noise.CLASSIC_NAME)
         theirs.set_prologue(b"regam-test")
         theirs.set_keypair_from_private_bytes(Keypair.STATIC, noise.key_to_bytes(their_key))
         if we_initiate:
@@ -127,8 +150,6 @@ def test_pinning_allow_list_and_plaintext_clients():
             before = target.p2p.peer_count()
             reader, writer = await asyncio.open_connection("127.0.0.1", target.p2p.port)
             writer.write(b"\x00\x40" + b"GET / HTTP/1.1\r\n".ljust(64, b"x"))
-            await asyncio.wait_for(reader.readexactly(98), 6)      # its half of the handshake
-            writer.write(b"\x00\x40" + bytes(64))                  # a forged third message
             assert await asyncio.wait_for(reader.read(1000), 6) == b""   # dropped at once
             writer.close()
             assert target.p2p.peer_count() == before

@@ -9,7 +9,7 @@ from dataclasses import asdict
 from .block import PRECOMMIT, Block, Commit, Evidence, Header, Vote
 from .config import CHAIN_FORMAT, MAX_SHARDS, Params, epoch_of, is_epoch_start
 from .consensus import ConsensusError, is_equivocation, quorum, verify_commit
-from .crypto import (EMPTY_ROOT, ZERO_ADDR, address_from_pub, format_address, h,
+from .crypto import (ALGORITHMS, EMPTY_ROOT, PUB_LEN, ZERO_ADDR, address_from_pub, format_address, h,
                      parse_address, verify)
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
@@ -126,7 +126,7 @@ class Genesis:
                 acc.vesting = (amount, *self.vesting[addr])
         committee, seen = {}, set()
         for pub, deposit in self.validators:
-            if len(pub) != 32 or deposit < p.min_deposit:
+            if len(pub) != PUB_LEN or pub[0] not in ALGORITHMS or deposit < p.min_deposit:
                 raise ValueError("a genesis validator needs a valid key and the minimum deposit")
             addr = address_from_pub(pub)
             if addr in seen:

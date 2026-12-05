@@ -17,7 +17,7 @@ Kinds:
 from __future__ import annotations
 
 from .codec import CodecError, Reader, Writer
-from .crypto import ADDR_LEN, ZERO_ADDR, KeyPair, address_from_pub, h, verify
+from .crypto import ADDR_LEN, PUB_LEN, SIG_LEN, ZERO_ADDR, KeyPair, address_from_pub, h, verify
 
 TRANSFER, STAKE, UNSTAKE, TICKET = 1, 2, 3, 4
 KINDS = (TRANSFER, STAKE, UNSTAKE, TICKET)
@@ -90,16 +90,16 @@ class Transaction:
         return self
 
     def verify_signature(self) -> bool:
-        return len(self.signature) == 64 and verify(self.sender_pub, self.hash, self.signature)
+        return len(self.signature) == SIG_LEN and verify(self.sender_pub, self.hash, self.signature)
 
     # ---------------------------------------------------------------- validation
     def check_static(self, params) -> None:
         """Checks that need no chain state. Raises TxError."""
         if self.kind not in KINDS:
             raise TxError("unknown transaction kind")
-        if len(self.sender_pub) != 32 or len(self.to) != ADDR_LEN:
+        if len(self.sender_pub) != PUB_LEN or len(self.to) != ADDR_LEN:
             raise TxError("malformed key or address")
-        if len(self.signature) != 64:
+        if len(self.signature) != SIG_LEN:
             raise TxError("malformed signature")
         if not 0 <= self.nonce < U64:
             raise TxError("nonce out of range")
@@ -131,8 +131,8 @@ class Transaction:
     def decode(cls, data: bytes) -> "Transaction":
         r = Reader(data)
         try:
-            tx = cls(r.u32(), r.u8(), r.raw(32), r.u64(), r.raw(ADDR_LEN), r.u64(), r.u64(),
-                     r.u8(), r.var(1 << 16), r.raw(64))
+            tx = cls(r.u32(), r.u8(), r.raw(PUB_LEN), r.u64(), r.raw(ADDR_LEN), r.u64(), r.u64(),
+                     r.u8(), r.var(1 << 16), r.raw(SIG_LEN))
             r.end()
         except CodecError as e:
             raise TxError(f"malformed transaction: {e}") from e

@@ -69,6 +69,26 @@ def test_signatures_and_addresses():
         parse_address(typo)
 
 
+def test_signatures_are_post_quantum_and_algorithm_tagged():
+    """ML-DSA-65 (FIPS 204): no elliptic curve. Public keys carry an algorithm byte,
+    so only accepted algorithms verify, and nothing of the wrong size passes."""
+    from regam import crypto
+    kp = KeyPair.generate()
+    sig = kp.sign(b"pay")
+    assert kp.public[0] == crypto.ALG_MLDSA65
+    assert len(kp.public) == crypto.PUB_LEN == 1953 and len(sig) == crypto.SIG_LEN == 3309
+    assert len(kp.address) == 32 and len(kp.seed()) == 32
+    assert KeyPair.from_seed(kp.seed()).public == kp.public          # same seed, same key
+    assert verify(kp.public, b"pay", sig)
+    assert not verify(bytes([0x02]) + kp.public[1:], b"pay", sig)    # unknown algorithm
+    assert not verify(kp.public, b"pay", sig[:64])                   # an Ed25519-sized signature
+    assert not verify(kp.public[:33], b"pay", sig)                   # an Ed25519-sized key
+    assert not verify(b"", b"pay", sig)
+    forged = bytearray(sig)
+    forged[1000] ^= 1
+    assert not verify(kp.public, b"pay", bytes(forged))
+
+
 def test_merkle_proofs():
     for n in (1, 2, 3, 5, 8, 13):
         leaves = [bytes([i]) * 4 for i in range(n)]

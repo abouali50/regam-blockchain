@@ -1,8 +1,8 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin (symbole REGAM)**. Version 0.8.0 — le code applique les règles du
-[white paper v0.3](WHITEPAPER.md) :
+**REGAM Coin (symbole REGAM)**. Version 0.9.0, **post-quantique** — le code applique les
+règles du [white paper v0.4](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
 tourner plusieurs ensemble. Voir « Écarts avec le white paper » et « Limites » pour ce qui
@@ -26,7 +26,9 @@ Auteur : Aziz Mernissi
 | Comité | une voix par tranche de 1 000 REGAM bloquée ; jusqu'à 201 validateurs tous siègent, au-delà 201 voix sont tirées au sort |
 | Double vote | dépôt confisqué (brûlé) et identité exclue |
 | Membre du comité qui ne vote plus | écarté du comité après 300 blocs manqués d'affilée (10 minutes), pour un jour, sans amende ; la durée double à chaque récidive, jusqu'à 30 jours |
-| Signatures, comptes | Ed25519, modèle à comptes |
+| Signatures, comptes | ML-DSA-65 (NIST FIPS 204, post-quantique), modèle à comptes, adresses de 32 octets |
+| Chiffrement entre nœuds | hybride X25519 + ML-KEM-768 (NIST FIPS 203) |
+| Taille de bloc | 1 000 transactions au plus (≈ 5,3 Mo) |
 
 ### Répartition du milliard
 
@@ -292,9 +294,9 @@ API (HTTP JSON) : `GET /status`, `GET /account/<adresse>`, `GET /validators`,
 quelle époque ; `/block` donne toutes les signatures que la chaîne a enregistrées pour le
 bloc, y compris celles arrivées juste après sa finalité.
 
-## Écarts avec le white paper v0.3
+## Écarts avec le white paper v0.4
 
-Le code suit le [white paper v0.3](WHITEPAPER.md), sauf sur les points ci-dessous. La v0.3
+Le code suit le [white paper v0.4](WHITEPAPER.md), sauf sur les points ci-dessous. La v0.3
 a repris dans son texte ce que le testnet avait montré : seuls les candidats qui font tourner
 un nœud entrent au comité, et un bloc est final avec plus de 2/3 des voix. Son chapitre 15
 garde la trace de ces constats, et `simulations/committee_sim.py --v02` redonne les chiffres
@@ -328,8 +330,9 @@ de l'ancienne règle.
 ## Protocole réseau chiffré
 
 Toute communication entre nœuds passe par un protocole propre à REGAM, construit sur le
-*Noise Protocol Framework* (`Noise_XX_25519_ChaChaPoly_BLAKE2b`), la base de WireGuard et de
-Lightning. Aucune primitive cryptographique n'est inventée ici.
+*Noise Protocol Framework*, la base de WireGuard et de Lightning, dans sa variante hybride
+post-quantique `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_BLAKE2b` : les clés de session mélangent
+un secret X25519 et un secret ML-KEM-768. Aucune primitive cryptographique n'est inventée ici.
 
 | Propriété | Comment |
 |---|---|
@@ -338,11 +341,13 @@ Lightning. Aucune primitive cryptographique n'est inventée ici.
 | Authentification mutuelle | Chaque nœud prouve qu'il possède sa clé réseau (X25519, `node_key.json`) |
 | Anti-interception | Pairs épinglés `cléréseau@hôte:port` dans `config.json` : un serveur qui répond avec une autre clé est refusé |
 | Confidentialité persistante | Clés de session issues de clés jetables : voler une clé de nœud plus tard ne déchiffre pas le trafic enregistré |
+| Résistance au quantique | Échange ML-KEM-768 dans la poignée de main : le trafic enregistré aujourd'hui reste illisible pour un futur ordinateur quantique ; un seul octet modifié dans le chiffré ML-KEM fait échouer la connexion |
 | Séparation des réseaux | Le hash de genèse est lié à la poignée de main : un nœud d'une autre chaîne ne peut pas la terminer |
 | Réseau fermé (option) | `allowed_peers` : liste des clés réseau autorisées à se connecter |
 
-L'implémentation est vérifiée par un test d'interopérabilité avec le paquet indépendant
-`noiseprotocol`, dans les deux rôles. Le chiffrement protège le lien ; le registre, lui,
+La mécanique Noise est vérifiée par un test d'interopérabilité avec le paquet indépendant
+`noiseprotocol`, dans les deux rôles (motif classique, que ce paquet connaît ; le motif hybride
+réutilise le même code). Le chiffrement protège le lien ; le registre, lui,
 reste protégé par les signatures vérifiées à l'arrivée de chaque message.
 
 ## Ce que la chaîne reprend des blockchains existantes — et ce qu'elle corrige
@@ -355,8 +360,9 @@ reste protégé par les signatures vérifiées à l'arrivée de chaque message.
 | Frais imprévisibles, enchères | Bitcoin, Ethereum | Frais fixes ; la surtaxe de congestion est calculée par le protocole et plafonnée à ×10. |
 | Exécution sur un seul cœur | Ethereum | Chaque transaction déclare les comptes touchés ; le bloc est découpé en vagues sans conflit, exécutables en parallèle. |
 | Racine d'état recalculée sur tout l'état | chaînes naïves | Arbre de Merkle à 65 536 compartiments mis à jour seulement pour les comptes modifiés. |
-| Malléabilité des transactions | Bitcoin avant SegWit | L'identifiant d'une transaction ne dépend pas de la signature ; signatures Ed25519 déterministes. |
+| Malléabilité des transactions | Bitcoin avant SegWit | L'identifiant d'une transaction ne dépend pas de la signature, quelle qu'elle soit. |
 | Rejeu d'une transaction sur une autre chaîne | Ethereum / Ethereum Classic 2016 | `chain_id` dans chaque signature + compteur strictement séquentiel par compte. |
+| Courbes elliptiques cassables par un ordinateur quantique | Bitcoin, Ethereum, Solana | Signatures ML-DSA-65 et chiffrement hybride ML-KEM-768 dès avant le mainnet ; un octet d'algorithme dans chaque clé publique permet de changer d'algorithme par vote, sans bifurcation. |
 | Débit plafonné par une chaîne unique | Bitcoin, Ethereum | Chaîne construite pour les shards : comptes répartis par adresse, transferts entre shards par reçus numérotés et prouvés. |
 | Fonds créés ou perdus sur un pont entre chaînes | ponts inter-chaînes | Un reçu n'est crédité qu'avec la preuve d'un bloc final, une seule fois et dans l'ordre ; les REGAM en route restent comptés. |
 | Deux listes de transactions pour une même racine | Bitcoin CVE-2012-2459 | Merkle avec séparation feuille/nœud, jamais de duplication du dernier élément. |
@@ -375,7 +381,7 @@ reste protégé par les signatures vérifiées à l'arrivée de chaque message.
 regam/
   config.py       paramètres de la chaîne (hachés dans la genèse), calendrier d'émission
   codec.py        encodage binaire déterministe
-  crypto.py       BLAKE2b-256, Ed25519, adresses, arbres de Merkle
+  crypto.py       BLAKE2b-256, ML-DSA-65 (post-quantique), adresses, arbres de Merkle
   transaction.py  transfert, dépôt, retrait, ticket de minage
   polw.py         puzzle du minage léger (résolution, vérification)
   shard.py        shard d'un compte, reçus des transferts entre shards et leurs preuves
@@ -426,6 +432,10 @@ entre les tickets et le nouveau comité est tiré au sort parmi les candidats.
 ## Mesures
 
 Machine de test : 2 cœurs, Python 3.13, 20 000 transferts signés, blocs de 5 000 transactions.
+Ces chiffres datent de la version 0.8 (Ed25519). En version 0.9 (ML-DSA-65), sur la même
+machine : environ 10 000 tx/s par nœud au lieu de 18 000, mesurés par `python3 -m regam bench`.
+Le débit du réseau est désormais limité par la taille des blocs (1 000 transactions toutes les
+2 secondes, soit 500 tx/s par shard), pas par le calcul : voir le chapitre 17 du white paper.
 
 | Mesure | Résultat |
 |---|---|
@@ -493,6 +503,10 @@ qu'un réseau réel atteindra.
   l'arrêt de tous les validateurs est testée sur une seule machine, pas entre serveurs.
 - **Shards : simulés seulement.** Le réseau réel tourne sur un seul shard ; voir la section
   « Shards » pour ce qui manque.
+- **Post-quantique (version 0.9), avec deux réserves** : les clés réseau des nœuds restent en
+  X25519 (elles authentifient une connexion, elles ne signent ni bloc ni transaction), et
+  chaque transaction transporte encore sa clé publique de 1 953 octets. Voir le chapitre 17 du
+  white paper.
 - **Aucun audit de sécurité.** Ne pas y placer de valeur réelle en l'état.
 
 ## Suite

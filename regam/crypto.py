@@ -2,23 +2,36 @@
 
 - BLAKE2b-256 with a per-purpose domain tag: a hash made for one purpose can never
   be replayed as a hash for another (leaf vs node, tx vs vote, ...).
-- Ed25519 signatures: fast to verify, deterministic (no nonce-reuse key leaks as
-  with ECDSA), and non-malleable in this implementation.
+- ML-DSA-65 signatures (NIST FIPS 204, post-quantum, security category 3): no
+  elliptic curve anywhere, so a quantum computer running Shor's algorithm finds
+  nothing to break. Hashes (BLAKE2b-256) only lose half their bits to Grover's
+  algorithm, which still leaves 128-bit security.
+- Crypto-agility: a public key starts with one algorithm byte. A future algorithm
+  gets a new byte and can be switched on by governance, without changing the
+  shape of transactions, votes or blocks.
+- Addresses are 32 bytes (256 bits), so even a quantum search for a preimage
+  stays out of reach.
 - Private keys never appear on-chain or in any encoded object.
 """
 from __future__ import annotations
 
 import hashlib
+import os
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-    Ed25519PrivateKey,
-    Ed25519PublicKey,
+from cryptography.hazmat.primitives.asymmetric.mldsa import (
+    MLDSA65PrivateKey,
+    MLDSA65PublicKey,
 )
 
 HASH_LEN = 32
-ADDR_LEN = 20
+ADDR_LEN = 32
+SEED_LEN = 32                  # a private key is stored as its 32-byte seed
+
+ALG_MLDSA65 = 0x01             # the only signature algorithm accepted for now
+ALGORITHMS = {ALG_MLDSA65: (1952, 3309)}   # algorithm byte -> (raw public key, signature)
+PUB_LEN = 1 + 1952             # algorithm byte + raw ML-DSA-65 public key
+SIG_LEN = 3309
 ZERO_HASH = bytes(HASH_LEN)
 ZERO_ADDR = bytes(ADDR_LEN)
 
@@ -53,37 +66,40 @@ def parse_address(text: str) -> bytes:
 
 
 class KeyPair:
-    __slots__ = ("_sk", "public", "address")
+    __slots__ = ("_sk", "_seed", "public", "address")
 
-    def __init__(self, sk: Ed25519PrivateKey) -> None:
-        self._sk = sk
-        self.public = sk.public_key().public_bytes(
-            serialization.Encoding.Raw, serialization.PublicFormat.Raw
-        )
+    def __init__(self, seed: bytes) -> None:
+        if len(seed) != SEED_LEN:
+            raise ValueError("a private key seed is 32 bytes")
+        self._seed = bytes(seed)
+        self._sk = MLDSA65PrivateKey.from_seed_bytes(self._seed)
+        self.public = bytes([ALG_MLDSA65]) + self._sk.public_key().public_bytes_raw()
         self.address = address_from_pub(self.public)
 
     @classmethod
     def generate(cls) -> "KeyPair":
-        return cls(Ed25519PrivateKey.generate())
+        return cls(os.urandom(SEED_LEN))
 
     @classmethod
     def from_seed(cls, seed: bytes) -> "KeyPair":
-        return cls(Ed25519PrivateKey.from_private_bytes(seed))
+        return cls(seed)
 
     def seed(self) -> bytes:
-        return self._sk.private_bytes(
-            serialization.Encoding.Raw,
-            serialization.PrivateFormat.Raw,
-            serialization.NoEncryption(),
-        )
+        return self._seed
 
     def sign(self, msg: bytes) -> bytes:
         return self._sk.sign(msg)
 
 
 def verify(pub: bytes, msg: bytes, sig: bytes) -> bool:
+    """True only for a valid signature under an accepted algorithm."""
+    if not pub or pub[0] not in ALGORITHMS:
+        return False
+    raw_len, sig_len = ALGORITHMS[pub[0]]
+    if len(pub) != 1 + raw_len or len(sig) != sig_len:
+        return False
     try:
-        Ed25519PublicKey.from_public_bytes(pub).verify(sig, msg)
+        MLDSA65PublicKey.from_public_bytes(pub[1:]).verify(sig, msg)
         return True
     except (InvalidSignature, ValueError):
         return False

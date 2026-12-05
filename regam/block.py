@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from .codec import CodecError, Reader, Writer
-from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, merkle_root
+from .crypto import ADDR_LEN, HASH_LEN, SIG_LEN, ZERO_HASH, h, merkle_root
 from .shard import Inbound
 from .transaction import TICKET, Transaction
 
@@ -86,7 +86,7 @@ class Vote:
     @classmethod
     def read(cls, r: Reader) -> "Vote":
         return cls(r.u32(), r.u32(), r.u64(), r.u32(), r.u8(), r.raw(HASH_LEN),
-                   r.raw(ADDR_LEN), r.raw(64))
+                   r.raw(ADDR_LEN), r.raw(SIG_LEN))
 
 
 @dataclass(frozen=True)
@@ -220,6 +220,6 @@ class Proposal:
         if n > 10_000:
             raise CodecError("too many votes in proposal")
         pol = tuple(Vote.read(r) for _ in range(n))
-        proposal = cls(height, round_, block, pol_round, pol, r.raw(ADDR_LEN), r.raw(64))
+        proposal = cls(height, round_, block, pol_round, pol, r.raw(ADDR_LEN), r.raw(SIG_LEN))
         r.end()
         return proposal

@@ -13,7 +13,7 @@ SYMBOL = "REGAM"   # REGAM Coin
 DECIMALS = 9
 UNIT = 10 ** DECIMALS          # all amounts are integers in the smallest unit; no floats anywhere
 YEAR_BLOCKS = 15_768_000       # one year of 2-second blocks
-CHAIN_FORMAT = 5               # raised whenever blocks, transactions or the genesis change shape
+CHAIN_FORMAT = 6               # raised whenever blocks, transactions or the genesis change shape
 MAX_SHARDS = 1024
 
 
@@ -60,7 +60,7 @@ class Params:
     max_block_inbound: int = 2000                  # receipts from other shards credited per block
 
     # --- limits
-    max_block_txs: int = 5000
+    max_block_txs: int = 1000                     # ~5 KB per post-quantum tx: ~5.3 MB blocks at most
     max_tx_payload: int = 256
     max_unbonding_entries: int = 16
 

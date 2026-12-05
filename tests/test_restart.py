@@ -69,8 +69,10 @@ def test_a_validator_repeats_its_vote_and_never_signs_another(tmp_path):
     assert node._sign(1, 1, PREVOTE, b).block_hash == b           # another round: free
     rig.restart(0)                                                # memory lost, disk kept
     node = rig.nodes[0]
-    assert node._sign(1, 0, PREVOTE, b) == first
-    assert node.sign_nil(0, PREVOTE) == first
+    # ML-DSA signatures are randomized: after a restart the same vote is signed again,
+    # with other signature bytes but the very same content (never a double vote)
+    assert distinct([node._sign(1, 0, PREVOTE, b)]) == distinct([first])
+    assert distinct([node.sign_nil(0, PREVOTE)]) == distinct([first])
     assert node._sign(1, 0, PRECOMMIT, NIL).block_hash == b
     assert node.sign_nil(2, PREVOTE).block_hash == NIL            # a round not voted yet
 

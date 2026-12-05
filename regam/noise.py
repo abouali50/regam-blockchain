@@ -1,17 +1,24 @@
-"""Encrypted, mutually authenticated channel: Noise_XX_25519_ChaChaPoly_BLAKE2b.
+"""Encrypted, mutually authenticated channel, hybrid post-quantum:
+Noise_XXhfs_25519+MLKEM768_ChaChaPoly_BLAKE2b.
 
 This is the Noise Protocol Framework (the design behind WireGuard and Lightning),
 implemented from its specification with standard primitives only:
-X25519 key exchange, ChaCha20-Poly1305 authenticated encryption, BLAKE2b hashing.
-Nothing cryptographic is invented here.
+X25519 key exchange, ML-KEM-768 key encapsulation (NIST FIPS 203), ChaCha20-Poly1305
+authenticated encryption, BLAKE2b hashing. Nothing cryptographic is invented here.
 
-Handshake (three messages), where e = one-time key, s = long-term node key:
-    -> e
-    <- e, ee, s, es
+Handshake (three messages), where e = one-time key, e1 = one-time ML-KEM key,
+s = long-term node key; "hfs" is the Noise extension for hybrid forward secrecy:
+    -> e, e1
+    <- e, ee, ekem1, s, es
     -> s, se
 Properties: each side proves it owns its node key; node keys travel encrypted;
 session keys come from one-time keys, so stealing a node key later does not
 decrypt recorded traffic (forward secrecy); any modified byte is rejected.
+Post-quantum: the session keys mix an X25519 secret AND an ML-KEM-768 secret. Traffic
+recorded today stays secret even for a future quantum computer ("harvest now,
+decrypt later"), and if ML-KEM were ever broken, X25519 still protects it.
+The classic pattern (hybrid=False) is kept only to cross-check this code against an
+independent implementation.
 """
 from __future__ import annotations
 
@@ -20,15 +27,20 @@ import hmac
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
-PROTOCOL_NAME = b"Noise_XX_25519_ChaChaPoly_BLAKE2b"
+PROTOCOL_NAME = b"Noise_XXhfs_25519+MLKEM768_ChaChaPoly_BLAKE2b"
+CLASSIC_NAME = b"Noise_XX_25519_ChaChaPoly_BLAKE2b"
+KEM_PUB_LEN = 1184
+KEM_CT_LEN = 1088
 HASH_LEN = 64
 DH_LEN = 32
 TAG_LEN = 16
 MAX_MESSAGE = 65535
-_PATTERN = (("e",), ("e", "ee", "s", "es"), ("s", "se"))
+_PATTERN = (("e", "e1"), ("e", "ee", "ekem1", "s", "es"), ("s", "se"))
+_CLASSIC = (("e",), ("e", "ee", "s", "es"), ("s", "se"))
 _RAW = (serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
@@ -106,13 +118,16 @@ class CipherState:
 
 class NoiseXX:
     def __init__(self, initiator: bool, static: X25519PrivateKey, prologue: bytes = b"",
-                 ephemeral: X25519PrivateKey | None = None) -> None:
+                 ephemeral: X25519PrivateKey | None = None, hybrid: bool = True) -> None:
         self.initiator = initiator
+        self._pattern = _PATTERN if hybrid else _CLASSIC
         self._s = static
         self._e = ephemeral          # only ever supplied by tests
+        self._e1: MLKEM768PrivateKey | None = None
         self._re: bytes | None = None
+        self._re1: bytes | None = None
         self.remote_static: bytes | None = None
-        self._h = PROTOCOL_NAME.ljust(HASH_LEN, b"\x00")
+        self._h = (PROTOCOL_NAME if hybrid else CLASSIC_NAME).ljust(HASH_LEN, b"\x00")
         self._ck = self._h
         self._cipher = CipherState()
         self._step = 0
@@ -148,11 +163,11 @@ class NoiseXX:
 
     def _finish(self) -> None:
         self._step += 1
-        if self._step == len(_PATTERN):
+        if self._step == len(self._pattern):
             k1, k2 = _hkdf(self._ck, b"")
             c1, c2 = CipherState(k1[:32]), CipherState(k2[:32])
             self.send_cipher, self.recv_cipher = (c1, c2) if self.initiator else (c2, c1)
-            self._s = self._e = None
+            self._s = self._e = self._e1 = None
 
     @property
     def complete(self) -> bool:
@@ -163,9 +178,15 @@ class NoiseXX:
         return self._h
 
     def _expect(self, writing: bool) -> tuple:
-        if self._step >= len(_PATTERN) or (self._step % 2 == 0) != (writing == self.initiator):
+        if self._step >= len(self._pattern) or (self._step % 2 == 0) != (writing == self.initiator):
             raise NoiseError("handshake message out of order")
-        return _PATTERN[self._step]
+        return self._pattern[self._step]
+
+    def _take(self, message: bytes, pos: int, size: int) -> tuple[bytes, int]:
+        chunk = message[pos:pos + size]
+        if len(chunk) != size:
+            raise NoiseError("truncated handshake")
+        return chunk, pos + size
 
     # ----------------------------------------------------------------- messages
     def write(self, payload: bytes = b"") -> bytes:
@@ -177,6 +198,17 @@ class NoiseXX:
                 pub = public_bytes(self._e)
                 out += pub
                 self._mix_hash(pub)
+            elif token == "e1":
+                self._e1 = MLKEM768PrivateKey.generate()
+                out += self._encrypt_and_hash(self._e1.public_key().public_bytes_raw())
+            elif token == "ekem1":
+                try:
+                    secret, ciphertext = MLKEM768PublicKey.from_public_bytes(
+                        self._re1).encapsulate()
+                except ValueError as e:
+                    raise NoiseError("invalid ML-KEM public key") from e
+                out += self._encrypt_and_hash(ciphertext)
+                self._mix_key(secret)
             elif token == "s":
                 out += self._encrypt_and_hash(public_bytes(self._s))
             else:
@@ -190,18 +222,23 @@ class NoiseXX:
             raise NoiseError("handshake message too long")
         pos = 0
         for token in self._expect(False):
+            tag = TAG_LEN if self._cipher.has_key else 0
             if token == "e":
-                self._re = message[pos:pos + DH_LEN]
-                pos += DH_LEN
-                if len(self._re) != DH_LEN:
-                    raise NoiseError("truncated handshake")
+                self._re, pos = self._take(message, pos, DH_LEN)
                 self._mix_hash(self._re)
+            elif token == "e1":
+                chunk, pos = self._take(message, pos, KEM_PUB_LEN + tag)
+                self._re1 = self._decrypt_and_hash(chunk)
+            elif token == "ekem1":
+                chunk, pos = self._take(message, pos, KEM_CT_LEN + tag)
+                ciphertext = self._decrypt_and_hash(chunk)
+                try:
+                    secret = self._e1.decapsulate(ciphertext)
+                except ValueError as e:
+                    raise NoiseError("invalid ML-KEM ciphertext") from e
+                self._mix_key(secret)
             elif token == "s":
-                size = DH_LEN + (TAG_LEN if self._cipher.has_key else 0)
-                chunk = message[pos:pos + size]
-                pos += size
-                if len(chunk) != size:
-                    raise NoiseError("truncated handshake")
+                chunk, pos = self._take(message, pos, DH_LEN + tag)
                 self.remote_static = self._decrypt_and_hash(chunk)
             else:
                 self._mix_dh(token)

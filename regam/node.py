@@ -222,8 +222,18 @@ class Node:
             block_hash = first    # signing anything else here would be a double vote
         if save:
             self._save_sign_state()
-        c = self.chain
-        return make_vote(self.kp, c.params.chain_id, c.shard_id, height, round_, kind, block_hash)
+        # ML-DSA signing is randomized: keep the vote once signed, so the very same
+        # bytes are sent again (the content could not differ anyway: same block hash).
+        cache = self.__dict__.setdefault("_vote_cache", {})
+        if cache and next(iter(cache))[0] != height:
+            cache.clear()                                   # only the current height
+        vote = cache.get(key)
+        if vote is None or vote.block_hash != block_hash:
+            c = self.chain
+            vote = make_vote(self.kp, c.params.chain_id, c.shard_id, height, round_, kind,
+                             block_hash)
+            cache[key] = vote
+        return vote
 
     def sign_nil(self, round_: int, kind: int) -> Vote | None:
         return self._sign(self.chain.height + 1, round_, kind, NIL)

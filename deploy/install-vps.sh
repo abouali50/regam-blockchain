@@ -42,19 +42,28 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
 case "$CODE_DIR" in /root/*|/home/*) die "place le code hors de /root et /home (par exemple /opt/regam)";; esac
 case "$REMOTE" in 0|1|2|3) ;; *) die "REGAM_SECOND_SERVER vaut 1, 2 ou 3 : le nombre de validateurs (sur $VALIDATORS) laisses au second serveur";; esac
 
-step "1/5 Dependance Python : cryptography"
-if ! python3 -c 'import cryptography' 2>/dev/null; then
-  if command -v apt-get >/dev/null; then
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq python3-cryptography
-  elif command -v dnf >/dev/null; then
-    dnf install -y -q python3-cryptography
-  else
-    die "installe le paquet Python 'cryptography' puis relance"
+step "1/5 Dependance Python : cryptography post-quantique"
+if ! python3 -c 'from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem; mldsa.MLDSA65PrivateKey.generate(); mlkem.MLKEM768PrivateKey.generate()' 2>/dev/null; then
+  # REGAM v0.9 est post-quantique : ML-DSA et ML-KEM demandent cryptography 48 ou plus,
+  # plus recent que le paquet du systeme ; pip l'installe avec sa propre OpenSSL.
+  if ! python3 -m pip --version >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null; then
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq
+      apt-get install -y -qq python3-pip
+    elif command -v dnf >/dev/null; then
+      dnf install -y -q python3-pip
+    else
+      die "installe pip pour python3 puis relance"
+    fi
   fi
+  python3 -m pip install -q --upgrade --break-system-packages 'cryptography>=48' 2>/dev/null \
+    || python3 -m pip install -q --upgrade 'cryptography>=48' \
+    || die "impossible d'installer cryptography 48 ou plus"
+  python3 -c 'from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem; mldsa.MLDSA65PrivateKey.generate(); mlkem.MLKEM768PrivateKey.generate()' \
+    || die "cryptography est installe mais ML-DSA / ML-KEM restent indisponibles"
 fi
-python3 -c 'import cryptography; print("cryptography", cryptography.__version__)'
+python3 -c 'import cryptography; print("cryptography", cryptography.__version__, "- ML-DSA-65 et ML-KEM-768 disponibles")'
 
 step "2/5 Utilisateur systeme '$RUN_USER'"
 id "$RUN_USER" >/dev/null 2>&1 \

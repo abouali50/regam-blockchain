@@ -19,7 +19,7 @@ class MempoolError(Exception):
 
 
 class Mempool:
-    def __init__(self, chain, max_size: int = 100_000, max_per_sender: int = 64) -> None:
+    def __init__(self, chain, max_size: int = 20_000, max_per_sender: int = 64) -> None:
         self.chain = chain
         self.max_size = max_size
         self.max_per_sender = max_per_sender

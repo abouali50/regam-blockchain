@@ -1,6 +1,6 @@
-# REGAM — White Paper v0.3
+# REGAM — White Paper v0.4
 
-Brouillon du 4 décembre 2026 · Projet REGAM Blockchain
+Brouillon du 5 décembre 2026 · Projet REGAM Blockchain
 
 Auteur : Aziz Mernissi
 
@@ -19,7 +19,8 @@ REGAM vise une chaîne rapide, peu énergivore et peu chère, qui ne dépend d'a
 | Finalité | 2 à 4 secondes, sans réorganisation |
 | Débit visé | 1 000+ transactions/s sur le testnet v1 |
 | Frais | 0,0001 REGAM fixes, plafonnés en cas de congestion |
-| Signatures | Ed25519 |
+| Signatures | ML-DSA-65 (NIST FIPS 204), post-quantique (chapitre 17) |
+| Chiffrement entre nœuds | hybride X25519 + ML-KEM-768 (NIST FIPS 203) |
 | Modèle | Comptes (et non UTXO) |
 | Confidentialité | Hidden Mode (chapitre 8), ajouté sans changer les blocs |
 
@@ -127,7 +128,7 @@ Même en comptant les nœuds, REGAM consommerait environ 10 000 fois moins que B
 
 ## 5. Comptes, transactions et blocs
 
-REGAM utilise un modèle à comptes : chaque adresse a un solde et un compteur. C'est plus simple et plus rapide que les UTXO de Bitcoin. L'adresse est le hash de la clé publique Ed25519.
+REGAM utilise un modèle à comptes : chaque adresse a un solde et un compteur. C'est plus simple et plus rapide que les UTXO de Bitcoin. L'adresse est le hash de 32 octets de la clé publique ML-DSA-65 (chapitre 17).
 
 ### Transaction
 
@@ -140,7 +141,8 @@ REGAM utilise un modèle à comptes : chaque adresse a un solde et un compteur. 
 | nonce | compteur du compte, empêche le rejeu |
 | payload\_type | public ou hidden (chapitre 8) |
 | payload | contenu, en clair ou chiffré |
-| signature | Ed25519, produite par le wallet |
+| sender\_pub | clé publique de l'expéditeur : un octet d'algorithme puis la clé ML-DSA-65 (1 953 octets) |
+| signature | ML-DSA-65 (3 309 octets), produite par le wallet |
 
 ### Bloc
 
@@ -208,7 +210,7 @@ Aucune blockchain n'est « sans faille ». REGAM vise la résistance en profonde
 | Réécriture de l'ancien historique (long-range) | points de contrôle signés, délai de retrait des dépôts |
 | Vol de clé privée | clé jamais dans la chaîne, wallet séparé, multi-signature, rotation de clé |
 | Bug de code | audit externe, tests de fuzzing, spécification formelle du consensus, bug bounty, testnet avant mainnet |
-| Ordinateurs quantiques | adresses = hash de la clé publique, signature remplaçable par un schéma post-quantique via mise à jour |
+| Ordinateurs quantiques | signatures ML-DSA-65 et chiffrement réseau hybride ML-KEM-768 depuis la version 0.9 du code ; aucune courbe elliptique dans ce qui protège les fonds ; algorithme remplaçable par vote (chapitre 17) |
 
 ## 8. Hidden Mode
 
@@ -263,7 +265,7 @@ Ce tableau suit les sections du [white paper de Bitcoin](https://bitcoin.org/bit
 | Section de Nakamoto | Idée de Bitcoin | Équivalent dans REGAM |
 | --- | --- | --- |
 | 1. Introduction | remplacer la confiance par la cryptographie | même principe, avec des objectifs de vitesse, d'énergie et de frais |
-| 2. Transactions | chaîne de signatures numériques | comptes, nonce et signatures Ed25519 |
+| 2. Transactions | chaîne de signatures numériques | comptes, nonce et signatures post-quantiques ML-DSA-65 |
 | 3. Timestamp Server | blocs datés et liés par hash | identique, avec state\_root en plus |
 | 4. Proof-of-Work | puzzle SHA-256 en course ouverte | PoLW léger à difficulté fixe + comité BFT |
 | 5. Network | la chaîne la plus longue gagne | finalité immédiate, pas de fourche |
@@ -539,3 +541,54 @@ Le comité d'un shard vient toujours d'un tirage. Sa sécurité se lit donc dans
 - la preuve qu'un bloc de shard est faux, pour punir un comité de shard corrompu ;
 - la reprise d'un shard bloqué (chapitre 10) ;
 - les chiffres eux-mêmes (201 voix, rotation d'un tiers par jour, délai de 6 secondes) : ils viennent d'un raisonnement, pas d'une mesure.
+
+## 17. Résistance aux ordinateurs quantiques (v0.4)
+
+Décision du 5 décembre 2026 : REGAM devient post-quantique avant le mainnet. Changer d'algorithme après le lancement est très difficile ; c'est le problème que Bitcoin et Ethereum devront résoudre avec des milliards en jeu. REGAM le règle pendant qu'il est encore temps.
+
+### La menace
+
+Un ordinateur quantique assez puissant, avec l'algorithme de Shor, retrouverait une clé privée à partir de la clé publique pour toutes les courbes elliptiques (ECDSA, Ed25519, X25519) et pour RSA. Avec l'algorithme de Grover, il ne fait que diviser par deux la sécurité des fonctions de hachage. Un attaquant peut aussi enregistrer aujourd'hui le trafic chiffré pour le déchiffrer plus tard (« harvest now, decrypt later »).
+
+### Ce que REGAM utilise (code v0.9)
+
+| Usage | Avant (v0.8) | Maintenant (v0.9) | Pourquoi |
+| --- | --- | --- | --- |
+| Signer les transactions | Ed25519 | ML-DSA-65 (NIST FIPS 204, catégorie de sécurité 3) | standard finalisé, rapide à vérifier, fondé sur les réseaux euclidiens, sans courbe elliptique |
+| Votes et propositions du comité | Ed25519 | ML-DSA-65 | un attaquant quantique ne peut pas voter à la place d'un validateur |
+| Chiffrement entre nœuds | X25519 seul | X25519 + ML-KEM-768 (NIST FIPS 203), motif Noise « XXhfs » | le trafic enregistré reste secret ; si ML-KEM tombait un jour, X25519 protège encore |
+| Hachage (blocs, Merkle, adresses) | BLAKE2b-256 | inchangé | 128 bits de sécurité même face à Grover |
+| Chiffrement des données | ChaCha20-Poly1305 | inchangé | clé de 256 bits, résistante au quantique |
+| Adresses | 20 octets | 32 octets | une recherche quantique d'antécédent reste hors de portée (2¹²⁸ essais) |
+
+Les implémentations viennent de la bibliothèque `cryptography` (version 48 ou plus, adossée à OpenSSL). Rien n'est inventé dans le code de REGAM.
+
+### Agilité cryptographique
+
+Chaque clé publique commence par un octet qui désigne son algorithme (aujourd'hui 0x01 = ML-DSA-65). Un nouvel algorithme reçoit un nouvel octet : les transactions, les votes et les blocs gardent leur forme, et le changement passe par un vote de gouvernance (chapitre 13), sans bifurcation destructrice. Les candidats suivis :
+
+- **FN-DSA (Falcon, futur FIPS 206)** : signatures environ 5 fois plus petites. Il n'est pas encore finalisé par le NIST ; il ne sera proposé qu'après sa publication définitive.
+- **SLH-DSA (FIPS 205)** : sécurité fondée uniquement sur le hachage, la plus prudente, mais signatures de 8 à 17 Ko. Option pour les clés les plus sensibles (trésorerie de la DAO, clés de genèse).
+
+### Le prix : la taille
+
+| | Ed25519 (v0.8) | ML-DSA-65 (v0.9) |
+| --- | --- | --- |
+| Clé publique | 32 octets | 1 953 octets |
+| Signature | 64 octets | 3 309 octets |
+| Transaction de transfert | ≈ 150 octets | ≈ 5 330 octets |
+| Commit d'un bloc, 201 voix | ≈ 28 Ko | ≈ 680 Ko |
+
+Conséquences dans le code v0.9 :
+
+- un bloc contient au plus **1 000 transactions** (5 000 avant), soit environ 5,3 Mo et 500 transactions par seconde **par shard**. Le calcul n'est pas le goulot (environ 10 000 transactions par seconde vérifiées par nœud sur 2 cœurs) : c'est la bande passante entre validateurs ;
+- la file d'attente d'un nœud est ramenée à 20 000 transactions (environ 100 Mo de mémoire).
+
+L'objectif de 1 000+ transactions par seconde du chapitre 1 passe donc par les shards (chapitre 16), ou par l'amélioration ci-dessous.
+
+### Ce qui reste à faire
+
+- **Clé publique une seule fois par compte.** Aujourd'hui, chaque transaction transporte la clé publique de l'expéditeur (1 953 octets). La chaîne pourrait la garder dans l'état après la première transaction, ce qui réduirait les transactions suivantes d'environ 36 %.
+- **Clés réseau des nœuds.** Elles restent en X25519 : elles prouvent l'identité d'un nœud pendant la connexion. Un attaquant quantique pourrait un jour se faire passer pour un nœud pendant une connexion en direct, mais sans pouvoir lire le trafic passé ni falsifier un bloc, un vote ou une transaction, tous signés en ML-DSA-65. À remplacer par une authentification ML-DSA avant le mainnet.
+- **Audit.** Ces algorithmes sont plus jeunes que les courbes elliptiques. Aucune sécurité n'est garantie pour toujours : c'est la raison de l'agilité cryptographique ci-dessus, et l'audit externe de la phase 4 doit couvrir cette partie.
+
