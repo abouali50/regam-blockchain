@@ -15,7 +15,7 @@ suite de tests échoue.
 | Transactions, soldes, dépôts, émission | `transaction.py`, `state.py`, `mempool.py`, `config.py` | rien trouvé |
 | Signatures et hachage | `crypto.py`, `polw.py` | rien trouvé |
 | Réseau et API | `p2p.py`, `service.py`, `rpc.py`, `guard.py`, Caddy | 1 faille moyenne, corrigée |
-| Exploitation | serveurs, clés, fonds | 1 risque grave, à traiter (voir plus bas) |
+| Exploitation | serveurs, clés, fonds | 1 risque grave, traité le 7 décembre (voir plus bas) |
 
 ## Failles corrigées
 
@@ -73,13 +73,13 @@ votes simplement en retard, ou d'un autre tour, ne sont jamais punis.
 
 ## Risques connus, non corrigés par du code
 
-1. **Clés des fonds sur un serveur (grave, à traiter maintenant).** La création du mainnet a
-   laissé les clés des fonds (communauté, écosystème, équipe, réserve, 400 millions de REGAM)
-   sur le serveur de Boston, dans `/root/regam-mainnet`. Il faut les copier hors ligne (clé USB,
-   deux copies) et les effacer du serveur.
-2. **Trois validateurs, un seul exploitant.** Les trois doivent tourner pour que la chaîne
-   avance ; un quatrième permettra d'en perdre un. Tant qu'une seule personne tient tous les
-   serveurs, la chaîne n'est pas décentralisée.
+1. **Clés des fonds (traité le 7 décembre).** La création du mainnet avait laissé les clés des
+   fonds (communauté, écosystème, équipe, réserve, 400 millions de REGAM) sur le serveur de
+   Boston. Elles ont été recopiées sur papier (deux copies, vérifiées) puis effacées du serveur
+   avec `shred`. Reste une archive sur un ordinateur, à effacer après une copie sur clé USB.
+2. **Un seul exploitant.** Depuis le 7 décembre, quatre validateurs de 10 voix chacun (Boston,
+   Paris, OVH, Royaume-Uni) : la chaîne avance si l'un d'eux tombe (27 voix sur 40). Tant
+   qu'une seule personne tient tous les serveurs, la chaîne n'est pas décentralisée.
 3. **Clés des validateurs en clair sur disque** (lisibles par l'utilisateur `regam` seul).
    Quiconque prend le contrôle d'un serveur peut voter à sa place.
 4. **Découverte des pairs sans réputation.** Un attaquant qui annonce beaucoup d'adresses peut
