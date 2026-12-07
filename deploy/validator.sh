@@ -17,6 +17,11 @@
 #        bash deploy/validator.sh demarrer <invitation>
 #      -> installe le service regam-validator et le demarre.
 #
+#   Entrer plus tard dans un reseau deja lance (apres "candidature") :
+#        bash deploy/validator.sh rejoindre <invitation|URL>
+#      -> le noeud suit la chaine ; il entre au comite apres un depot (regam stake)
+#         et le ticket de minage qu'il envoie lui-meme, a la fin de l'epoque.
+#
 #   Partager sans recopier (les cles post-quantiques font des lignes tres longues) :
 #        bash deploy/validator.sh partager            sert la candidature sur le port P2P
 #        bash deploy/validator.sh partager <fichier>  sert un autre fichier (l'invitation)
@@ -130,12 +135,16 @@ case "$ACTION" in
     regam share --file "$FILE" --port "$P2P_PORT" \
       --host "$( (ip -4 route get 1.1.1.1 2>/dev/null || true) | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)"
     ;;
-  demarrer)
+  demarrer|rejoindre)
     TOKEN="${2:-}"
-    [ -n "$TOKEN" ] || die "colle l'invitation : bash deploy/validator.sh demarrer <invitation>"
+    [ -n "$TOKEN" ] || die "colle l'invitation : bash deploy/validator.sh $ACTION <invitation>"
     [ -e "$DATA_DIR/key.json" ] || die "pas de cle ici : commence par 'bash deploy/validator.sh candidature'"
     step "1/3 Genese et pairs"
-    regam join --home "$DATA_DIR" --token "$TOKEN"
+    if [ "$ACTION" = rejoindre ]; then
+      regam join --home "$DATA_DIR" --token "$TOKEN" --late
+    else
+      regam join --home "$DATA_DIR" --token "$TOKEN"
+    fi
     step "2/3 Pare-feu"
     open_port
     step "3/3 Service regam-validator"
@@ -143,7 +152,12 @@ case "$ACTION" in
     sleep 3
     systemctl is-active --quiet regam-validator || die "le service ne demarre pas : journalctl -u regam-validator -n 50"
     echo "validateur demarre. Suivre : journalctl -u regam-validator -f"
-    echo "La chaine avance quand plus des deux tiers des voix sont en ligne."
+    if [ "$ACTION" = rejoindre ]; then
+      echo "Le noeud rattrape la chaine. Prochaine etape : recevoir des REGAM, puis"
+      echo "  regam stake --key $DATA_DIR/key.json --amount <montant>"
+    else
+      echo "La chaine avance quand plus des deux tiers des voix sont en ligne."
+    fi
     H="$(height)"; echo "hauteur actuelle : ${H:-0}"
     ;;
   "")
@@ -156,6 +170,6 @@ case "$ACTION" in
     echo "validateur relance, hauteur ${H:-$(height)}"
     ;;
   *)
-    die "action inconnue '$ACTION' : candidature, partager, demarrer, ou rien pour mettre a jour"
+    die "action inconnue '$ACTION' : candidature, partager, demarrer, rejoindre, ou rien pour mettre a jour"
     ;;
 esac

@@ -820,14 +820,19 @@ def _read_invitation(token: str) -> tuple[str, Genesis, list[str]]:
     return data["genesis"], genesis, peers
 
 
-def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
-    """Create the home of an observer node from an invitation."""
+def join(home: str, token: str, p2p_port: int, rpc_port: int, late: bool = False) -> None:
+    """Create the home of an observer node from an invitation. In the folder of a
+    candidate, start its validator: a founding one, or with `late` one that enters
+    a running network by deposit and mining."""
     home = os.path.abspath(os.path.expanduser(home))
     text, genesis, peers = _read_invitation(token)
     if os.path.exists(os.path.join(home, "key.json")) and \
             os.path.exists(os.path.join(home, "candidature.txt")):
-        _join_as_validator(home, text, genesis, peers)
+        _join_as_validator(home, text, genesis, peers, late)
         return
+    if late:
+        raise SystemExit("pas de clé de validateur ici : commence par "
+                         "'bash deploy/validator.sh candidature'")
     if os.path.exists(os.path.join(home, "config.json")):
         raise SystemExit(f"{home} contient déjà un nœud ; choisis un autre dossier")
     os.makedirs(home, exist_ok=True)
@@ -844,13 +849,19 @@ def join(home: str, token: str, p2p_port: int, rpc_port: int) -> None:
     print(f"Vérifier : python3 -m regam status --rpc http://127.0.0.1:{rpc_port}")
 
 
-def _join_as_validator(home: str, text: str, genesis: Genesis, peers: list[str]) -> None:
+def _join_as_validator(home: str, text: str, genesis: Genesis, peers: list[str],
+                       late: bool = False) -> None:
     """A server that sent its candidature receives the genesis: its validator starts
-    with the key it created itself."""
+    with the key it created itself. With `late`, the key is not in the genesis: the
+    node follows the running chain and enters the committee once its deposit is
+    locked and its ticket mined (it mines by itself)."""
     kp = _load_key(os.path.join(home, "key.json"))
-    if kp.public not in [pub for pub, _ in genesis.validators]:
+    founding = kp.public in [pub for pub, _ in genesis.validators]
+    if not founding and not late:
         raise SystemExit("la clé de ce serveur n'est pas dans cette genèse : vérifie que sa "
-                         "candidature a bien été ajoutée avant la création du réseau")
+                         "candidature a bien été ajoutée avant la création du réseau, ou, "
+                         "pour entrer dans un réseau déjà lancé : "
+                         "bash deploy/validator.sh rejoindre <invitation>")
     genesis_path = os.path.join(home, "genesis.json")
     if os.path.exists(genesis_path):
         with open(genesis_path) as f:
@@ -865,8 +876,17 @@ def _join_as_validator(home: str, text: str, genesis: Genesis, peers: list[str])
         f.write(text)
     with open(os.path.join(home, "config.json"), "w") as f:
         json.dump(config, f, indent=2)
-    print(f"Validateur prêt dans {home} (réseau {genesis.params.chain_id}, "
-          f"{len(config['peers'])} autres validateurs épinglés).")
+    if founding:
+        print(f"Validateur prêt dans {home} (réseau {genesis.params.chain_id}, "
+              f"{len(config['peers'])} autres validateurs épinglés).")
+    else:
+        p = genesis.params
+        print(f"Nouveau validateur prêt dans {home} (réseau {p.chain_id}, "
+              f"{len(config['peers'])} pairs épinglés).")
+        print(f"  adresse du validateur : {format_address(kp.address)}")
+        print(f"  il entre au comité après un dépôt d'au moins {_amount(p.min_deposit)} "
+              f"(une voix par tranche de {_amount(p.min_deposit)}), puis le ticket de "
+              "minage, qu'il envoie lui-même, et la fin de l'époque en cours")
     print(f"Lancer : python3 -m regam node --home {home}")
 
 
@@ -1162,6 +1182,8 @@ def main() -> None:
     j.add_argument("--token", required=True)
     j.add_argument("--p2p-port", type=int, default=26700)
     j.add_argument("--rpc-port", type=int, default=26701)
+    j.add_argument("--late", action="store_true",
+                   help="validateur qui entre dans un réseau déjà lancé (dépôt puis minage)")
     n = sub.add_parser("node", help="lance un nœud")
     n.add_argument("--home", required=True)
     n.add_argument("--genesis")
@@ -1209,7 +1231,7 @@ def main() -> None:
     elif args.cmd == "invite":
         invite(args.dir, args.host, args.save)
     elif args.cmd == "join":
-        join(args.home, args.token, args.p2p_port, args.rpc_port)
+        join(args.home, args.token, args.p2p_port, args.rpc_port, args.late)
     elif args.cmd == "node":
         run_node(args.home, args.genesis)
     elif args.cmd == "send":

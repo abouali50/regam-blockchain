@@ -337,6 +337,18 @@ clé réseau, ouvre le port P2P (26600) et lance le service `regam-validator`. L
 son premier bloc quand plus des deux tiers des voix sont en ligne. Mise à jour ensuite :
 `git pull --ff-only && bash deploy/validator.sh`.
 
+**Plus tard, un validateur de plus.** Un serveur qui n'était pas à la cérémonie crée sa clé
+de la même façon (`candidature`), puis entre dans le réseau déjà lancé :
+
+```bash
+bash deploy/validator.sh rejoindre <invitation ou http://…/invite>
+```
+
+Le nœud rattrape la chaîne. Il reçoit ensuite des REGAM, bloque un dépôt
+(`regam stake --key /var/lib/regam-validator/key.json --amount 10000` : une voix par tranche
+de 1 000 REGAM, 10 voix comme un validateur fondateur) et envoie lui-même son ticket de
+minage ; il siège au comité à la fin de l'époque (une heure).
+
 ### Découverte des pairs
 
 Chaque nœud annonce son adresse publique (`public_addr` dans `config.json`) et échange avec

@@ -13,6 +13,8 @@ import urllib.request
 
 import pytest
 
+from regam.config import UNIT
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -303,7 +305,7 @@ def test_validators_split_between_two_servers(tmp_path, procs):
 def test_genesis_ceremony_keys_created_on_each_server(tmp_path, procs):
     """Version 0.9: each validator makes its own key; only signed public candidatures
     travel; the genesis is built from them and each server starts with its own key."""
-    base = free_base_port(8)
+    base = free_base_port(10)
     homes, lines = [], []
     for i in range(4):
         home = str(tmp_path / f"serveur{i + 1}")
@@ -349,3 +351,24 @@ def test_genesis_ceremony_keys_created_on_each_server(tmp_path, procs):
     assert st["is_validator"] and st["validators"] == 4
     peers = json.loads(get(base + 1, "/peers")[2])
     assert peers["public_address"] == f"127.0.0.1:{base}" and len(peers["connected"]) == 3
+
+    # A fifth server enters the running network later: deposit, then its own ticket.
+    late = str(tmp_path / "serveur5")
+    out = regam("candidate", "--home", late, "--host", "127.0.0.1", "--name", "srv-5",
+                "--p2p-port", str(base + 8), "--rpc-port", str(base + 9)).stdout
+    address = re.search(r"adresse du validateur : (\S+)", out).group(1)
+    out = regam("join", "--home", late, "--token", token, "--late").stdout
+    assert "Nouveau validateur prêt" in out and address in out
+    start_node(procs, late)
+    rpc1 = f"http://127.0.0.1:{base + 1}"
+    regam("send", "--rpc", rpc1, "--key", str(tmp_path / "net" / "faucet.json"),
+          "--to", address, "--amount", "2001")
+    balance = lambda: json.loads(get(base + 9, f"/account/{address}")[2])
+    wait_for(lambda: int(balance()["balance"]) >= 2000 * UNIT, timeout=60)
+    regam("stake", "--rpc", f"http://127.0.0.1:{base + 9}", "--key",
+          os.path.join(late, "key.json"), "--amount", "2000")
+    members = lambda: [v["address"] for v in
+                       json.loads(get(base + 1, "/validators")[2])["validators"]]
+    wait_for(lambda: address in members(), timeout=120)
+    assert len(members()) == 5
+    wait_for(lambda: json.loads(get(base + 9, "/status")[2])["is_validator"], timeout=30)
