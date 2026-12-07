@@ -1238,6 +1238,8 @@ def mineur(rpc: str, key_path: str, auto_deposit: bool = False, once: bool = Fal
                     return
         except _Unreachable as e:
             note(f"réseau injoignable ({e}) ; nouvel essai dans {int(pause)} s")
+            if once:
+                raise SystemExit("réseau injoignable")
         time.sleep(pause)
 
 

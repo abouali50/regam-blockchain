@@ -26,6 +26,7 @@ jobs:
           - os: ubuntu-latest
             file: regam-mineur-linux
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,18 +49,18 @@ jobs:
         env:
           REGAM_RPC: http://127.0.0.1:9
           REGAM_MINEUR_CLE: ${{ runner.temp }}/essai.json
+          REGAM_MINEUR_UNE_FOIS: "1"
         run: |
           python - "dist/${{ matrix.file }}" <<'PY'
           import subprocess, sys
-          p = subprocess.Popen([sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, encoding="utf-8")
-          try:
-              out, _ = p.communicate(timeout=25)
-          except subprocess.TimeoutExpired:
-              p.kill()
-              out, _ = p.communicate()
-          print(out)
-          assert "Adresse du mineur" in out and "injoignable" in out, "le mineur fabriqué ne marche pas"
+          # The one-file build starts a child process: output goes to a file, never a
+          # pipe a leftover child could hold open.
+          with open("sortie.txt", "w") as out:
+              subprocess.run([sys.argv[1]], stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, timeout=120)
+          text = open("sortie.txt", encoding="utf-8", errors="replace").read()
+          print(text)
+          assert "Adresse du mineur" in text and "injoignable" in text, "le mineur fabriqué ne marche pas"
           PY
       - uses: actions/upload-artifact@v4
         with:

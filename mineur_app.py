@@ -19,7 +19,8 @@ def main() -> None:
             pass
     rpc = os.environ.get("REGAM_RPC", PUBLIC_RPC)
     try:
-        mineur(rpc, os.environ.get("REGAM_MINEUR_CLE", MINER_KEY))
+        mineur(rpc, os.environ.get("REGAM_MINEUR_CLE", MINER_KEY),
+               once=bool(os.environ.get("REGAM_MINEUR_UNE_FOIS")))
     except KeyboardInterrupt:
         print("\nmineur arrêté")
     except SystemExit as e:
