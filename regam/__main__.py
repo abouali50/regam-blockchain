@@ -890,6 +890,39 @@ def _join_as_validator(home: str, text: str, genesis: Genesis, peers: list[str],
     print(f"Lancer : python3 -m regam node --home {home}")
 
 
+def gateway(source: str, home: str, p2p_port: int, rpc_port: int) -> None:
+    """Create, next to a node of this server, the public gateway: an observer that
+    accepts signed transactions from anyone (behind Caddy) and passes them to the
+    network. It holds no key; it follows the chain through the local node first."""
+    source, home = (os.path.abspath(os.path.expanduser(d)) for d in (source, home))
+    if os.path.exists(os.path.join(home, "config.json")):
+        raise SystemExit(f"{home} contient déjà un nœud")
+    genesis_path = os.path.join(source, "genesis.json")
+    if not os.path.exists(genesis_path):     # a local network keeps it next to the nodes
+        genesis_path = os.path.join(os.path.dirname(source), "genesis.json")
+    try:
+        with open(genesis_path) as f:
+            text = f.read()
+        with open(os.path.join(source, "config.json")) as f:
+            cfg = json.load(f)
+    except FileNotFoundError:
+        raise SystemExit(f"aucun nœud REGAM dans {source}")
+    Genesis.from_json(text)
+    local = noise.public_bytes(load_or_create_node_key(os.path.join(source, "node_key.json")))
+    peers = [f"{local.hex()}@127.0.0.1:{cfg['p2p_port']}"] + list(cfg.get("peers", []))
+    os.makedirs(home, exist_ok=True)
+    with open(os.path.join(home, "genesis.json"), "w") as f:
+        f.write(text)
+    load_or_create_node_key(os.path.join(home, "node_key.json"))
+    config = {"listen_host": "127.0.0.1", "p2p_port": p2p_port, "rpc_host": "127.0.0.1",
+              "rpc_port": rpc_port, "rpc_allow_tx": True, "public_gateway": True,
+              "mine": False, "peers": peers, "allowed_peers": []}
+    with open(os.path.join(home, "config.json"), "w") as f:
+        json.dump(config, f, indent=2)
+    print(f"Passerelle publique créée dans {home} : API sur 127.0.0.1:{rpc_port}, "
+          f"{len(peers)} pairs (dont le nœud local).")
+
+
 def _busy_ports(ports, host: str = "127.0.0.1") -> list[int]:
     busy = []
     for port in ports:
@@ -1011,7 +1044,8 @@ def run_node(home: str, genesis_path: str | None) -> None:
                           rpc_allow_tx=cfg.get("rpc_allow_tx", True),
                           mine=cfg.get("mine", True), public_addr=public_addr,
                           target_peers=int(cfg.get("target_peers", 8)),
-                          discover=cfg.get("discover", True))
+                          discover=cfg.get("discover", True),
+                          public_gateway=cfg.get("public_gateway", False))
         await svc.start()
         role = "validateur" if svc.node.is_validator else "observateur"
         log(f"nœud démarré ({role}) hauteur={svc.node.chain.height} "
@@ -1090,6 +1124,121 @@ def mine(rpc: str, key_path: str, loop: bool) -> None:
             return
         while _rpc(rpc, f"/mining/{address}")["epoch"] == info["epoch"]:
             time.sleep(2)
+
+
+PUBLIC_RPC = "https://blockchain.pay212.online"
+MINER_KEY = os.path.join("~", ".regam", "mineur.json")
+
+
+class _Unreachable(Exception):
+    pass
+
+
+def _try_rpc(url: str, path: str, body=None):
+    """Like _rpc, but a network failure raises _Unreachable instead of stopping:
+    the miner waits and tries again rather than quitting."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url.rstrip("/") + path, data=data,
+                                 headers={"Content-Type": "application/json",
+                                          "User-Agent": "regam-mineur"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        try:
+            reason = json.loads(e.read()).get("error")
+        except Exception:
+            reason = f"erreur HTTP {e.code}"
+        if e.code == 429:
+            raise _Unreachable("trop de demandes, on ralentit")
+        raise SystemExit(f"refusé par le nœud : {_fr(reason)}")
+    except (OSError, ValueError) as e:
+        raise _Unreachable(str(e))
+
+
+def mineur(rpc: str, key_path: str, auto_deposit: bool = False, once: bool = False,
+           ask=input, pause: float = 30.0) -> None:
+    """The light miner for everyone: one command, or one double-click.
+
+    It creates the miner's key on this computer the first time (it never leaves
+    it), shows the address to receive REGAM on, offers to lock the deposit, then
+    solves the puzzle of each epoch and sends the ticket, forever. A network
+    failure is waited out, never fatal."""
+    path = os.path.expanduser(key_path)
+    print("REGAM — mineur léger (Proof of Light Work)")
+    print(f"réseau : {rpc}\n")
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
+        _write_key(path, KeyPair.generate())
+        print(f"Nouvelle clé de mineur créée : {path}")
+        print("  Elle reste sur cet ordinateur. Fais-en une copie : sans elle, les REGAM")
+        print("  de cette adresse sont perdus. Ne la donne jamais à personne.\n")
+    kp = _load_key(path)
+    address = format_address(kp.address)
+    print(f"Adresse du mineur : {address}\n")
+    last_epoch, last_note = None, ""
+
+    def note(text: str) -> None:
+        nonlocal last_note
+        if text != last_note:     # the same waiting message is not repeated every 30 s
+            print(time.strftime("%H:%M:%S"), text, flush=True)
+            last_note = text
+
+    while True:
+        try:
+            info = _try_rpc(rpc, f"/mining/{address}")
+            minimum, deposit = int(info["min_deposit"]), int(info["deposit"])
+            if deposit < minimum:
+                acc = _try_rpc(rpc, f"/account/{address}")
+                spendable, fee = int(acc["spendable"]), int(info["fee"])
+                if int(info["pending_nonce"]) > int(acc["nonce"]):
+                    # a transaction of ours (the deposit) waits for a block: never send twice
+                    note("dépôt en route : il attend d'entrer dans un bloc")
+                    time.sleep(min(pause, 5))
+                    continue
+                if spendable < minimum - deposit + 2 * fee:
+                    note(f"en attente : il faut {_amount(minimum)} en dépôt pour miner. "
+                         f"Solde disponible : {_amount(spendable)}. Envoie des REGAM à "
+                         f"l'adresse ci-dessus.")
+                    if once:
+                        raise SystemExit("pas encore de quoi miner")
+                    time.sleep(pause)
+                    continue
+                needed = minimum - deposit
+                if not auto_deposit:
+                    reply = ask(f"Bloquer {_amount(needed)} en dépôt pour miner ? Ils restent "
+                                "à toi et se retirent plus tard (o/n) : ").strip().lower()
+                    if reply not in ("o", "oui", "y", "yes"):
+                        raise SystemExit("dépôt refusé : le mineur s'arrête")
+                tx = stake(kp, needed, info["pending_nonce"], fee, info["chain_id"])
+                _try_rpc(rpc, "/tx", {"tx": tx.encode().hex()})
+                note(f"dépôt de {_amount(needed)} envoyé ; le minage commence dès qu'il est "
+                     "dans un bloc")
+                time.sleep(min(pause, 5))
+                continue
+            if info["can_mine"]:
+                params = Params(puzzle_log_n=info["puzzle"]["log_n"],
+                                puzzle_r=info["puzzle"]["r"], puzzle_bits=info["puzzle"]["bits"])
+                note(f"époque {info['epoch']} : résolution du puzzle…")
+                started = time.perf_counter()
+                nonce = polw.solve(params, bytes.fromhex(info["seed"]), kp.public)
+                tx = ticket(kp, info["epoch"], nonce, info["pending_nonce"], int(info["fee"]),
+                            info["chain_id"])
+                _try_rpc(rpc, "/tx", {"tx": tx.encode().hex()})
+                note(f"époque {info['epoch']} : ticket envoyé (puzzle résolu en "
+                     f"{time.perf_counter() - started:.1f} s). La part du pool arrive à la fin "
+                     "de l'époque.")
+                last_epoch = info["epoch"]
+                if once:
+                    return
+            elif info["epoch"] != last_epoch or once:
+                note(f"époque {info['epoch']} : {_fr(info['reason'])}")
+                last_epoch = info["epoch"]
+                if once:
+                    return
+        except _Unreachable as e:
+            note(f"réseau injoignable ({e}) ; nouvel essai dans {int(pause)} s")
+        time.sleep(pause)
 
 
 def show_status(rpc: str) -> None:
@@ -1184,6 +1333,12 @@ def main() -> None:
     j.add_argument("--rpc-port", type=int, default=26701)
     j.add_argument("--late", action="store_true",
                    help="validateur qui entre dans un réseau déjà lancé (dépôt puis minage)")
+    gw = sub.add_parser("passerelle", help="crée la passerelle publique des transactions")
+    gw.add_argument("--from", dest="source", default="/var/lib/regam-validator",
+                    help="dossier d'un nœud de ce serveur (genèse et pairs)")
+    gw.add_argument("--home", default="/var/lib/regam-public")
+    gw.add_argument("--p2p-port", type=int, default=26620)
+    gw.add_argument("--rpc-port", type=int, default=26621)
     n = sub.add_parser("node", help="lance un nœud")
     n.add_argument("--home", required=True)
     n.add_argument("--genesis")
@@ -1202,6 +1357,12 @@ def main() -> None:
     m.add_argument("--rpc", default=DEFAULT_RPC)
     m.add_argument("--key", required=True)
     m.add_argument("--loop", action="store_true", help="recommence à chaque époque")
+    mn = sub.add_parser("mineur", help="mineur pour tous : crée la clé, dépose, mine à chaque époque")
+    mn.add_argument("--rpc", default=os.environ.get("REGAM_RPC", PUBLIC_RPC))
+    mn.add_argument("--key", default=MINER_KEY, help=f"clé du mineur (défaut : {MINER_KEY})")
+    mn.add_argument("--depot-auto", action="store_true",
+                    help="bloque le dépôt minimum sans poser la question")
+    mn.add_argument("--une-fois", action="store_true", help="une seule époque, puis s'arrête")
     st = sub.add_parser("status", help="état d'un nœud")
     st.add_argument("--rpc", default=DEFAULT_RPC)
     bal = sub.add_parser("balance", help="solde d'une adresse")
@@ -1240,6 +1401,13 @@ def main() -> None:
         do_stake(args.rpc, args.key, args.amount, args.cmd == "unstake")
     elif args.cmd == "mine":
         mine(args.rpc, args.key, args.loop)
+    elif args.cmd == "passerelle":
+        gateway(args.source, args.home, args.p2p_port, args.rpc_port)
+    elif args.cmd == "mineur":
+        try:
+            mineur(args.rpc, args.key, args.depot_auto, args.une_fois)
+        except KeyboardInterrupt:
+            print("\nmineur arrêté")
     elif args.cmd == "status":
         show_status(args.rpc)
     else:

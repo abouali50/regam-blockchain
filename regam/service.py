@@ -46,7 +46,7 @@ class NodeService:
                  allowed_peers=None, max_peers: int = 64, rpc_allow_tx: bool = True,
                  mine: bool = True, public_addr: tuple[str, int] | None = None,
                  target_peers: int = 8, discover: bool = True,
-                 discover_every: float = 5.0, guard=None) -> None:
+                 discover_every: float = 5.0, guard=None, public_gateway: bool = False) -> None:
         if genesis.params.shard_count != 1:
             # Receipts between shards are not carried by the network protocol yet:
             # coins sent to another shard would never arrive.
@@ -73,7 +73,8 @@ class NodeService:
         self.p2p = P2P(self, host, p2p_port, node_key, prologue, allowed_peers, max_peers,
                        public_addr=public_addr, book_path=book, target_peers=target_peers,
                        discover=discover, discover_every=discover_every, guard=guard)
-        self.rpc = RpcServer(self, rpc_host, rpc_port, rpc_allow_tx, guard=self.p2p.guard)
+        self.rpc = RpcServer(self, rpc_host, rpc_port, rpc_allow_tx, guard=self.p2p.guard,
+                             public=public_gateway)
         self.driver = ConsensusDriver(self.node, self.broadcast, self.timing, self._committed)
         self.initial_peers = list(peers)
         self.log = log

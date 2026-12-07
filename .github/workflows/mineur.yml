@@ -1,0 +1,72 @@
+# REGAM — fabrique le mineur en un seul fichier pour Windows, Mac et Linux.
+# Lancé à la main (onglet Actions > « Mineur REGAM » > Run workflow) ou par une
+# étiquette mineur-v* ; les fichiers sont dans l'onglet Actions (Artifacts) et,
+# pour une étiquette, dans les Releases.
+# Auteur : Aziz Mernissi
+name: Mineur REGAM
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["mineur-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            file: regam-mineur-windows.exe
+          - os: macos-latest
+            file: regam-mineur-mac
+          - os: ubuntu-latest
+            file: regam-mineur-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dépendances
+        run: python -m pip install "cryptography>=48" pyinstaller pytest
+      - name: Le puzzle et les signatures post-quantiques marchent sur ce système
+        run: python -m pytest -q tests/test_regam.py
+      - name: Fabrication
+        run: pyinstaller --onefile --console --name regam-mineur mineur_app.py
+      - name: Nom du fichier
+        shell: bash
+        run: |
+          src=dist/regam-mineur
+          [ -f dist/regam-mineur.exe ] && src=dist/regam-mineur.exe
+          mv "$src" "dist/${{ matrix.file }}"
+      - name: Essai du fichier fabriqué (réseau injoignable : il doit attendre, pas planter)
+        shell: bash
+        env:
+          REGAM_RPC: http://127.0.0.1:9
+          REGAM_MINEUR_CLE: ${{ runner.temp }}/essai.json
+        run: |
+          python - "dist/${{ matrix.file }}" <<'PY'
+          import subprocess, sys
+          p = subprocess.Popen([sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+          try:
+              out, _ = p.communicate(timeout=25)
+          except subprocess.TimeoutExpired:
+              p.kill()
+              out, _ = p.communicate()
+          print(out)
+          assert "Adresse du mineur" in out and "injoignable" in out, "le mineur fabriqué ne marche pas"
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: dist/${{ matrix.file }}
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/mineur-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/${{ matrix.file }}

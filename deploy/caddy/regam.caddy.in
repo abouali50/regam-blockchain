@@ -1,4 +1,5 @@
-# REGAM Blockchain - page en direct et API en lecture seule, servies en HTTPS par le Caddy
+# REGAM Blockchain - explorateur, API en lecture et envoi des transactions signees,
+# servis en HTTPS par le Caddy
 # du serveur. Auteur : Aziz Mernissi
 # Installé par deploy/https.sh dans /etc/caddy/regam.caddy, importé depuis /etc/caddy/Caddyfile.
 
@@ -12,13 +13,31 @@
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
 		-Server
 	}
-	# Le noeud public ne sert que la lecture : aucune transaction ne passe par ici.
-	@ecriture method POST PUT PATCH DELETE
-	respond @ecriture "lecture seule" 403
-	request_body {
-		max_size 1KB
+	# Une seule ecriture possible : POST /tx, une transaction deja signee par son
+	# proprietaire, transmise a la passerelle publique (un observateur sans cle).
+	# Tout le reste est en lecture seule.
+	@transaction {
+		method POST
+		path /tx
 	}
-	reverse_proxy 127.0.0.1:@PORT@ {
-		header_up X-Real-IP {remote_host}
+	handle @transaction {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy 127.0.0.1:@PORT@ {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+	@ecriture method PUT PATCH DELETE POST
+	handle @ecriture {
+		respond "lecture seule" 403
+	}
+	handle {
+		request_body {
+			max_size 1KB
+		}
+		reverse_proxy 127.0.0.1:@PORT@ {
+			header_up X-Real-IP {remote_host}
+		}
 	}
 }

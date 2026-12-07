@@ -28,15 +28,21 @@ printf '%s' "$DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z
   || die "nom invalide : $DOMAIN"
 
 step "1/4 Page en direct de ce serveur"
-PORT="$(python3 - "$DATA_DIR" <<'PY'
-import glob, json, sys
+# The public gateway when this server has one (deploy/passerelle.sh), else the node
+# of the old two-server layout whose API listens on every interface.
+PORT="${REGAM_HTTPS_PORT:-$(python3 - "$DATA_DIR" <<'PY'
+import glob, json, os, sys
+gateway = "/var/lib/regam-public/config.json"
+if os.path.exists(gateway):
+    print(json.load(open(gateway))["rpc_port"])
+    sys.exit()
 for path in sorted(glob.glob(sys.argv[1] + "/node*/config.json")):
     c = json.load(open(path))
     if c.get("rpc_host") == "0.0.0.0":
         print(c["rpc_port"])
         break
 PY
-)" || true
+)}" || true
 [ -n "$PORT" ] || die "ce serveur ne porte pas la page en direct de REGAM : lance cette ligne sur le serveur ou tourne le noeud 1 (Paris)"
 python3 -c "import json,sys,urllib.request; json.load(urllib.request.urlopen('http://127.0.0.1:$PORT/status', timeout=10))" \
   || die "la page en direct ne repond pas sur le port $PORT : verifie que les noeuds tournent (regam status)"
@@ -87,5 +93,5 @@ done
 printf '\n==================================================================\n'
 printf ' PAGE REGAM EN HTTPS : https://%s/\n' "$DOMAIN"
 printf ' Certificat obtenu et renouvele automatiquement par Caddy.\n'
-printf ' Lecture seule : aucune transaction ne passe par cette adresse.\n'
+printf ' Lecture pour tous ; seules les transactions signees passent (POST /tx).\n'
 printf '==================================================================\n'

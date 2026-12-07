@@ -61,7 +61,7 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 112 tests (dont une partie sur de vrais nœuds en localhost)
+python -m pytest            # 113 tests (dont une partie sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
@@ -93,6 +93,21 @@ Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 REGAM`.
 Le minage distribue la monnaie et désigne qui peut entrer au comité. Il ne consomme presque
 rien : chaque identité résout **un** puzzle par époque, à difficulté fixe. Plus de matériel
 ne donne pas plus de tickets.
+
+**Le mineur pour tous** : une seule commande, ou un double-clic sur le fichier
+`regam-mineur` (Windows, Mac, Linux, fabriqué par GitHub : onglet Actions, « Mineur REGAM »).
+
+```bash
+regam mineur
+```
+
+La première fois, il crée la clé du mineur sur l'ordinateur (`~/.regam/mineur.json`, elle
+n'en sort jamais) et affiche l'adresse où recevoir des REGAM. Dès que 1 000 REGAM sont
+arrivés, il propose de les bloquer en dépôt, puis résout le puzzle de chaque époque et envoie
+le ticket, sans fin. Une coupure réseau ne l'arrête pas : il attend et réessaie. Il passe par
+la passerelle publique (`https://blockchain.pay212.online`, voir plus bas).
+
+Les mêmes étapes, une par une :
 
 ```bash
 regam keygen --out mineur.json                      # une identité
@@ -349,6 +364,21 @@ Le nœud rattrape la chaîne. Il reçoit ensuite des REGAM, bloque un dépôt
 de 1 000 REGAM, 10 voix comme un validateur fondateur) et envoie lui-même son ticket de
 minage ; il siège au comité à la fin de l'époque (une heure).
 
+### Passerelle publique des transactions
+
+Les validateurs ne sont jamais exposés à Internet. À côté de l'un d'eux, une **passerelle**
+(un observateur sans clé) sert l'explorateur et accepte les transactions déjà signées :
+
+```bash
+bash deploy/passerelle.sh blockchain.pay212.online
+```
+
+Caddy ne laisse passer qu'une écriture, `POST /tx` (64 Ko au plus) ; tout le reste est en
+lecture. La passerelle limite chaque adresse IP à une transaction par seconde, vérifie la
+signature avant de garder quoi que ce soit, et bannit une adresse après trois signatures
+fausses. Un portefeuille dans un navigateur peut l'appeler depuis un autre site (CORS) : elle
+ne détient ni cookie ni secret.
+
 ### Découverte des pairs
 
 Chaque nœud annonce son adresse publique (`public_addr` dans `config.json`) et échange avec
@@ -495,7 +525,7 @@ regam/
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus
 simulations/      simulateur du comité : blocage, falsification, coût d'une attaque
 deploy/           installation sur serveur (scripts + services systemd)
-tests/            112 tests
+tests/            113 tests
 ```
 
 Vie d'un bloc : le proposeur du tour (tiré au sort dans le comité) assemble le bloc →

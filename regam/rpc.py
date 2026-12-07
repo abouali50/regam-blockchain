@@ -15,8 +15,14 @@ the same machine (Caddy), the client is the last address of X-Forwarded-For.
 
 Amounts are strings in the smallest unit, so JavaScript clients lose no precision.
 
-A node whose API is opened to the Internet should run with `allow_tx=False`: it
-then only answers read requests.
+A node whose API is opened to the Internet either runs with `allow_tx=False` (it
+then only answers read requests) or as a public gateway (`public=True`): it then
+accepts signed transactions from anyone, with tighter limits, and a client that
+sends forged signatures is banned. A gateway is an observer, never a validator,
+so a flood on it does not slow the committee down.
+
+Browsers may call the API from another site (CORS): it holds no cookie and no
+secret, and a transaction is only ever accepted with its owner's signature.
 """
 from __future__ import annotations
 
@@ -39,6 +45,12 @@ _REASONS = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
             429: "Too Many Requests"}
 READ_RATE, READ_BURST = 20, 60      # requests per second and per client
 TX_RATE, TX_BURST = 10, 50          # transactions per second and per client
+# A public gateway: one transaction per second and per client, small bodies only.
+PUBLIC_TX_RATE, PUBLIC_TX_BURST = 1, 5
+PUBLIC_MAX_BODY = 64 << 10            # a post-quantum transaction is about 11 KB in hex
+FAULT_FORGED_TX = 34                  # three forged signatures and the client is banned
+CORS = ("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS"
+        "\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Max-Age: 600\r\n")
 
 
 class _Limited(Exception):
@@ -47,12 +59,13 @@ class _Limited(Exception):
 
 class RpcServer:
     def __init__(self, service, host: str, port: int, allow_tx: bool = True,
-                 guard: Guard | None = None) -> None:
+                 guard: Guard | None = None, public: bool = False) -> None:
         self.service = service
         self.guard = guard or Guard()
         self.host = host
         self.port = port
-        self.allow_tx = allow_tx
+        self.allow_tx = allow_tx or public
+        self.public = public
         self._server = None
         self._open = 0
 
@@ -76,6 +89,7 @@ class RpcServer:
 
     async def _serve(self, reader, writer) -> None:
         ctype = "application/json"
+        client = "?"
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
             lines = head.decode("latin-1").split("\r\n")
@@ -85,18 +99,23 @@ class RpcServer:
                 name, _, value = line.partition(":")
                 if name.strip().lower() == "content-length":
                     length = int(value.strip())
-            if not 0 <= length <= MAX_BODY:
+            if not 0 <= length <= (PUBLIC_MAX_BODY if self.public else MAX_BODY):
                 raise ValueError("body too large")
             body = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""
             path = path.split("?")[0]
             client = self._client(writer, lines)
             if self.guard.is_banned(client):
                 raise _Limited()
-            kind, rate, burst = (("tx", TX_RATE, TX_BURST) if method == "POST"
-                                 else ("read", READ_RATE, READ_BURST))
+            if method == "POST":
+                kind, rate, burst = (("tx", PUBLIC_TX_RATE, PUBLIC_TX_BURST) if self.public
+                                     else ("tx", TX_RATE, TX_BURST))
+            else:
+                kind, rate, burst = "read", READ_RATE, READ_BURST
             if not self.guard.allow(client, "rpc-" + kind, rate, burst):
                 raise _Limited()
-            if method == "GET" and path == "/":
+            if method == "OPTIONS":           # CORS preflight of a browser wallet
+                status, result = 200, {}
+            elif method == "GET" and path == "/":
                 status, result, ctype = 200, STATUS_PAGE, "text/html; charset=utf-8"
             else:
                 status, result = self._route(method, path, body)
@@ -105,12 +124,14 @@ class RpcServer:
             status, result = 400, {"error": str(e) or "bad request"}
         except MempoolError as e:
             status, result = 400, {"error": str(e)}
+            if self.public and "signature" in str(e):
+                self.guard.fault(client, FAULT_FORGED_TX, "forged transaction")
         except _Limited:
             status, result = 429, {"error": "too many requests, slow down"}
         try:
             payload = (result if isinstance(result, str) else json.dumps(result)).encode()
             writer.write(f"HTTP/1.1 {status} {_REASONS[status]}\r\nContent-Type: {ctype}\r\n"
-                         f"Content-Length: {len(payload)}\r\nX-Content-Type-Options: nosniff\r\n"
+                         f"Content-Length: {len(payload)}\r\nX-Content-Type-Options: nosniff\r\n{CORS}"
                          f"Connection: close\r\n\r\n".encode() + payload)
             await writer.drain()
         except (ConnectionError, OSError):
