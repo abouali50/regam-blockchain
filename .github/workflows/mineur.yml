@@ -43,7 +43,7 @@ jobs:
           src=dist/regam-mineur
           [ -f dist/regam-mineur.exe ] && src=dist/regam-mineur.exe
           mv "$src" "dist/${{ matrix.file }}"
-      - name: Essai du fichier fabriqué (réseau injoignable : il doit attendre, pas planter)
+      - name: "Essai du fichier fabriqué (réseau injoignable : il doit attendre, pas planter)"
         shell: bash
         env:
           REGAM_RPC: http://127.0.0.1:9
