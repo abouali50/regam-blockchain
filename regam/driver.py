@@ -217,13 +217,25 @@ class ConsensusDriver:
 
     # --------------------------------------------------------------------- rules
     def _find_block(self, block_hash: bytes):
-        """The blocks held with this id. Usually one; a proposer may have sent a
-        forged body under a good header in another round, so all are returned and
-        the one that validates is committed."""
-        found = [p.block for p in self.proposals.values() if p.block.hash == block_hash]
+        """The distinct bodies held under this block id, the one already executed
+        first. Usually there is one; a proposer may have sent a forged body under a
+        good header in another round. At most one body per round is held, so the
+        work stays bounded by the rounds of the height."""
+        chain = self.node.chain
+        candidates = [p.block for p in self.proposals.values() if p.block.hash == block_hash]
         valid = self.node.valid_block
-        if valid is not None and valid.hash == block_hash and all(b is not valid for b in found):
-            found.insert(0, valid)
+        if valid is not None and valid.hash == block_hash:
+            candidates.insert(0, valid)
+        found, seen = [], set()
+        for block in candidates:
+            raw = block.encode()
+            if raw in seen:
+                continue                      # same bytes, another object: tried once
+            seen.add(raw)
+            if raw == chain._pending_raw:
+                found.insert(0, block)        # executed already: commits at no cost
+            else:
+                found.append(block)
         return found
 
     @staticmethod
@@ -247,10 +259,10 @@ class ConsensusDriver:
         for block_hash, stake in pc_stakes.items():
             if block_hash != NIL and stake >= need:
                 blocks = self._find_block(block_hash)
-                if blocks:
-                    self._commit(blocks, round_, [v for v in precommits.values()
-                                                  if v.block_hash == block_hash])
+                if blocks and self._commit(blocks, round_, [v for v in precommits.values()
+                                                            if v.block_hash == block_hash]):
                     return
+                # no valid body held yet: the rounds go on, and syncing fetches the block
 
         # 2. More than 1/3 of the stake is already in a later round: join it.
         if round_ > self.round:
@@ -284,11 +296,9 @@ class ConsensusDriver:
         if sum(self._stakes(self.precommits.get(round_, {}), validators).values()) >= need:
             self._once(("precommit", round_), self.t.precommit, self._timeout_precommit)
 
-    def _commit(self, blocks, round_: int, votes) -> None:
+    def _commit(self, blocks, round_: int, votes) -> bool:
+        """Commit the first body that validates. False if none does."""
         commit = Commit(self.height, round_, blocks[0].hash, tuple(votes))
-        if len(blocks) > 1:   # the body already executed first: it commits at no cost
-            raw = self.node.chain._pending_raw
-            blocks = sorted(blocks, key=lambda b: b.encode() != raw)
         for block in blocks:
             try:
                 self.node.on_commit(block, commit)
@@ -296,8 +306,9 @@ class ConsensusDriver:
             except BlockError:
                 continue
         else:
-            return   # cannot happen with an honest 2/3; never crash the node on it
+            return False   # cannot happen with an honest 2/3; never crash the node on it
         self.last_commit = self.loop.time()
         if self.on_commit is not None:
             self.on_commit(block, commit)
         self.new_height()
+        return True

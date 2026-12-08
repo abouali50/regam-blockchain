@@ -146,7 +146,7 @@ async function api(path, body) {
   const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'},
                                       body: JSON.stringify(body)} : {cache: 'no-store'});
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || ('erreur ' + r.status));
+  if (!r.ok) { const e = new Error(data.error || ('erreur ' + r.status)); e.refused = true; throw e; }
   return data;
 }
 async function controlCode(seedHex) {   // same code as the paper backup of the fund keys
@@ -190,21 +190,43 @@ function stored() { try { return JSON.parse(localStorage.getItem(STORE)); } catc
 // refused before anything is signed (security review, December 2026, point 14).
 const CHAIN_ID = __CHAIN_ID__;
 
+// Every unlock opens a new session; an operation prepared in one session is
+// never signed in another, nor after the wallet locked (second review, point 15).
+let session = 0;
+
 async function prepareTx(kind, to, value) {
+  if (!wallet || expired()) { lockNow(); throw new Error('portefeuille verrouillé, rien n’est signé'); }
+  const opened = session;
   const info = await api('/mining/' + wallet.address);
   if (info.chain_id !== CHAIN_ID) throw new Error('la passerelle répond pour un autre réseau (' + info.chain_id + '), rien n’est signé');
   const signing = concat(be(CHAIN_ID, 4), be(kind, 1), wallet.pub, be(info.pending_nonce, 8),
                          to, be(value, 8), be(info.fee, 8), be(0, 1), be(0, 4));
-  return {signing, fee: info.fee, nonce: info.pending_nonce};
+  return {signing, fee: info.fee, nonce: info.pending_nonce, session: opened};
 }
 
 async function sendTx(prepared) {
-  if (!wallet) throw new Error('portefeuille verrouillé, rien n’est envoyé');
+  // Checked again right before signing: a confirmation left open, a laptop that
+  // slept, or a lock in between, and nothing is signed.
+  if (!wallet || expired() || prepared.session !== session) {
+    lockNow(); throw new Error('portefeuille verrouillé pendant la confirmation, rien n’est signé');
+  }
   const txHash = H('regam/tx', prepared.signing);
   const sig = RegamPQ.sign(txHash, wallet.sk);
   if (!RegamPQ.verify(sig, txHash, wallet.pub.slice(1))) throw new Error('signature fausse, rien n’est envoyé');
-  const r = await api('/tx', {tx: hex(concat(prepared.signing, sig))});
-  if (r.hash !== hex(txHash)) throw new Error('la passerelle annonce une autre transaction que celle signée');
+  const local = hex(txHash);
+  let r;
+  try { r = await api('/tx', {tx: hex(concat(prepared.signing, sig))}); }
+  catch (e) {
+    // A refusal by the network is certain; a lost answer is not: the transaction
+    // may have left. Its id is given so its fate can be checked.
+    if (e.refused) throw e;
+    const err = new Error('réponse perdue : statut inconnu. Transaction ' + local + ' — vérifie l’historique avant de renvoyer.');
+    err.unknown = true; throw err;
+  }
+  if (r.hash !== local) {
+    const err = new Error('la passerelle annonce une autre empreinte : statut inconnu. Ta transaction est ' + local + ' — vérifie l’historique avant de renvoyer.');
+    err.unknown = true; throw err;
+  }
   return {hash: r.hash, fee: prepared.fee};
 }
 
@@ -350,19 +372,30 @@ function home() {
 // (security review, December 2026, point 15).
 const IDLE_MS = 5 * 60 * 1000, HIDDEN_MS = 2 * 60 * 1000;
 let lastUse = Date.now(), hiddenSince = 0, lockTimer = null;
+function expired() {
+  const now = Date.now();
+  return now - lastUse > IDLE_MS || (hiddenSince > 0 && now - hiddenSince > HIDDEN_MS);
+}
 function lockNow() {
+  session += 1;                       // whatever was prepared before is void
+  clearInterval(lockTimer);
   if (!wallet) return;
-  wallet = null; clearInterval(timer); clearInterval(lockTimer); lockScreen();
+  if (wallet.sk && wallet.sk.fill) wallet.sk.fill(0);
+  if (wallet.seed && wallet.seed.fill) wallet.seed.fill(0);
+  wallet = null; clearInterval(timer); lockScreen();
 }
 function armAutoLock() {
+  session += 1;
   lastUse = Date.now(); hiddenSince = document.hidden ? Date.now() : 0;
   clearInterval(lockTimer);
-  lockTimer = setInterval(() => {
-    const now = Date.now();
-    if (now - lastUse > IDLE_MS || (hiddenSince && now - hiddenSince > HIDDEN_MS)) lockNow();
-  }, 10000);
+  lockTimer = setInterval(() => { if (expired()) lockNow(); }, 10000);
 }
-for (const ev of ['pointerdown', 'keydown', 'touchstart']) document.addEventListener(ev, () => { lastUse = Date.now(); }, true);
+// The deadline is checked BEFORE a touch renews it: coming back after the limit
+// locks, it does not count as use.
+for (const ev of ['pointerdown', 'keydown', 'touchstart']) document.addEventListener(ev, () => {
+  if (wallet && expired()) { lockNow(); return; }
+  lastUse = Date.now();
+}, true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenSince = Date.now();
   else { if (hiddenSince && Date.now() - hiddenSince > HIDDEN_MS) lockNow(); hiddenSince = 0; }
@@ -373,12 +406,12 @@ async function confirmAndSend(box, button, text, kind, to, value) {
   try {
     // Everything that is signed is shown first: network, operation, maximum fee.
     const tx = await prepareTx(kind, to, value);
-    if (!confirm(text + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee, 4) +
+    if (!confirm(text + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee) +
                  ' REGAM (le réseau prélève le tarif du bloc, souvent moins).')) return;
     say(box, 'signature et envoi…', true);
     const r = await sendTx(tx);
     say(box, 'Transmise au réseau. Transaction ' + r.hash.slice(0, 16) + '… — visible dans l’historique une fois incluse dans un bloc (quelques secondes).', true);
-  } catch (e) { say(box, 'Refusé : ' + e.message, false); }
+  } catch (e) { say(box, (e.unknown ? 'Attention : ' : 'Refusé : ') + e.message, false); }
   finally { button.disabled = false; }
 }
 

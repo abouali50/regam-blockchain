@@ -92,12 +92,15 @@ class Mempool:
         if tx.fee < chain.next_base_fee():
             raise MempoolError("fee below the current fee")
         height = chain.height + 1
-        # What the sender's earlier pending transactions will already have spent:
-        # each one is checked against what is left, not against the whole balance.
-        earlier = self.by_sender.get(sender, {})
-        need = _cost(tx) + sum(_cost(t) for n, (_, t) in earlier.items() if n < tx.nonce)
-        if acc.spendable(height) < need:
+        # Everything this sender has pending, in any order of arrival, must fit in
+        # what it holds: the queue stays executable from the first nonce to the last
+        # (reviews of 8 December 2026, point 7). A replacement takes its old place.
+        others = [t for n, (_, t) in self.by_sender.get(sender, {}).items() if n != tx.nonce]
+        if acc.spendable(height) < _cost(tx) + sum(_cost(t) for t in others):
             raise MempoolError("insufficient balance")
+        if tx.kind == UNSTAKE and \
+                acc.stake < tx.amount + sum(t.amount for t in others if t.kind == UNSTAKE):
+            raise MempoolError("insufficient deposit")
         if tx.kind == UNSTAKE:
             if acc.stake < tx.amount:
                 raise MempoolError("insufficient deposit")
@@ -134,7 +137,7 @@ class Mempool:
             self._strikes.add(sender)         # one costly check per identity and per epoch
             raise MempoolError("the ticket does not solve the puzzle")
         if old is None:
-            if self.size >= self.max_size:
+            if self.size >= self.max_size and not self._evict_stuck():
                 raise MempoolError("mempool full")
             self.size += 1
             self._seq += 1
@@ -143,12 +146,34 @@ class Mempool:
             seq = old[0]                      # a replacement keeps its place in the queue
             if old[1].kind == TICKET:
                 self.tickets.pop(sender, None)
+        queue = self.by_sender.get(sender)   # an eviction may have just emptied it
         if queue is None:
             queue = self.by_sender[sender] = {}
         queue[tx.nonce] = (seq, tx)
         self._born[(sender, tx.nonce)] = height
         if tx.kind == TICKET:
             self.tickets[sender] = tx.nonce
+
+    def _stuck(self, sender: bytes, queue: dict) -> list[int]:
+        """Nonces of `sender` that wait behind a missing one."""
+        ready = self.chain.state.committed(sender).nonce
+        while ready in queue:
+            ready += 1
+        return [n for n in queue if n > ready]
+
+    def _evict_stuck(self) -> bool:
+        """Full pool: make room by dropping the newest transaction that cannot run
+        before a missing nonce arrives. False if every pending one can run."""
+        newest = None
+        for sender, queue in self.by_sender.items():
+            for n in self._stuck(sender, queue):
+                seq = queue[n][0]
+                if newest is None or seq > newest[0]:
+                    newest = (seq, sender, n)
+        if newest is None:
+            return False
+        self._remove(newest[1], newest[2])
+        return True
 
     def select(self, base_fee: int, limit: int, max_tickets: int | None = None) -> list[Transaction]:
         """First come, first served, keeping each sender's transactions in nonce order."""
@@ -189,11 +214,8 @@ class Mempool:
         horizon = self.chain.height - GAP_EXPIRY_BLOCKS
         if horizon > 0 and self._born:
             for sender, queue in list(self.by_sender.items()):
-                ready = state.committed(sender).nonce
-                while ready in queue:
-                    ready += 1
-                for n in [n for n in queue if n > ready
-                          and self._born.get((sender, n), horizon) < horizon]:
+                for n in [n for n in self._stuck(sender, queue)
+                          if self._born.get((sender, n), horizon) < horizon]:
                     self._remove(sender, n)
         self._roll_epoch(self.chain.mining_info()[0])
 

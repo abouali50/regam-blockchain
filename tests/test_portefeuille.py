@@ -44,7 +44,8 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page = browser.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.on("dialog", lambda d: d.accept())
+        dialogs = []
+        page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
         page.goto(url + "/portefeuille")
         page.click("text=Créer un portefeuille")
         seed = "".join(page.locator(".seed span").all_inner_texts())
@@ -94,5 +95,14 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page.fill("input[type=password]", "mot-de-passe-solide")
         page.click("button:text-is('Ouvrir')")
         page.wait_for_selector("text=Mon adresse")
+
+        # what is signed was shown: network and maximum fee (second review, point 14)
+        assert any("Réseau REGAM 7342" in m and "frais maximum" in m for m in dialogs)
+
+        # left unused past the limit, the next touch locks instead of renewing (point 15)
+        page.evaluate("lastUse = Date.now() - 6 * 60 * 1000")
+        page.keyboard.press("Shift")
+        page.wait_for_selector("button:text-is('Ouvrir')")
+        assert page.evaluate("wallet === null")
         browser.close()
     assert not errors

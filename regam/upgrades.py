@@ -15,6 +15,15 @@ Rules:
                 as it was for lack of candidates. A double vote is accepted as
                 evidence only while the deposit that backed it is still locked
                 or unbonding (security review of December 2026, points 2, 3, 5b).
+                When the committee is renewed as it was, each member keeps at most
+                the votes its deposit still covers: a deposit withdrawn under the
+                old rule does not keep votes it no longer backs.
+
+                A member leaves by no longer standing as a candidate: it is out of
+                the committee at the next epoch whose candidates are enough to draw
+                one, and may then withdraw. While too few others stand, it stays:
+                a validator never leaves votes without a deposit behind them nor
+                the network without a quorum (decided 8 December 2026).
 """
 from __future__ import annotations
 
@@ -23,7 +32,15 @@ MANDATE_LOCK = "mandate_lock"
 RULES = (MANDATE_LOCK,)
 
 # "<genesis hash, hex>": {rule: first height where it applies}
+# A height is always the first block of an epoch: the committee drawn there
+# already follows the new rule.
 ACTIVATIONS: dict[str, dict[str, int]] = {
+    # REGAM mainnet (chain 7342), launched on 5 December 2026. Block 205 201 opens
+    # epoch 114, about 48 hours after this version: all four validators must run it
+    # before then (second security review, 8 December 2026).
+    "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd": {
+        MANDATE_LOCK: 205_201,
+    },
 }
 
 

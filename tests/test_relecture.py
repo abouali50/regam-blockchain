@@ -3,6 +3,7 @@
 Chaque test rejoue le défaut décrit dans la relecture. S'il échoue, le défaut est revenu.
 """
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -318,3 +319,209 @@ def test_8_les_octets_d_un_pair_sont_comptes_avant_d_etre_dechiffres():
             await peer.read()                       # trame de 16 Mo envoyée morceau par morceau
         assert _Rx.decrypted <= 3                   # le travail s'arrête au quota
     asyncio.run(scenario())
+
+
+# =============================== seconde relecture (8 décembre, après-midi)
+
+from types import SimpleNamespace
+
+from regam.driver import ConsensusDriver
+from regam.p2p import _global
+from regam.upgrades import ACTIVATIONS
+
+MAINNET = "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd"
+
+
+def test_le_mainnet_active_la_regle_a_une_hauteur_future_debut_d_epoque():
+    h = ACTIVATIONS[MAINNET][MANDATE_LOCK]
+    assert h > 118_451 + 43_200              # au moins un jour après le rejeu réussi
+    assert (h - 1) % 1800 == 0               # premier bloc d'une époque
+    assert activation_heights(bytes.fromhex(MAINNET)) == {MANDATE_LOCK: h}
+
+
+def _set_rules(nodes, height):
+    for n in nodes:
+        n.chain.state.activations = {MANDATE_LOCK: height}
+
+
+def test_transition_a_la_hauteur_h_avec_versions_melangees_avant_h():
+    """Deux nœuds « anciens » (règle jamais active) et deux « nouveaux » (règle à H)
+    s'accordent jusqu'à H-1. Tous sont à jour avant H, et s'accordent à H et après.
+    Un membre qui a retiré une partie de son dépôt sous l'ancienne règle ne garde,
+    à la reconduction de H, que les voix que son dépôt couvre encore."""
+    net, vkeys, _, _ = make_net()
+    H = 3 * P.epoch_blocks + 1                # premier bloc de l'époque 3
+    old, new = net.nodes[:2], net.nodes[2:]
+    _set_rules(old, 10 ** 9)
+    _set_rules(new, H)
+    chain = net.nodes[0].chain
+    leaver = vkeys[0]
+    net.step()
+    net.submit(unstake(leaver, P.min_deposit, _validator_nonce(chain, leaver), FEE, CID))
+    net.step()                                # accepté partout : la règle n'est pas encore active
+    assert chain.state.get(leaver.address).stake == DEPOSIT - P.min_deposit
+    while chain.height < H - 1:
+        net.step()
+    assert len({n.chain.state.root() for n in net.nodes}) == 1      # accord à H-1
+    _set_rules(old, H)                        # les deux derniers sont mis à jour avant H
+    roots = []
+    for _ in range(2):                        # H et H+1
+        net.step()
+        roots.append({n.chain.state.root() for n in net.nodes})
+    assert all(len(r) == 1 for r in roots)
+    for n in net.nodes:                       # reconduction à H : 9 voix couvertes, pas 10
+        assert n.chain.validators[leaver.address] == DEPOSIT // P.min_deposit - 1
+    other = vkeys[1]                          # après H, un nouveau retrait est refusé
+    with pytest.raises(MempoolError, match="backs the votes"):
+        net.nodes[0].mempool.add(unstake(other, UNIT, _validator_nonce(chain, other), FEE, CID))
+
+
+def test_sortie_d_un_validateur_remplacement_et_restitution_du_depot():
+    params = replace(P, committee_min=3)
+    keys = [KeyPair.generate()]
+    net, vkeys, _ = LocalNetwork.create([DEPOSIT] * 4, {keys[0].address: 10 * UNIT}, params,
+                                        liquid=10 * UNIT)
+    chain = net.nodes[0].chain
+    leaving_node, leaver = net.nodes[3], vkeys[3]
+    # 1. il ne se porte plus candidat ; les trois autres oui
+    net.mine(offline=[leaving_node])
+    while chain.height < params.epoch_blocks:
+        net.step()
+    tx = unstake(leaver, DEPOSIT, _validator_nonce(chain, leaver), FEE, CID)
+    with pytest.raises(MempoolError, match="backs the votes"):
+        net.nodes[0].mempool.add(tx)          # 2. tant qu'il siège, son dépôt reste
+    net.step()                                # 3. époque suivante : comité de trois
+    assert leaver.address not in chain.validators and len(chain.validators) == 3
+    net.submit(tx)                            # 4. il peut retirer tout son dépôt
+    net.step()
+    assert chain.state.get(leaver.address).stake == 0
+    before = chain.state.get(leaver.address).balance
+    for _ in range(params.unbonding_blocks):
+        net.step()                            # 5. le quorum tient avec 30 voix sur 30
+    assert chain.state.get(leaver.address).balance == before + DEPOSIT
+    assert chain.state.check_supply()
+
+
+def test_deux_departs_a_la_fois_sans_remplacant_le_comite_reste_et_les_depots_aussi():
+    params = replace(P, committee_min=3)
+    net, vkeys, _ = LocalNetwork.create([DEPOSIT] * 4, {}, params, liquid=10 * UNIT)
+    chain = net.nodes[0].chain
+    net.mine(offline=net.nodes[2:])           # deux candidats seulement : moins que 3
+    while chain.height <= params.epoch_blocks:
+        net.step()
+    assert len(chain.validators) == 4         # comité reconduit
+    for kp in vkeys[2:]:                      # la règle choisie : ils restent, garantis
+        with pytest.raises(MempoolError, match="backs the votes"):
+            net.nodes[0].mempool.add(unstake(kp, UNIT, _validator_nonce(chain, kp), FEE, CID))
+
+
+def _driver_for(node):
+    d = ConsensusDriver(node, lambda *a: None, None)
+    d.loop = SimpleNamespace(time=lambda: 0.0)
+    d.height = node.chain.height + 1
+    return d
+
+
+def test_17_pilote_plusieurs_corps_un_seul_essai_par_contenu_le_bon_d_abord():
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    tx = transfer(alice, bob.address, UNIT, 0, FEE, CID)
+    good = Blockchain(genesis).build_block([tx], [], vkeys[0].address,
+                                           genesis.timestamp_ms + P.block_time_ms)
+    forged = Block(good.header, (), good.evidence, good.inbound, good.votes)
+    copy = Block.decode(good.encode())        # autre objet, mêmes octets
+    node.chain.execute_pending(good)
+    d = _driver_for(node)
+    d.proposals = {0: SimpleNamespace(block=forged), 1: SimpleNamespace(block=copy),
+                   2: SimpleNamespace(block=good)}
+    found = d._find_block(good.hash)
+    assert len(found) == 2 and found[0].encode() == good.encode()   # dédupliqués, le bon d'abord
+    commit = _commit_for(good, vkeys)
+    assert d._commit(found, 0, commit.votes)
+    assert node.chain.height == 1 and node.chain.store.get(1)[0] == good.encode()
+
+
+def test_17_pilote_sans_bon_corps_n_avance_pas_puis_avance_quand_il_arrive():
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    tx = transfer(alice, bob.address, UNIT, 0, FEE, CID)
+    good = Blockchain(genesis).build_block([tx], [], vkeys[0].address,
+                                           genesis.timestamp_ms + P.block_time_ms)
+    forged = Block(good.header, (), good.evidence, good.inbound, good.votes)
+    d = _driver_for(node)
+    votes = _commit_for(good, vkeys).votes
+    d.proposals = {0: SimpleNamespace(block=forged)}
+    assert not d._commit(d._find_block(good.hash), 0, votes)          # rien d'écrit
+    assert node.chain.height == 0
+    d.proposals[1] = SimpleNamespace(block=good)                       # arrive en retard
+    assert d._commit(d._find_block(good.hash), 0, votes)
+    assert node.chain.height == 1
+
+
+class _IndexFailsOnce(SqliteStore):
+    fail_at = 2
+
+    def index(self, height, entries):
+        if height == self.fail_at:
+            self.fail_at = None
+            raise OSError("index en panne")
+        super().index(height, entries)
+
+
+def test_13_index_en_panne_a_h_aucun_paiement_ne_manque_apres_redemarrage(tmp_path):
+    keys = [KeyPair.generate() for _ in range(2)]
+    net, vkeys, genesis = LocalNetwork.create(
+        [DEPOSIT] * 4, {k.address: 50 * UNIT for k in keys}, P, liquid=10 * UNIT)
+    path = str(tmp_path / "chain.db")
+    disk = Node(genesis, name="disk", store=_IndexFailsOnce(path))
+    net.add_node(disk)
+    for nonce in range(4):                    # un paiement par bloc : blocs 1 à 4
+        net.submit(transfer(keys[0], keys[1].address, UNIT, nonce, FEE, CID))
+        net.step()
+    assert disk.chain.height == 4             # le nœud n'est pas tombé
+    disk.chain.store.close()
+    reopened = Blockchain(genesis, SqliteStore(path))
+    heights = sorted(hh for hh, _ in reopened.store.history(keys[1].address, 50, 10))
+    assert heights == [1, 2, 3, 4]            # le trou de la hauteur 2 est comblé
+    reopened.store.close()
+
+
+def test_7_file_reçue_dans_le_desordre_remplacement_retraits_et_pool_plein():
+    net, _, (alice, bob, carol), _ = make_net(funds=10 * UNIT)
+    pool = net.nodes[0].mempool
+    # dans le désordre : le nonce 1 arrive d'abord, puis le 0 ne tient plus
+    pool.add(transfer(alice, bob.address, 6 * UNIT, 1, FEE, CID))
+    with pytest.raises(MempoolError, match="insufficient balance"):
+        pool.add(transfer(alice, bob.address, 6 * UNIT, 0, FEE, CID))
+    # un remplacement compte à la place de l'ancien, pas en plus
+    pool.add(transfer(alice, bob.address, 3 * UNIT, 1, 2 * FEE, CID))
+    pool.add(transfer(alice, bob.address, 6 * UNIT, 0, FEE, CID))
+    # plusieurs retraits ne dépassent pas le dépôt
+    net.submit(stake(carol, 2 * UNIT, 0, FEE, CID))
+    net.step()
+    pool.add(unstake(carol, UNIT, 1, FEE, CID))
+    pool.add(unstake(carol, UNIT, 2, FEE, CID))
+    with pytest.raises(MempoolError, match="insufficient deposit"):
+        pool.add(unstake(carol, UNIT, 3, FEE, CID))
+    # pool plein : une transaction bloquée laisse sa place à une qui peut passer
+    pool.add(transfer(bob, carol.address, UNIT, 5, FEE, CID))      # bloquée (trou)
+    pool.max_size = len(pool)                                       # le pool est plein
+    pool.add(transfer(bob, carol.address, UNIT, 0, FEE, CID))      # exécutable : elle entre
+    assert 0 in pool.by_sender[bob.address] and 5 not in pool.by_sender[bob.address]
+
+
+def test_9_seules_les_adresses_publiques_globales_sont_composees():
+    for addr in ("8.8.8.8", "2001:4860:4860::8888", "::ffff:8.8.8.8", "179.198.199.140"):
+        assert _global(addr)
+    for addr in ("100.64.1.1", "10.0.0.1", "127.0.0.1", "::1", "fe80::1", "fc00::1",
+                 "::ffff:127.0.0.1", "203.0.113.5", "224.0.0.1", "nom.invalide"):
+        assert not _global(addr)
+
+    async def scenario(monkeypatch_loop):
+        loop = asyncio.get_running_loop()
+
+        async def mixed(host, port, **kw):       # une réponse publique, une interne
+            return [(2, 1, 6, "", ("8.8.8.8", port)), (10, 1, 6, "", ("::1", port, 0, 0))]
+        loop.getaddrinfo = mixed
+        assert await _public_address("melange.example", 26600) is None
+    asyncio.run(scenario(None))

@@ -6,10 +6,15 @@
 # nouvelle version refuse un bloc déjà finalisé, le script dit lequel et pourquoi :
 # il faudrait alors une hauteur d'activation (regam/upgrades.py) avant ce bloc.
 #
-#   cd /opt/regam && git fetch -q origin BRANCHE && git show FETCH_HEAD:deploy/verifier-rejeu.sh | bash -s BRANCHE
+# Le code de sortie n'est 0 que si tout concorde : chaque bloc accepté, pointe et
+# racine d'état identiques à celles enregistrées sur la copie, masse monétaire
+# cohérente, et (si COMMIT est donné) la version exacte attendue.
+#
+#   cd /opt/regam && git fetch -q origin BRANCHE && git show FETCH_HEAD:deploy/verifier-rejeu.sh | bash -s BRANCHE [COMMIT]
 set -euo pipefail
 
 BRANCHE="${1:-securite/relecture-2026-12-08}"
+COMMIT="${2:-}"
 NODE_HOME="${REGAM_HOME:-/var/lib/regam-validator}"
 [ -f "$NODE_HOME/chain.db" ] || NODE_HOME=/var/lib/regam-public
 [ -f "$NODE_HOME/chain.db" ] || { echo "aucune base chain.db trouvée"; exit 1; }
@@ -20,8 +25,12 @@ WORK="$(mktemp -d /tmp/regam-rejeu.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/code"
 git -C /opt/regam fetch -q origin "$BRANCHE"
+GOT="$(git -C /opt/regam rev-parse FETCH_HEAD)"
+if [ -n "$COMMIT" ] && [ "${GOT#"$COMMIT"}" = "$GOT" ]; then
+  echo "ÉCHEC : la branche est au commit ${GOT:0:12}, pas à $COMMIT attendu"; exit 1
+fi
 git -C /opt/regam archive FETCH_HEAD | tar -x -C "$WORK/code"
-echo "== version : $BRANCHE ($(git -C /opt/regam rev-parse --short FETCH_HEAD))"
+echo "== version : $BRANCHE (${GOT:0:12})"
 
 echo "== copie de la base (le nœud continue de tourner)"
 python3 -I - "$NODE_HOME/chain.db" "$WORK/chain.db" <<'PY'
@@ -58,10 +67,24 @@ try:
 except Exception as e:
     print(f"ÉCHEC : la nouvelle version refuse un bloc déjà finalisé : {e}")
     sys.exit(1)
+recorded = Block.decode(store.get(top)[0]).header if top else None
+problems = []
+if chain.height != top:
+    problems.append(f"{chain.height} blocs rejoués sur {top}")
+if recorded is not None and chain.tip_hash != recorded.hash:
+    problems.append("la pointe rejouée n'est pas le dernier bloc enregistré")
+if recorded is not None and chain.state.root() != recorded.state_root:
+    problems.append("la racine d'état rejouée n'est pas celle du dernier bloc enregistré")
+if not chain.state.check_supply():
+    problems.append("masse monétaire incohérente")
 print(f"empreinte de genèse : {chain.genesis_hash.hex()}")
 print(f"règles nouvelles     : {activation_heights(chain.genesis_hash)}")
 print(f"retraits de dépôt dans l'historique : {unstakes}")
-print(f"RÉUSSI : {chain.height} blocs rejoués sur {top} en {time.time() - start:.0f} s, "
-      f"racine d'état {chain.state.root().hex()[:16]}…, masse monétaire "
-      f"{'cohérente' if chain.state.check_supply() else 'INCOHÉRENTE'}")
+print(f"pointe               : bloc {chain.height} {chain.tip_hash.hex()}")
+print(f"racine d'état        : {chain.state.root().hex()}")
+if problems:
+    print("ÉCHEC : " + " ; ".join(problems))
+    sys.exit(1)
+print(f"RÉUSSI : {chain.height} blocs rejoués sur {top} en {time.time() - start:.0f} s, pointe et "
+      "racine identiques à la copie, masse monétaire cohérente")
 PY

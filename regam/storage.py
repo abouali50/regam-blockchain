@@ -27,8 +27,8 @@ class MemoryStore:
         return self._blocks[height - 1]
 
     def index(self, height: int, entries) -> None:
-        if height <= self._indexed:
-            return
+        if height != self._indexed + 1:
+            return   # already indexed, or a hole before it: the next start fills it in order
         for addr, idx in entries:
             self._index.setdefault(bytes(addr), []).append((height, idx))
         self._indexed = height
@@ -48,7 +48,9 @@ class SqliteStore:
     def __init__(self, path: str) -> None:
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=NORMAL")
+        # FULL: a block written is on disk before the node signs the next one, even
+        # if the power goes (with NORMAL a power cut may lose the last writes).
+        self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS blocks ("
             "height INTEGER PRIMARY KEY, block BLOB NOT NULL, commit_cert BLOB NOT NULL)"
@@ -80,8 +82,13 @@ class SqliteStore:
         return bytes(row[0]), bytes(row[1])
 
     def index(self, height: int, entries) -> None:
-        """Record the addresses touched by the block at `height`, once."""
-        if height <= self._indexed:
+        """Record the addresses touched by the block at `height`, once and in order.
+
+        The mark `indexed_to` only moves one height at a time: if indexing a block
+        failed, the following ones wait, and the replay at the next start indexes
+        from the hole on, so no payment goes missing from a history (second review,
+        8 December 2026)."""
+        if height != self._indexed + 1:
             return
         with self.db:
             self.db.executemany("INSERT OR IGNORE INTO addr_tx VALUES (?, ?, ?)",

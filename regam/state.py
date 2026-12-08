@@ -395,7 +395,7 @@ class State:
         return {a: n for a, n in zip(self.committee, self.committee_votes)
                 if self.eligible(get(a))}
 
-    def _close_epoch(self, seed: bytes) -> None:
+    def _close_epoch(self, seed: bytes, epoch_start: int = 0) -> None:
         """Pay the miners of the epoch that just ended, then draw the committee
         of the next epoch among those of them who stood as candidates."""
         p = self.params
@@ -409,6 +409,13 @@ class State:
         candidates = {a: get(a).stake for a in self.candidates if self.eligible(get(a))}
         if len(candidates) >= p.committee_min:
             self.committee, self.committee_votes = draw_committee(candidates, seed, p)
+        elif self.rule(MANDATE_LOCK, epoch_start):
+            # Too few candidates: the previous committee stays, but no member keeps
+            # more votes than its deposit covers now (review of 8 December, point 2).
+            capped = tuple(min(n, votes_of(get(a).stake, p))
+                           for a, n in zip(self.committee, self.committee_votes))
+            if sum(capped) > 0:
+                self.committee_votes = capped
         # otherwise too few candidates qualified: the previous committee stays
         self.committee_missed = (0,) * len(self.committee)
         self.excluded_votes = 0
@@ -427,7 +434,7 @@ class State:
                 acc.unbonding = tuple((a, r) for a, r in acc.unbonding if r > height)
         if is_epoch_start(self.params, height):
             if height > 1:
-                self._close_epoch(parent_hash)
+                self._close_epoch(parent_hash, height)
             self.epoch_seed = parent_hash           # unknown before the previous block is final
             self.tickets = ()
             self.candidates = ()
@@ -514,6 +521,8 @@ def verify_account_proof(root: bytes, addr: bytes, proof: dict) -> bool:
     leaf, say) hash the same and prove a present account absent (security
     review, December 2026)."""
     try:
+        if len(proof["bucket"]) > MAX_PROOF_ENTRIES or len(proof["siblings"]) != TREE_DEPTH:
+            return False
         pairs = list(proof["bucket"])
         siblings = list(proof["siblings"])
         meta = proof["meta"]

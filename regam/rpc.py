@@ -51,7 +51,7 @@ TX_RATE, TX_BURST = 10, 50          # transactions per second and per client
 # A public gateway: one transaction per second and per client, small bodies only.
 PUBLIC_TX_RATE, PUBLIC_TX_BURST = 1, 5
 HISTORY_PAGE = 50
-HISTORY_BLOCKS_CACHED = 256           # decoded blocks kept for the history pages
+HISTORY_CACHE_BYTES = 32 << 20        # blocks kept decoded for the history pages, in bytes
 WRITE_TIMEOUT = 10.0                  # a client that does not read its answer is dropped
 UNKNOWN_CLIENT = "client-sans-adresse"
 PUBLIC_MAX_BODY = 64 << 10            # a post-quantum transaction is about 11 KB in hex
@@ -75,7 +75,8 @@ class RpcServer:
         self.public = public
         self._server = None
         self._open = 0
-        self._blocks: dict[int, Block] = {}
+        self._blocks: dict[int, tuple] = {}      # height -> (decoded block, size in bytes)
+        self._cached = 0
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._handle, self.host, self.port)
@@ -176,12 +177,16 @@ class RpcServer:
         """A final block, decoded once: blocks never change, so a busy history page
         does not decode the same large block for every visitor (review, point 11)."""
         cache = self._blocks
-        block = cache.get(height)
-        if block is None:
-            block = Block.decode(self.service.node.chain.store.get(height)[0])
-            if len(cache) >= HISTORY_BLOCKS_CACHED:
-                cache.pop(next(iter(cache)))
-            cache[height] = block
+        hit = cache.get(height)
+        if hit is not None:
+            return hit[0]
+        raw = self.service.node.chain.store.get(height)[0]
+        block = Block.decode(raw)
+        if len(raw) <= HISTORY_CACHE_BYTES:
+            while cache and self._cached + len(raw) > HISTORY_CACHE_BYTES:
+                self._cached -= cache.pop(next(iter(cache)))[1]   # the oldest goes first
+            cache[height] = (block, len(raw))
+            self._cached += len(raw)
         return block
 
     def _route(self, method: str, path: str, body: bytes):

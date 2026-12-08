@@ -110,12 +110,31 @@ correction.
 | 17 | Corps de bloc différent écrit sur disque (`chain.execute_pending`, `commit_block`) | confirmé, démontré | octets exécutés gardés et écrits, revérification sinon |
 | 18 | Horodatage très futur | écarté : `node.on_proposal` refuse au-delà de 5 s | aucune |
 
+### Seconde relecture du 8 décembre (après-midi) : « à corriger d'abord », traité
+
+| Point | Verdict | Ce qui a changé |
+|---|---|---|
+| Activation au bloc 0 : versions mélangées possibles pendant la mise à jour | juste | `MANDATE_LOCK` s'applique au mainnet à partir du **bloc 205 201** (début de l'époque 114, environ 48 h plus tard). Les 4 validateurs doivent avoir la nouvelle version avant. Test : 2 anciens et 2 nouveaux nœuds d'accord jusqu'à H-1, puis tous d'accord à H et H+1 |
+| Dépôt déjà retiré sous l'ancienne règle | juste | Si le comité est reconduit, chaque membre ne garde que les voix que son dépôt couvre encore |
+| Sortie d'un validateur | décision | Un validateur part en ne se portant plus candidat : il sort à la première époque où d'autres candidats peuvent former un comité, puis il retire son dépôt. Sans remplaçant, il reste. Le réseau ne garde jamais de voix sans dépôt et ne perd pas son quorum. Parcours complet testé, ainsi que deux départs à la fois |
+| Pilote : plusieurs corps sous le même identifiant | juste | Corps dédupliqués par contenu, le corps déjà vérifié en premier. Un essai par corps distinct, au plus un par tour. Sans corps valide, les tours continuent. Tests de bout en bout sur le pilote |
+| Reprise après écriture | en partie | SQLite passe en `synchronous=FULL`. Le journal de signature était déjà synchronisé sur disque (`node._save_sign_state`, `os.fsync`). Un arrêt après l'écriture se règle au redémarrage, qui rejoue avant de signer |
+| Index d'historique avec un trou | juste | `indexed_to` n'avance que d'une hauteur à la fois. Le trou est comblé au redémarrage. Testé avec SQLite |
+| Script de rejeu | juste | Sort en erreur sur toute incohérence (hauteur, pointe, racine, masse). Compare les valeurs complètes et peut épingler un commit |
+| 5b : fenêtre réduite d'un bloc pour toutes les preuves | décision | Gardée : 2 secondes sur 21 jours. C'est la règle la plus simple à rejouer |
+| Mempool : désordre, remplacement, retraits, pool plein | juste | Toute la file du compte est comptée. Les retraits sont cumulés. Pool plein : la transaction bloquée la plus récente laisse sa place. Ce test a trouvé une erreur, corrigée |
+| P2P : premier fragment ; adresses non globales | juste | Délai aussi sur un enregistrement commencé. Les pairs appris doivent avoir une adresse publique globale (IPv4 et IPv6) |
+| RPC : cache en nombre de blocs | juste | Cache borné à 32 Mo |
+| Portefeuille : frais arrondis ; réponse ambiguë ; session | juste | Frais exacts. « Statut inconnu » avec l'empreinte locale au lieu de « Refusé ». Échéance vérifiée avant toute activité et juste avant la signature. Une opération est liée à sa session. La clé est effacée au verrouillage |
+| Preuve : listes copiées avant la limite | juste | Taille contrôlée avant la copie |
+
 **Règle `MANDATE_LOCK` (`regam/upgrades.py`).** Un membre du comité ne peut pas retirer la
 part de son dépôt qui couvre ses voix tant qu'il siège, même si le comité est reconduit. Une
 preuve de double vote n'est plus reçue au bloc où le dépôt retiré au moment du vote est
-libéré. Cette règle change le consensus. Les quatre validateurs doivent l'appliquer à partir
-du même bloc. `deploy/verifier-rejeu.sh` rejoue la vraie chaîne avec la nouvelle version
-pour vérifier que l'historique la respecte déjà.
+libéré. Cette règle change le consensus. Sur le mainnet, elle s'applique à partir du
+bloc 205 201, et les quatre validateurs doivent avoir la nouvelle version avant ce bloc.
+`deploy/verifier-rejeu.sh` rejoue la vraie chaîne avec la nouvelle version, sur une copie de
+la base.
 
 ## Risques connus, non corrigés par du code
 

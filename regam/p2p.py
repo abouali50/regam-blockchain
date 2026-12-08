@@ -94,7 +94,9 @@ class Peer:
 
     async def read_raw(self) -> bytes:
         size = int.from_bytes(await self.reader.readexactly(2), "big")
-        return await self.reader.readexactly(size)
+        # A record that has started must arrive whole: a peer cannot hold the
+        # connection with half a record (second review, point 8).
+        return await asyncio.wait_for(self.reader.readexactly(size), FRAME_TIMEOUT)
 
     # ------------------------------------------------------------------ encrypted
     def send(self, mtype: int, payload: bytes) -> None:
@@ -171,18 +173,30 @@ def _local_only(host: str) -> bool:
 
 
 async def _public_address(host: str, port: int) -> str | None:
-    """The numeric address to dial for `host`, or None if any of its addresses is
-    private, loopback or otherwise local."""
+    """The numeric address to dial for `host`, or None unless every address it
+    gives is a public unicast address of the Internet."""
     try:
         ipaddress.ip_address(host)
-        return None if _local_only(host) else host
+        return host if _global(host) else None
     except ValueError:
         pass
     infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     addrs = sorted({info[4][0] for info in infos})
-    if not addrs or any(_local_only(a) for a in addrs):
+    if not addrs or not all(_global(a) for a in addrs):
         return None
     return addrs[0]
+
+
+def _global(addr: str) -> bool:
+    """A public unicast address of the Internet: not private, not shared by an
+    operator (100.64/10), not documentation, loopback, link-local or multicast."""
+    try:
+        ip = ipaddress.ip_address(addr.split("%")[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
 
 
 def encode_peers(entries) -> bytes:
