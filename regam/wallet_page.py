@@ -146,7 +146,9 @@ async function api(path, body) {
   const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'},
                                       body: JSON.stringify(body)} : {cache: 'no-store'});
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(data.error || ('erreur ' + r.status)); e.refused = true; throw e; }
+  // 4xx: the node read the request and said no; 5xx: a gateway or proxy failed in
+  // between, and what became of a transaction sent is not known.
+  if (!r.ok) { const e = new Error(data.error || ('erreur ' + r.status)); e.refused = r.status < 500; throw e; }
   return data;
 }
 async function controlCode(seedHex) {   // same code as the paper backup of the fund keys

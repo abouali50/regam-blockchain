@@ -55,7 +55,7 @@ def _validator_nonce(chain, kp):
 
 
 def test_2_un_membre_du_comite_ne_retire_pas_le_depot_de_ses_voix():
-    net, vkeys, (alice, _, _), _ = make_net(funds=3 * DEPOSIT)
+    net, vkeys, (alice, _, _), _ = make_net(funds=3 * DEPOSIT, liquid=3 * P.min_deposit)
     chain = net.nodes[0].chain
     member = vkeys[0]
     assert chain.validators[member.address] == DEPOSIT // P.min_deposit
@@ -71,6 +71,7 @@ def test_2_un_membre_du_comite_ne_retire_pas_le_depot_de_ses_voix():
     # ajouter puis retirer ce qui dépasse ses voix reste possible
     net.submit(stake(member, P.min_deposit // 2, _validator_nonce(chain, member), FEE, CID))
     net.step()
+    assert chain.state.get(member.address).stake == DEPOSIT + P.min_deposit // 2
     net.submit(unstake(member, P.min_deposit // 2, _validator_nonce(chain, member), FEE, CID))
     net.step()
     assert chain.state.get(member.address).stake == DEPOSIT
@@ -304,8 +305,14 @@ def test_8_les_octets_d_un_pair_sont_comptes_avant_d_etre_dechiffres():
             return record
 
     class _Reader:
+        prefix = []
+
         async def readexactly(self, n):
-            return (60_000).to_bytes(2, "big") if n == 2 else b"\x00" * n
+            if n == 1:                         # the 2-byte length, read one byte at a time
+                if not self.prefix:
+                    self.prefix.extend((60_000).to_bytes(2, "big"))
+                return bytes([self.prefix.pop(0)])
+            return b"\x00" * n
 
     class _W:
         def get_extra_info(self, _):
@@ -525,3 +532,177 @@ def test_9_seules_les_adresses_publiques_globales_sont_composees():
         loop.getaddrinfo = mixed
         assert await _public_address("melange.example", 26600) is None
     asyncio.run(scenario(None))
+
+
+# ===================== troisième relecture (8 décembre, fin d'après-midi)
+
+def test_17_pilote_travail_borne_aucun_reencodage_un_essai_par_corps(monkeypatch):
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    tx = transfer(alice, bob.address, UNIT, 0, FEE, CID)
+    good = Blockchain(genesis).build_block([tx], [], vkeys[0].address,
+                                           genesis.timestamp_ms + P.block_time_ms)
+    forged = Block(good.header, (), good.evidence, good.inbound, good.votes)
+    d = _driver_for(node)
+    d.proposals = {0: SimpleNamespace(block=forged), 1: SimpleNamespace(block=good)}
+    d._find_block(good.hash)                       # les octets sont lus une fois ici
+    calls = []
+    real = Block.encode
+    monkeypatch.setattr(Block, "encode", lambda self: calls.append(1) or real(self))
+    for _ in range(200):                           # 200 quorums vus pour ce bloc...
+        d._find_block(good.hash)
+    assert calls == []                             # ... aucun bloc réencodé
+    votes = _commit_for(good, vkeys).votes
+    tried = []
+    real_commit = node.on_commit
+    node.on_commit = lambda b, c: tried.append(b) or real_commit(b, c)
+    d._commit([forged], 0, votes)                  # refusé une fois...
+    assert d._find_block(good.hash) == [good]      # ... et plus jamais proposé
+    assert d._commit(d._find_block(good.hash), 0, votes) and len(tried) == 2
+
+
+def test_17_pilote_au_plus_deux_corps_sous_un_meme_identifiant():
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    txs = [transfer(alice, bob.address, UNIT, n, FEE, CID) for n in range(3)]
+    good = Blockchain(genesis).build_block(txs, [], vkeys[0].address,
+                                           genesis.timestamp_ms + P.block_time_ms)
+    bodies = [good] + [Block(good.header, good.txs[:k], good.evidence, good.inbound, good.votes)
+                       for k in range(3)]             # trois faux corps, tous différents
+    d = _driver_for(node)
+    d._running, d.round = True, 0
+    node.check_proposal = lambda p: True           # signature supposée valide : le pire cas
+    d._do_prevote = d._check_votes = lambda *a: None
+    kept = [d.on_proposal(SimpleNamespace(height=d.height, round=r, block=b))
+            for r, b in enumerate(bodies)]
+    assert kept == [True, True, False, False]
+    assert d.on_proposal(SimpleNamespace(height=d.height, round=9, block=Block.decode(good.encode())))
+
+
+def test_17_reseau_tcp_proposeur_malhonnete_la_victime_se_resynchronise():
+    """Quatre vrais nœuds sur TCP. Le proposeur malhonnête envoie à une victime un
+    corps faux sous l'en-tête et la signature du bon bloc ; les autres reçoivent le bon.
+    La victime refuse le faux, ne reste pas bloquée, et récupère le bon bloc."""
+    from test_network import launch, make_genesis, same_chain, wait_until
+    from regam.block import Proposal
+    from regam.p2p import MSG_PROPOSAL
+
+    async def scenario():
+        genesis, vkeys, users = make_genesis()
+        services = await launch(genesis, vkeys)
+        try:
+            byz, victim = services[0], services[1]
+            await wait_until(lambda: min(s.node.chain.height for s in services) >= 3)
+            forged_sent, failed = [], []
+            honest_send = byz.driver.broadcast
+
+            def send(mtype, payload, exclude=None):
+                if mtype != MSG_PROPOSAL:
+                    return honest_send(mtype, payload)
+                prop = Proposal.decode(payload)
+                b = prop.block
+                forged = replace(prop, block=Block(b.header, (), b.evidence, b.inbound, ()))
+                for node_id, conns in byz.p2p.peers.items():
+                    if node_id == victim.p2p.node_id and forged.block.encode() != b.encode():
+                        conns[0].send(mtype, forged.encode())
+                        forged_sent.append(prop.height)
+                    else:
+                        conns[0].send(mtype, payload)
+            byz.driver.broadcast = send
+            real_commit = victim.driver._commit
+
+            def watch(blocks, round_, votes):
+                ok = real_commit(blocks, round_, votes)
+                if not ok:
+                    failed.append(victim.driver.height)
+                return ok
+            victim.driver._commit = watch
+            start = victim.node.chain.height
+            await wait_until(lambda: forged_sent and victim.node.chain.height >= start + 12,
+                             timeout=60)
+            top = min(s.node.chain.height for s in services)
+            for h_ in sorted(set(forged_sent)):
+                if h_ <= top:   # la victime a bien le vrai bloc, pas le faux
+                    assert victim.node.chain.store.get(h_)[0] == byz.node.chain.store.get(h_)[0]
+            assert same_chain(services)
+            return forged_sent, failed
+        finally:
+            for s in services:
+                await s.stop()
+    forged_sent, failed = asyncio.run(scenario())
+    assert forged_sent and failed                  # faux corps reçus, refusés, puis rattrapés
+
+
+class _Crash(Exception):
+    """Le processus s'arrête net."""
+
+
+def test_13_validateur_arrete_entre_ecriture_et_fin_de_finalisation(tmp_path):
+    """L'arrêt tombe après SqliteStore.append et avant la fin de commit_block. Au
+    redémarrage, le validateur rejoue le disque, retrouve la bonne pointe, ne signe
+    rien de contraire à son journal, et le réseau continue avec lui."""
+    keys = [KeyPair.generate() for _ in range(4)]
+    alice = KeyPair.generate()
+    from regam import Genesis
+    genesis = Genesis(P, 1_700_000_000_000, {alice.address: 1_000 * UNIT},
+                      [(k.public, DEPOSIT) for k in keys])
+    db, journal = str(tmp_path / "v0.db"), str(tmp_path / "v0-sign.json")
+    boot = lambda: Node(genesis, keys[0], SqliteStore(db), "v0", journal)
+    nodes = [boot()] + [Node(genesis, k, MemoryStore(), f"v{i}", str(tmp_path / f"s{i}.json"))
+                        for i, k in enumerate(keys[1:], 1)]
+    net = LocalNetwork(nodes)
+    for nonce in range(3):
+        net.submit(transfer(alice, keys[1].address, UNIT, nonce, FEE, CID))
+        net.step()
+    v0 = nodes[0]
+    real_commit = v0.chain.state.commit
+
+    def crash():
+        raise _Crash()
+    v0.chain.state.commit = crash               # l'arrêt tombe juste après l'écriture
+    real_on_commit = v0.on_commit
+    crashed = []
+
+    def on_commit(block, commit):
+        try:
+            real_on_commit(block, commit)
+        except _Crash:
+            crashed.append((block, commit))
+    v0.on_commit = on_commit
+    net.submit(transfer(alice, keys[1].address, UNIT, 3, FEE, CID))
+    net.step()
+    assert crashed
+    block, commit = crashed[0]
+    h_ = block.header.height
+    assert v0.chain.store.height() == h_         # le bloc est sur le disque, la mémoire non
+    v0.chain.state.commit = real_commit
+    v0.chain.store.close()
+    restarted = boot()                           # redémarrage : relit le disque, puis le journal
+    assert restarted.chain.height == h_ == nodes[1].chain.height
+    assert restarted.chain.state.root() == nodes[1].chain.state.root()
+    assert restarted.chain.tip_hash == block.hash
+    # sa première signature est pour le bloc suivant : la hauteur h_, déjà finale, est
+    # derrière lui (le journal ne garde que les hauteurs au-delà de la pointe rejouée)
+    assert restarted.sign_nil(0, PREVOTE).height == h_ + 1
+    assert all(hh > h_ for hh, _, _ in restarted.signed)
+    nodes[0] = restarted
+    net = LocalNetwork(nodes)
+    for _ in range(3):
+        net.step()
+    assert len({n.chain.state.root() for n in nodes}) == 1
+    assert restarted.chain.height == h_ + 3
+
+
+def test_7_retraits_en_attente_comptes_contre_la_garantie_du_mandat():
+    net, vkeys, _, _ = make_net(liquid=3 * P.min_deposit)
+    chain = net.nodes[0].chain
+    member = vkeys[0]
+    net.submit(stake(member, 2 * P.min_deposit, _validator_nonce(chain, member), FEE, CID))
+    net.step()
+    assert chain.state.get(member.address).stake == DEPOSIT + 2 * P.min_deposit
+    pool = net.nodes[0].mempool
+    n = _validator_nonce(chain, member)
+    pool.add(unstake(member, P.min_deposit, n, FEE, CID))          # le surplus : 1 sur 2
+    pool.add(unstake(member, P.min_deposit, n + 1, FEE, CID))      # 2 sur 2
+    with pytest.raises(MempoolError, match="backs the votes"):     # le 3e entamerait la garantie
+        pool.add(unstake(member, P.min_deposit, n + 2, FEE, CID))

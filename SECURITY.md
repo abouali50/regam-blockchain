@@ -128,6 +128,19 @@ correction.
 | Portefeuille : frais arrondis ; réponse ambiguë ; session | juste | Frais exacts. « Statut inconnu » avec l'empreinte locale au lieu de « Refusé ». Échéance vérifiée avant toute activité et juste avant la signature. Une opération est liée à sa session. La clé est effacée au verrouillage |
 | Preuve : listes copiées avant la limite | juste | Taille contrôlée avant la copie |
 
+### Troisième relecture du 8 décembre : les deux conditions restantes
+
+| Point | Ce qui a changé |
+|---|---|
+| Pilote : travail borné | Chaque corps est encodé une fois, à son arrivée. Il est validé au plus une fois par hauteur : un corps refusé n'est plus jamais réessayé. Au plus 2 corps différents sont gardés sous un même identifiant ; un 3e est rejeté et n'est pas relayé. Testé : 200 quorums vus sans aucun réencodage. Test sur un vrai réseau de 4 nœuds TCP : le proposeur malhonnête envoie un faux corps à une victime, qui le refuse, continue, et récupère le vrai bloc |
+| Reprise d'un validateur signataire | Test : arrêt après `SqliteStore.append` et avant la fin de `commit_block`. Au redémarrage, le validateur rejoue le disque et retrouve la pointe et la racine des autres. Sa première signature porte sur le bloc suivant, et il continue avec le réseau |
+| P2P | Le délai court dès le premier octet d'un enregistrement (préfixe de longueur compris) |
+| Mempool | Les retraits en attente sont comptés ensemble contre la garantie du mandat |
+| Portefeuille | Seule une réponse 4xx du nœud vaut « Refusé ». Une erreur 5xx d'une passerelle donne « statut inconnu », avec l'empreinte locale |
+| Tests | Un test de surplus de dépôt ne prouvait rien (fonds insuffisants pour augmenter le dépôt). Corrigé, et le dépôt est maintenant vérifié avant le retrait |
+
+Configuration réelle : le mainnet a été créé avec 3 validateurs fondateurs, donc `committee_min = min(3, 21) = 3` (`__main__.py`, création du réseau). Avec 4 validateurs, un départ est remplacé dès que les 3 autres se portent candidats.
+
 **Règle `MANDATE_LOCK` (`regam/upgrades.py`).** Un membre du comité ne peut pas retirer la
 part de son dépôt qui couvre ses voix tant qu'il siège, même si le comité est reconduit. Une
 preuve de double vote n'est plus reçue au bloc où le dépôt retiré au moment du vote est

@@ -93,10 +93,15 @@ class Peer:
         self.writer.write(len(message).to_bytes(2, "big") + message)
 
     async def read_raw(self) -> bytes:
-        size = int.from_bytes(await self.reader.readexactly(2), "big")
-        # A record that has started must arrive whole: a peer cannot hold the
-        # connection with half a record (second review, point 8).
-        return await asyncio.wait_for(self.reader.readexactly(size), FRAME_TIMEOUT)
+        # A quiet peer may wait as long as it likes before a record; once the first
+        # byte of one has come, the rest (length and body) must follow within
+        # FRAME_TIMEOUT: a peer cannot hold the connection with half a record.
+        first = await self.reader.readexactly(1)
+        return await asyncio.wait_for(self._rest_of_record(first), FRAME_TIMEOUT)
+
+    async def _rest_of_record(self, first: bytes) -> bytes:
+        size = int.from_bytes(first + await self.reader.readexactly(1), "big")
+        return await self.reader.readexactly(size)
 
     # ------------------------------------------------------------------ encrypted
     def send(self, mtype: int, payload: bytes) -> None:

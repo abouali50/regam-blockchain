@@ -107,8 +107,10 @@ class Mempool:
             st = chain.state
             if st.rule(MANDATE_LOCK, height):
                 s = st.committed_scalars()
-                if acc.stake - tx.amount < mandate_backing(s["committee"], s["committee_votes"],
-                                                           sender, p):
+                queued = sum(t.amount for n, (_, t) in self.by_sender.get(sender, {}).items()
+                             if t.kind == UNSTAKE and n != tx.nonce)
+                if acc.stake - tx.amount - queued < mandate_backing(
+                        s["committee"], s["committee_votes"], sender, p):
                     raise MempoolError("this deposit backs the votes of a committee member: "
                                        "it can be withdrawn once the member leaves the committee")
         seed = b""

@@ -19,6 +19,10 @@ from .p2p import MSG_PROPOSAL, MSG_VOTE
 
 S_PROPOSE, S_PREVOTE, S_PRECOMMIT = 0, 1, 2
 MAX_ROUND_AHEAD = 64
+# Bodies held under one block id at a height. An honest proposer re-proposes the very
+# same bytes, so a second body under the same id comes from a Byzantine proposer:
+# one is enough to hold (the one executed is always kept apart, see _find_block).
+MAX_BODIES_PER_ID = 2
 
 
 @dataclass
@@ -42,6 +46,8 @@ class ConsensusDriver:
         self.on_commit = on_commit
         self.loop: asyncio.AbstractEventLoop | None = None
         self.height = 0
+        self._raw: dict[int, bytes] = {}
+        self._failed: set[bytes] = set()
         self.round = 0
         self.step = S_PROPOSE
         self.last_commit = 0.0
@@ -84,6 +90,12 @@ class ConsensusDriver:
         self._cancel_timers()
         self.height = self.node.chain.height + 1
         self.proposals, self.prevotes, self.precommits = {}, {}, {}
+        # Per height: the bytes of each body held (encoded once, when it arrives) and
+        # the bodies that already failed to commit (never tried twice). This bounds the
+        # work of committing to one validation per distinct body, and the bodies to
+        # MAX_BODIES_PER_ID per block id (third review, 8 December 2026).
+        self._raw: dict[int, bytes] = {}
+        self._failed: set[bytes] = set()
         self._start_round(0)
 
     def _start_round(self, round_: int) -> None:
@@ -164,7 +176,13 @@ class ConsensusDriver:
             return False
         if not self.node.check_proposal(proposal):
             return False
+        raw = proposal.block.encode()
+        same_id = {self._bytes(p.block) for p in self.proposals.values()
+                   if p.block.hash == proposal.block.hash}
+        if raw not in same_id and len(same_id) >= MAX_BODIES_PER_ID:
+            return False                      # a third body under one id: dropped, not relayed
         self.proposals[proposal.round] = proposal
+        self._raw[id(proposal.block)] = raw
         if proposal.round == self.round:
             self._do_prevote()
         if self._running and proposal.height == self.height:
@@ -216,21 +234,27 @@ class ConsensusDriver:
                     self.broadcast(MSG_VOTE, vote.encode())
 
     # --------------------------------------------------------------------- rules
+    def _bytes(self, block) -> bytes:
+        """The bytes of a block held at this height, encoded once."""
+        raw = self._raw.get(id(block))
+        if raw is None:
+            raw = self._raw[id(block)] = block.encode()
+        return raw
+
     def _find_block(self, block_hash: bytes):
-        """The distinct bodies held under this block id, the one already executed
-        first. Usually there is one; a proposer may have sent a forged body under a
-        good header in another round. At most one body per round is held, so the
-        work stays bounded by the rounds of the height."""
+        """The distinct bodies held under this block id that have not failed yet, the
+        one already executed first. No block is encoded here: proposals were encoded
+        once when they arrived."""
         chain = self.node.chain
-        candidates = [p.block for p in self.proposals.values() if p.block.hash == block_hash]
+        candidates = [(self._bytes(p.block), p.block) for p in self.proposals.values()
+                      if p.block.hash == block_hash]
         valid = self.node.valid_block
         if valid is not None and valid.hash == block_hash:
-            candidates.insert(0, valid)
+            candidates.insert(0, (self._bytes(valid), valid))
         found, seen = [], set()
-        for block in candidates:
-            raw = block.encode()
-            if raw in seen:
-                continue                      # same bytes, another object: tried once
+        for raw, block in candidates:
+            if raw in seen or raw in self._failed:
+                continue                      # same bytes again, or already refused
             seen.add(raw)
             if raw == chain._pending_raw:
                 found.insert(0, block)        # executed already: commits at no cost
@@ -304,7 +328,7 @@ class ConsensusDriver:
                 self.node.on_commit(block, commit)
                 break
             except BlockError:
-                continue
+                self._failed.add(self._bytes(block))
         else:
             return False   # cannot happen with an honest 2/3; never crash the node on it
         self.last_commit = self.loop.time()
