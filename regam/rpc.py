@@ -6,6 +6,7 @@
   GET  /validators             the committee of the current epoch, with the votes of each member
   GET  /invite                 the invitation another server needs to join (if one was saved)
   GET  /mining/<address>       the puzzle a light miner must solve this epoch
+  GET  /portefeuille           the wallet page (keys made and kept in the browser)
   GET  /block/<height>         block header, transaction ids, finality signatures
   GET  /peers                  connected peers, known addresses, banned addresses (counts)
   POST /tx  {"tx": "<hex>"}    submit a signed transaction
@@ -37,6 +38,7 @@ from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from .transaction import TICKET, Transaction, TxError
+from .wallet_page import WALLET_HEADERS, WALLET_PAGE
 from .webpage import STATUS_PAGE
 
 MAX_BODY = 1 << 20
@@ -89,6 +91,7 @@ class RpcServer:
 
     async def _serve(self, reader, writer) -> None:
         ctype = "application/json"
+        extra = ""
         client = "?"
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
@@ -117,6 +120,9 @@ class RpcServer:
                 status, result = 200, {}
             elif method == "GET" and path == "/":
                 status, result, ctype = 200, STATUS_PAGE, "text/html; charset=utf-8"
+            elif method == "GET" and path.rstrip("/") == "/portefeuille":
+                status, result, ctype = 200, WALLET_PAGE, "text/html; charset=utf-8"
+                extra = WALLET_HEADERS
             else:
                 status, result = self._route(method, path, body)
         except (ValueError, KeyError, IndexError, TxError, asyncio.IncompleteReadError,
@@ -131,7 +137,7 @@ class RpcServer:
         try:
             payload = (result if isinstance(result, str) else json.dumps(result)).encode()
             writer.write(f"HTTP/1.1 {status} {_REASONS[status]}\r\nContent-Type: {ctype}\r\n"
-                         f"Content-Length: {len(payload)}\r\nX-Content-Type-Options: nosniff\r\n{CORS}"
+                         f"Content-Length: {len(payload)}\r\nX-Content-Type-Options: nosniff\r\n{CORS}{extra}"
                          f"Connection: close\r\n\r\n".encode() + payload)
             await writer.drain()
         except (ConnectionError, OSError):

@@ -1,0 +1,410 @@
+"""Portefeuille REGAM, servi par un nœud à GET /portefeuille. Un seul fichier.
+
+La clé naît et reste dans le navigateur : elle est tirée au hasard par l'appareil
+(crypto.getRandomValues), chiffrée par un mot de passe (PBKDF2-SHA256, 600 000 tours,
+AES-256-GCM) et gardée dans ce navigateur. Les transactions sont signées sur place
+(ML-DSA-65) ; le nœud ne reçoit que la transaction signée (POST /tx), jamais la clé.
+La politique de sécurité de la page (CSP) interdit de parler à un autre site que
+celui qui l'a servie : même une extension de page piégée ne pourrait pas envoyer la
+clé ailleurs.
+Auteur : Aziz Mernissi
+"""
+import os
+
+with open(os.path.join(os.path.dirname(__file__), "vendor", "regam_pq.js"), encoding="utf-8") as _f:
+    _PQ = _f.read()
+
+WALLET_HEADERS = (
+    "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; "
+    "form-action 'none'; frame-ancestors 'none'\r\n"
+    "X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\n"
+)
+
+_PAGE = r"""<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portefeuille REGAM</title>
+<style>
+:root { --bg:#f5f6f8; --card:#fff; --text:#14171c; --muted:#5d6878; --line:#e3e6eb;
+        --ok:#0a7d5a; --okbg:#e3f5ee; --bad:#b42318; --badbg:#fde8e6; --accent:#14171c; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0e1116; --card:#161b22; --text:#e7eaef; --muted:#93a0b1; --line:#262d38;
+          --ok:#45d6a0; --okbg:#10291f; --bad:#ff8a7c; --badbg:#33161a; --accent:#e7eaef; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text);
+       font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+main { max-width:560px; margin:0 auto; padding:24px 16px 48px; }
+header { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+h1 { font-size:20px; margin:0; } h1 span { color:var(--muted); font-weight:400; }
+h2 { font-size:16px; margin:0 0 12px; }
+a { color:inherit; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px;
+        margin-top:16px; }
+.muted { color:var(--muted); font-size:14px; }
+.big { font-size:34px; font-weight:700; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; overflow-wrap:anywhere; }
+label { display:block; font-size:14px; color:var(--muted); margin:12px 0 4px; }
+input { width:100%; font:inherit; padding:11px 13px; border-radius:10px; border:1px solid var(--line);
+        background:var(--bg); color:var(--text); }
+button { font:inherit; font-weight:600; padding:11px 16px; border-radius:10px; border:0; cursor:pointer;
+         background:var(--accent); color:var(--bg); margin-top:14px; }
+button.light { background:transparent; color:var(--text); border:1px solid var(--line); }
+button.danger { background:var(--bad); color:#fff; }
+button:disabled { opacity:.5; cursor:default; }
+.row { display:flex; gap:10px; flex-wrap:wrap; }
+.row > button { flex:1; }
+.grid { display:grid; grid-template-columns:1fr 1fr; gap:10px 16px; margin-top:12px; }
+.grid b { display:block; font-variant-numeric:tabular-nums; }
+.msg { margin-top:12px; padding:10px 12px; border-radius:10px; font-size:14px; overflow-wrap:anywhere; }
+.msg.ok { background:var(--okbg); color:var(--ok); } .msg.bad { background:var(--badbg); color:var(--bad); }
+.seed { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin:12px 0; }
+.seed span { font-family:ui-monospace,Menlo,monospace; font-size:16px; text-align:center; padding:6px 0;
+             border:1px solid var(--line); border-radius:8px; }
+.tabs { display:flex; gap:6px; margin-top:16px; }
+.tabs button { flex:1; margin:0; background:transparent; color:var(--muted); border:1px solid var(--line); }
+.tabs button.on { background:var(--accent); color:var(--bg); }
+.hidden { display:none; }
+.check { display:flex; gap:10px; align-items:flex-start; margin-top:12px; font-size:14px; }
+.check input { width:auto; margin-top:4px; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>REGAM <span>— Portefeuille</span></h1>
+  <a href="/" class="muted">Explorateur</a>
+</header>
+<div id="app"></div>
+<p class="muted" style="margin-top:28px">Ta clé est créée et gardée dans ce navigateur, chiffrée par ton
+mot de passe. Elle n'est jamais envoyée au serveur : seules les transactions signées le sont.
+Si tu perds à la fois ce navigateur et ta copie papier de la clé, tes REGAM sont perdus.</p>
+</main>
+<script>__PQ__</script>
+<script>
+"use strict";
+const UNIT = 1000000000n, ALG = 0x01, STORE = 'regam-portefeuille-v1', ITER = 600000;
+const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3};
+const enc = new TextEncoder();
+const $ = id => document.getElementById(id);
+let wallet = null;        // {seed, pub, sk, address} once unlocked; only in memory
+let timer = null;
+
+// ------------------------------------------------------------------ helpers
+const hex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+function unhex(s) {
+  if (!/^([0-9a-f]{2})*$/.test(s)) throw new Error('caractères invalides');
+  const out = new Uint8Array(s.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(2 * i, 2), 16);
+  return out;
+}
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+function be(v, size) {               // big-endian unsigned integer of `size` bytes
+  let n = BigInt(v); const out = new Uint8Array(size);
+  for (let i = size - 1; i >= 0; i--) { out[i] = Number(n & 255n); n >>= 8n; }
+  if (n) throw new Error('nombre trop grand');
+  return out;
+}
+const H = (tag, data) => RegamPQ.hash(tag, data);
+function formatAddress(addr) { return 'RG' + hex(addr) + hex(H('regam/cksum', addr).slice(0, 4)); }
+function parseAddress(text) {
+  text = text.trim();
+  if (!/^RG[0-9a-fA-F]{72}$/.test(text)) throw new Error('adresse mal formée (RG suivi de 72 caractères)');
+  const raw = unhex(text.slice(2).toLowerCase()), addr = raw.slice(0, 32);
+  if (hex(H('regam/cksum', addr).slice(0, 4)) !== hex(raw.slice(32))) throw new Error('adresse avec une faute de frappe (somme de contrôle fausse)');
+  return addr;
+}
+function amount(v, decimals) {
+  const n = BigInt(v);
+  let t = (n / UNIT).toLocaleString('fr-FR');
+  const f = (n % UNIT).toString().padStart(9, '0').slice(0, decimals ?? 9).replace(/0+$/, '');
+  return f ? t + ',' + f : t;
+}
+function parseAmount(text) {
+  const t = text.trim().replace(/\s/g, '').replace(',', '.');
+  if (!/^\d+(\.\d{1,9})?$/.test(t)) throw new Error('montant invalide (9 décimales au plus)');
+  const [i, f = ''] = t.split('.');
+  const v = BigInt(i) * UNIT + BigInt(f.padEnd(9, '0'));
+  if (v <= 0n) throw new Error('le montant doit être positif');
+  return v;
+}
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'on') for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
+    else if (k === 'class') e.className = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k);
+  return e;
+}
+function say(box, text, ok) { box.className = 'msg ' + (ok ? 'ok' : 'bad'); box.textContent = text; }
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                      body: JSON.stringify(body)} : {cache: 'no-store'});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('erreur ' + r.status));
+  return data;
+}
+async function controlCode(seedHex) {   // same code as the paper backup of the fund keys
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(seedHex)));
+  return hex(d).slice(0, 8);
+}
+
+// ---------------------------------------------------------------- the key
+function openSeed(seed) {
+  const kp = RegamPQ.keygen(seed);
+  const pub = concat(new Uint8Array([ALG]), kp.publicKey);
+  return {seed, pub, sk: kp.secretKey, address: formatAddress(H('regam/addr', pub).slice(0, 32))};
+}
+async function passwordKey(password, salt) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name: 'PBKDF2', salt, iterations: ITER, hash: 'SHA-256'}, base,
+                                 {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']);
+}
+async function saveWallet(w, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name: 'AES-GCM', iv},
+                                                        await passwordKey(password, salt), w.seed));
+  localStorage.setItem(STORE, JSON.stringify({v: 1, address: w.address, salt: hex(salt), iv: hex(iv),
+                                              ct: hex(ct), iter: ITER}));
+}
+async function unlock(password) {
+  const s = JSON.parse(localStorage.getItem(STORE));
+  let seed;
+  try {
+    seed = new Uint8Array(await crypto.subtle.decrypt({name: 'AES-GCM', iv: unhex(s.iv)},
+                                                      await passwordKey(password, unhex(s.salt)), unhex(s.ct)));
+  } catch (e) { throw new Error('mot de passe incorrect'); }
+  const w = openSeed(seed);
+  if (w.address !== s.address) throw new Error('portefeuille abîmé');
+  return w;
+}
+function stored() { try { return JSON.parse(localStorage.getItem(STORE)); } catch (e) { return null; } }
+
+// ---------------------------------------------------------- transactions
+async function sendTx(kind, to, value) {
+  const info = await api('/mining/' + wallet.address);
+  const signing = concat(be(info.chain_id, 4), be(kind, 1), wallet.pub, be(info.pending_nonce, 8),
+                         to, be(value, 8), be(info.fee, 8), be(0, 1), be(0, 4));
+  const txHash = H('regam/tx', signing);
+  const sig = RegamPQ.sign(txHash, wallet.sk);
+  if (!RegamPQ.verify(sig, txHash, wallet.pub.slice(1))) throw new Error('signature fausse, rien n’est envoyé');
+  const r = await api('/tx', {tx: hex(concat(signing, sig))});
+  return {hash: r.hash, fee: info.fee};
+}
+
+// ------------------------------------------------------------------ screens
+function screen(...kids) { const app = $('app'); app.textContent = ''; app.append(...kids); }
+
+function welcome() {
+  screen(el('div', {class: 'card'},
+    el('h2', {}, 'Bienvenue'),
+    el('p', {class: 'muted'}, 'Crée un portefeuille REGAM, ou ouvre celui dont tu as la clé.'),
+    el('div', {class: 'row'},
+      el('button', {on: {click: () => createStep(openSeed(crypto.getRandomValues(new Uint8Array(32))))}},
+         'Créer un portefeuille'),
+      el('button', {class: 'light', on: {click: importStep}}, 'J’ai déjà une clé'))));
+}
+
+async function createStep(w) {
+  const groups = hex(w.seed).match(/.{4}/g);
+  const code = await controlCode(hex(w.seed));
+  const ok = el('input', {type: 'checkbox', id: 'copied'});
+  const next = el('button', {disabled: 'disabled', on: {click: () => passwordStep(w)}}, 'Continuer');
+  ok.addEventListener('change', () => { next.disabled = !ok.checked; });
+  screen(el('div', {class: 'card'},
+    el('h2', {}, '1. Recopie ta clé sur papier'),
+    el('p', {class: 'muted'}, 'Ces 16 groupes sont ta clé. Qui les a peut prendre tes REGAM : ' +
+       'pas de photo, pas de capture, ne les envoie à personne.'),
+    el('div', {class: 'seed'}, ...groups.map(g => el('span', {}, g))),
+    el('p', {}, 'Code de contrôle : ', el('b', {class: 'mono'}, code)),
+    el('p', {class: 'muted'}, 'Ton adresse (publique, pour recevoir) : '),
+    el('p', {class: 'mono'}, w.address),
+    el('label', {class: 'check'}, ok, el('span', {}, 'J’ai recopié les 16 groupes et le code de contrôle, et je les ai relus.')),
+    next));
+}
+
+function importStep() {
+  const input = el('input', {placeholder: 'les 16 groupes de 4, espaces permis', autocomplete: 'off',
+                             spellcheck: 'false'});
+  const box = el('div');
+  screen(el('div', {class: 'card'},
+    el('h2', {}, 'Ouvrir avec ta clé'),
+    el('label', {}, 'Ta clé (64 caractères)'), input, box,
+    el('div', {class: 'row'},
+      el('button', {class: 'light', on: {click: welcome}}, 'Retour'),
+      el('button', {on: {click: async () => {
+        try {
+          const s = input.value.toLowerCase().replace(/\s/g, '');
+          if (s.length !== 64) throw new Error('une clé fait 64 caractères (16 groupes de 4)');
+          const w = openSeed(unhex(s));
+          say(box, 'Code de contrôle : ' + await controlCode(s) + ' — compare-le à ton papier.', true);
+          passwordStep(w, 'Adresse retrouvée : ' + w.address);
+        } catch (e) { say(box, e.message, false); }
+      }}}, 'Ouvrir'))));
+}
+
+function passwordStep(w, note) {
+  const p1 = el('input', {type: 'password', autocomplete: 'new-password'});
+  const p2 = el('input', {type: 'password', autocomplete: 'new-password'});
+  const box = el('div');
+  screen(el('div', {class: 'card'},
+    el('h2', {}, 'Choisis un mot de passe'),
+    note ? el('p', {class: 'mono'}, note) : '',
+    el('p', {class: 'muted'}, 'Il protège ta clé dans ce navigateur. Il ne remplace pas la copie papier : ' +
+       'sans le papier, un navigateur effacé veut dire des REGAM perdus.'),
+    el('label', {}, 'Mot de passe (10 caractères au moins)'), p1,
+    el('label', {}, 'Encore une fois'), p2, box,
+    el('button', {on: {click: async ev => {
+      if (p1.value.length < 10) return say(box, 'mot de passe trop court (10 caractères au moins)', false);
+      if (p1.value !== p2.value) return say(box, 'les deux mots de passe ne sont pas identiques', false);
+      ev.target.disabled = true; say(box, 'chiffrement de la clé…', true);
+      await saveWallet(w, p1.value);
+      wallet = w; home();
+    }}}, 'Enregistrer dans ce navigateur')));
+}
+
+function lockScreen() {
+  const s = stored();
+  const pw = el('input', {type: 'password', autocomplete: 'current-password'});
+  const box = el('div');
+  const go = async () => {
+    say(box, 'ouverture…', true);
+    try { wallet = await unlock(pw.value); home(); } catch (e) { say(box, e.message, false); }
+  };
+  pw.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  screen(el('div', {class: 'card'},
+    el('h2', {}, 'Portefeuille verrouillé'),
+    el('p', {class: 'mono'}, s.address),
+    el('label', {}, 'Mot de passe'), pw, box,
+    el('button', {on: {click: go}}, 'Ouvrir'),
+    el('p', {class: 'muted', style: 'margin-top:18px'}, 'Mot de passe oublié ? Retire le portefeuille de ce ' +
+       'navigateur, puis rouvre-le avec ta clé papier.'),
+    el('button', {class: 'light', on: {click: forget}}, 'Retirer ce portefeuille du navigateur')));
+  pw.focus();
+}
+
+function forget() {
+  if (!confirm('Retirer le portefeuille de ce navigateur ? Sans ta clé papier, les REGAM de cette adresse seront perdus.')) return;
+  localStorage.removeItem(STORE); wallet = null; welcome();
+}
+
+function home() {
+  clearInterval(timer);
+  const addr = el('p', {class: 'mono'}, wallet.address);
+  const copy = el('button', {class: 'light', on: {click: async () => {
+    try { await navigator.clipboard.writeText(wallet.address); copy.textContent = 'Adresse copiée'; }
+    catch (e) { copy.textContent = 'Sélectionne l’adresse à la main'; }
+  }}}, 'Copier mon adresse');
+  const bal = el('div', {class: 'big'}, '…');
+  const facts = el('div', {class: 'grid'});
+  const panel = el('div');
+  const tabs = el('div', {class: 'tabs'});
+  const views = {'Envoyer': sendView, 'Dépôt': stakeView, 'Ma clé': keyView};
+  const show = name => {
+    for (const b of tabs.children) b.className = b.textContent === name ? 'on' : '';
+    panel.textContent = ''; panel.append(views[name]());
+  };
+  for (const name of Object.keys(views)) tabs.append(el('button', {on: {click: () => show(name)}}, name));
+  screen(
+    el('div', {class: 'card'},
+      el('div', {class: 'muted'}, 'Solde'), bal, facts,
+      el('div', {class: 'muted', style: 'margin-top:14px'}, 'Mon adresse (pour recevoir des REGAM)'), addr,
+      el('div', {class: 'row'}, copy,
+         el('button', {class: 'light', on: {click: () => { wallet = null; clearInterval(timer); lockScreen(); }}},
+            'Verrouiller'))),
+    tabs, el('div', {class: 'card'}, panel));
+  show('Envoyer');
+  const refresh = async () => {
+    try {
+      const a = await api('/account/' + wallet.address);
+      bal.textContent = amount(a.balance, 4) + ' REGAM';
+      facts.textContent = '';
+      for (const [k, v] of [['Disponible', amount(a.spendable, 4)], ['Dépôt', amount(a.deposit, 4)],
+                            ['Minage cette époque', a.has_ticket ? 'ticket envoyé' : 'pas de ticket'],
+                            ['Comité', a.in_committee ? a.votes + ' voix' : 'non']])
+        facts.append(el('div', {}, el('span', {class: 'muted'}, k), el('b', {}, v)));
+    } catch (e) { bal.textContent = 'réseau injoignable'; }
+  };
+  refresh(); timer = setInterval(refresh, 5000);
+}
+
+function confirmAndSend(box, button, text, kind, to, value) {
+  if (!confirm(text)) return;
+  button.disabled = true; say(box, 'signature et envoi…', true);
+  sendTx(kind, to, value).then(r => {
+    say(box, 'Envoyé. Transaction ' + r.hash.slice(0, 16) + '… — elle sera dans un bloc dans quelques secondes.', true);
+  }).catch(e => say(box, 'Refusé : ' + e.message, false)).finally(() => { button.disabled = false; });
+}
+
+function sendView() {
+  const to = el('input', {placeholder: 'RG…', autocomplete: 'off', spellcheck: 'false'});
+  const val = el('input', {placeholder: '0,0', inputmode: 'decimal'});
+  const box = el('div');
+  const btn = el('button', {on: {click: () => {
+    try {
+      const dest = parseAddress(to.value), v = parseAmount(val.value);
+      if (to.value.trim() === wallet.address) throw new Error('c’est ta propre adresse');
+      confirmAndSend(box, btn, 'Envoyer ' + amount(v) + ' REGAM à\n' + to.value.trim() + ' ?\n\nUn envoi est définitif.',
+                     KINDS.TRANSFER, dest, v);
+    } catch (e) { say(box, e.message, false); }
+  }}}, 'Envoyer');
+  return el('div', {}, el('h2', {}, 'Envoyer des REGAM'),
+    el('label', {}, 'Adresse du destinataire'), to, el('label', {}, 'Montant (REGAM)'), val, box, btn,
+    el('p', {class: 'muted'}, 'Les frais du réseau sont minimes (quelques dix-millièmes de REGAM). ' +
+       'Une adresse mal tapée est refusée grâce à sa somme de contrôle.'));
+}
+
+function stakeView() {
+  const val = el('input', {placeholder: '1 000', inputmode: 'decimal'});
+  const box = el('div');
+  const zero = new Uint8Array(32);
+  const lock = el('button', {on: {click: () => {
+    try { const v = parseAmount(val.value);
+      confirmAndSend(box, lock, 'Bloquer ' + amount(v) + ' REGAM en dépôt ?', KINDS.STAKE, zero, v);
+    } catch (e) { say(box, e.message, false); } }}}, 'Bloquer');
+  const free = el('button', {class: 'light', on: {click: () => {
+    try { const v = parseAmount(val.value);
+      confirmAndSend(box, free, 'Retirer ' + amount(v) + ' REGAM du dépôt ? Ils reviennent après le délai de retrait.',
+                     KINDS.UNSTAKE, zero, v);
+    } catch (e) { say(box, e.message, false); } }}}, 'Retirer');
+  return el('div', {}, el('h2', {}, 'Dépôt (mise en jeu)'),
+    el('p', {class: 'muted'}, 'Un dépôt d’au moins 1 000 REGAM permet de miner (logiciel « regam mineur ») ' +
+       'et, pour un validateur, de siéger au comité. Les REGAM restent à toi.'),
+    el('label', {}, 'Montant (REGAM)'), val, box, el('div', {class: 'row'}, lock, free));
+}
+
+function keyView() {
+  const pw = el('input', {type: 'password', autocomplete: 'current-password'});
+  const out = el('div'), box = el('div');
+  return el('div', {}, el('h2', {}, 'Revoir ma clé'),
+    el('p', {class: 'muted'}, 'Pour refaire ta copie papier. Vérifie que personne ne regarde ton écran.'),
+    el('label', {}, 'Mot de passe'), pw, box,
+    el('button', {class: 'light', on: {click: async () => {
+      try {
+        const w = await unlock(pw.value); pw.value = '';
+        const s = hex(w.seed);
+        out.textContent = '';
+        out.append(el('div', {class: 'seed'}, ...s.match(/.{4}/g).map(g => el('span', {}, g))),
+                   el('p', {}, 'Code de contrôle : ', el('b', {class: 'mono'}, await controlCode(s))));
+        setTimeout(() => { out.textContent = ''; }, 60000);
+        box.textContent = ''; box.className = '';
+      } catch (e) { say(box, e.message, false); }
+    }}}, 'Afficher pendant une minute'), out,
+    el('button', {class: 'danger', on: {click: forget}}, 'Retirer ce portefeuille du navigateur'));
+}
+
+if (!window.crypto || !crypto.subtle) screen(el('div', {class: 'card'}, 'Ce navigateur ne permet pas un portefeuille sûr (il faut une page en HTTPS).'));
+else if (stored()) lockScreen(); else welcome();
+</script>
+</body>
+</html>
+"""
+
+WALLET_PAGE = _PAGE.replace("__PQ__", _PQ)

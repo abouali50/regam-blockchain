@@ -1,0 +1,95 @@
+"""The wallet page (GET /portefeuille): a key made in the browser, a transfer and a
+deposit signed in the browser, accepted by the chain. Needs Playwright and Chromium;
+skipped where they are missing. Author: Aziz Mernissi."""
+import json
+import os
+import urllib.request
+
+import pytest
+
+from regam.crypto import KeyPair, format_address
+
+from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
+
+playwright = pytest.importorskip("playwright.sync_api")
+
+
+def test_wallet_in_the_browser(tmp_path, procs):
+    net = str(tmp_path / "net")
+    base = free_base_port(10)
+    regam("init", "--dir", net, "--base-port", str(base), "--block-time-ms", "200",
+          "--epoch-blocks", "40", "--puzzle-bits", "2")
+    for i in range(1, 5):
+        start_node(procs, os.path.join(net, f"node{i}"))
+    gw = str(tmp_path / "public")
+    regam("passerelle", "--from", os.path.join(net, "node1"), "--home", gw,
+          "--p2p-port", str(base + 8), "--rpc-port", str(base + 9))
+    start_node(procs, gw)
+    rpc = base + 9
+    url = f"http://127.0.0.1:{rpc}"
+    wait_for(lambda: json.loads(get(rpc, "/status")[2])["height"] >= 3, timeout=60)
+
+    with urllib.request.urlopen(url + "/portefeuille", timeout=5) as resp:
+        assert resp.status == 200
+        csp = resp.headers["Content-Security-Policy"]
+    assert "connect-src 'self'" in csp and "frame-ancestors 'none'" in csp
+
+    account = lambda a: json.loads(get(rpc, f"/account/{a}")[2])
+    other = format_address(KeyPair.generate().address)
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:                       # no browser on this machine
+            pytest.skip(f"Chromium absent: {e}")
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("dialog", lambda d: d.accept())
+        page.goto(url + "/portefeuille")
+        page.click("text=Créer un portefeuille")
+        seed = "".join(page.locator(".seed span").all_inner_texts())
+        address = page.locator("p.mono").inner_text().strip()
+        # the browser and the chain agree on the key and the address
+        assert address == format_address(KeyPair(bytes.fromhex(seed)).address)
+        page.check("#copied")
+        page.click("text=Continuer")
+        page.fill("input >> nth=0", "mot-de-passe-solide")
+        page.fill("input >> nth=1", "mot-de-passe-solide")
+        page.click("text=Enregistrer dans ce navigateur")
+        page.wait_for_selector("text=Mon adresse")
+        stored = page.evaluate("localStorage.getItem('regam-portefeuille-v1')")
+        assert seed not in stored                    # only the encrypted key is kept
+
+        regam("send", "--rpc", url, "--key", os.path.join(net, "faucet.json"),
+              "--to", address, "--amount", "2000")
+        wait_for(lambda: int(account(address)["balance"]) == 2000 * 10**9, timeout=60)
+
+        page.fill("input[placeholder='RG…']", other)
+        page.fill("input[placeholder='0,0']", "12,5")
+        page.click("button:text-is('Envoyer') >> nth=1")      # nth=0 is the tab
+        page.wait_for_selector("text=Envoyé. Transaction")
+        wait_for(lambda: int(account(other)["balance"]) == 12_500_000_000, timeout=60)
+
+        page.click("button:text-is('Dépôt')")
+        page.fill("input[placeholder='1 000']", "1000")
+        page.click("button:text-is('Bloquer')")
+        page.wait_for_selector("text=Envoyé. Transaction")
+        wait_for(lambda: int(account(address)["deposit"]) == 1000 * 10**9, timeout=60)
+
+        # a typo in an address is caught before anything is signed
+        page.click("button:text-is('Envoyer')")
+        page.fill("input[placeholder='RG…']", other[:-1] + ("0" if other[-1] != "0" else "1"))
+        page.fill("input[placeholder='0,0']", "1")
+        page.click("button:text-is('Envoyer') >> nth=1")
+        page.wait_for_selector("text=faute de frappe")
+
+        # locked, then opened again with the password
+        page.click("text=Verrouiller")
+        page.fill("input[type=password]", "mauvais-mot-de-passe")
+        page.click("button:text-is('Ouvrir')")
+        page.wait_for_selector("text=mot de passe incorrect")
+        page.fill("input[type=password]", "mot-de-passe-solide")
+        page.click("button:text-is('Ouvrir')")
+        page.wait_for_selector("text=Mon adresse")
+        browser.close()
+    assert not errors

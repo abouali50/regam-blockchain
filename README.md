@@ -61,7 +61,7 @@ après le précédent : c'est une règle de consensus, pour que personne n'accé
 ```bash
 pip install cryptography pytest
 pip install noiseprotocol   # facultatif : test croisé du chiffrement avec une 2e implémentation
-python -m pytest            # 113 tests (dont une partie sur de vrais nœuds en localhost)
+python -m pytest            # 114 tests (dont une partie sur de vrais nœuds en localhost)
 python -m regam demo        # transferts, minage léger, division par 2, panne, double vote
 python -m regam bench       # mesure de débit
 python -m regam shards      # simulateur : plusieurs shards, transferts entre eux
@@ -379,6 +379,21 @@ signature avant de garder quoi que ce soit, et bannit une adresse après trois s
 fausses. Un portefeuille dans un navigateur peut l'appeler depuis un autre site (CORS) : elle
 ne détient ni cookie ni secret.
 
+### Portefeuille
+
+La passerelle sert aussi le portefeuille : `https://blockchain.pay212.online/portefeuille`.
+La clé est tirée au hasard par le navigateur, montrée une fois en 16 groupes de 4 (avec un
+code de contrôle, comme la copie papier des clés des fonds) pour être recopiée, puis gardée
+dans ce navigateur, chiffrée par un mot de passe (PBKDF2-SHA256 600 000 tours, AES-256-GCM).
+Envoi, dépôt et retrait sont signés sur place en ML-DSA-65 (bibliothèque auditée
+`@noble/post-quantum`, voir `deploy/portefeuille-js/`) ; le serveur ne voit jamais la clé. La
+page interdit tout échange avec un autre site que le sien (CSP `connect-src 'self'`) et ne
+s'affiche pas dans le cadre d'un autre site.
+
+Limite à connaître : une page web vient du serveur. Si quelqu'un prenait la main sur le
+serveur de la passerelle, il pourrait changer la page. Pour de grosses sommes, garder les
+clés hors ligne (papier) et ne mettre dans le navigateur que ce qui sert au quotidien.
+
 ### Découverte des pairs
 
 Chaque nœud annonce son adresse publique (`public_addr` dans `config.json`) et échange avec
@@ -525,7 +540,7 @@ regam/
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus
 simulations/      simulateur du comité : blocage, falsification, coût d'une attaque
 deploy/           installation sur serveur (scripts + services systemd)
-tests/            113 tests
+tests/            114 tests
 ```
 
 Vie d'un bloc : le proposeur du tour (tiré au sort dans le comité) assemble le bloc →

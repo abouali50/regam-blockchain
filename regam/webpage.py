@@ -64,7 +64,7 @@ footer { margin-top:24px; font-size:13px; color:var(--muted); overflow-wrap:anyw
 <main>
   <header>
     <h1><a href="#/">REGAM Blockchain</a> <span id="net">— Explorateur</span></h1>
-    <span id="pill" class="pill bad">connexion…</span>
+    <span><a href="/portefeuille">Portefeuille</a> &nbsp; <span id="pill" class="pill bad">connexion…</span></span>
   </header>
   <form id="search">
     <input id="q" placeholder="Numéro de bloc ou adresse RG…" autocomplete="off" spellcheck="false">
