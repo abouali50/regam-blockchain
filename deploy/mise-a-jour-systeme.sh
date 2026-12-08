@@ -22,7 +22,9 @@ echo "== 2/3 Validateur"
 for s in regam-validator regam-public; do
   systemctl is-enabled --quiet "$s" 2>/dev/null && systemctl restart "$s" && echo "$s redemarre"
 done
-H1="$(height)"; sleep 20; H2="$(height)"
+# the node needs a few seconds to open its API again after the restart
+H1=0; for _ in $(seq 1 30); do H1="$(height)"; [ "$H1" -gt 0 ] && break; sleep 2; done
+sleep 20; H2="$(height)"
 if [ "$H2" -gt "$H1" ]; then
   echo "le validateur suit la chaine (hauteur $H1 -> $H2)"
 else
