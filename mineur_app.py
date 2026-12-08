@@ -12,10 +12,15 @@ from regam.__main__ import MINER_KEY, PUBLIC_RPC, mineur
 
 
 def main() -> None:
-    for stream in (sys.stdout, sys.stderr):   # an old Windows console must not stop the miner
+    for stream in (sys.stdout, sys.stderr):
+        # A console shows accents by itself; output sent to a file or a pipe is written
+        # in UTF-8. Nothing that cannot be shown may stop the miner.
         try:
-            stream.reconfigure(errors="replace")
-        except (AttributeError, ValueError):
+            if stream.isatty():
+                stream.reconfigure(errors="replace")
+            else:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
             pass
     rpc = os.environ.get("REGAM_RPC", PUBLIC_RPC)
     try:
