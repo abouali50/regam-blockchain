@@ -835,3 +835,51 @@ def test_17_une_preuve_encore_absente_ne_condamne_pas_le_corps(monkeypatch):
     assert not d._commit(d._find_block(good.hash), 0, votes)
     assert d._failed == set()                      # pas condamné : réessayé ensuite
     assert d._commit(d._find_block(good.hash), 0, votes) and node.chain.height == 1
+
+
+# ======================== septième relecture (8 décembre, soir)
+
+def _check_budget(d, cap):
+    held = {raw: b for bodies in d._bodies.values() for raw, b in bodies.items()}
+    objs = {id(b) for b in held.values()}
+    assert all(id(p.block) in objs for p in d.proposals.values())      # rien hors compteur
+    assert d._held == sum(len(r) for r in held if r not in d._exempt)  # compteur exact
+    assert d._held <= cap                                               # budget respecté
+    assert len(d._exempt) <= 2                                          # exécuté + valide
+    assert all(len(x) == 32 for x in d._failed)                         # empreintes fixes
+
+
+def test_17_budget_respecte_des_l_admission_propositions_futures_et_tardives(monkeypatch):
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    blocks = _blocks_with_ids(genesis, vkeys, alice, bob, 120)
+    size = len(blocks[0].encode())
+    cap = 5 * size
+    monkeypatch.setattr(driver_mod, "MAX_HELD_BYTES", cap)
+    d = _driver_for(node)
+    d._running, d.round = True, 0
+    node.check_proposal = lambda p: True
+    d._do_prevote = d._check_votes = lambda *a: None
+    prop = lambda r, b: Proposal(d.height, r, b, -1, (), b"", b"")
+    # 1. propositions FUTURES (tour local 0) : le budget se remplit, puis refuse
+    kept = [d.on_proposal(prop(r, blocks[r])) for r in range(1, 41)]
+    assert kept[:5] == [True] * 5 and not any(kept[5:])
+    _check_budget(d, cap)
+    # 2. le tour avance ; propositions TARDIVES (tours passés) : place faite aux plus vieux
+    d.round = 60
+    for r in range(41, 60):
+        d.on_proposal(prop(r, blocks[r]))
+        _check_budget(d, cap)
+    # 3. tour courant : admis en évinçant les tours plus anciens
+    assert d.on_proposal(prop(60, blocks[60]))
+    _check_budget(d, cap)
+    # 4. le bloc valide du nœud est gardé hors budget, même plein
+    node.valid_block = blocks[100]
+    assert d._find_block(blocks[100].hash) == [blocks[100]]
+    assert d.on_proposal(prop(61, blocks[100]))
+    _check_budget(d, cap)
+    # 5. un corps refusé ne laisse qu'une empreinte de 32 octets
+    forged = Block(blocks[60].header, (), (), (), ())
+    d._commit([forged], 0, _commit_for(blocks[60], vkeys).votes)   # votes du tour 0
+    _check_budget(d, cap)
+    assert len(d._failed) == 1

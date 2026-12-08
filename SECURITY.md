@@ -159,6 +159,16 @@ Ce qui grandit encore avec les tours : un petit enregistrement par tour (la prop
 | Bloc valide du nœud écarté si l'identifiant est plein | `_find_block` ajoute toujours `node.valid_block`, même quand les 2 places de l'identifiant sont prises, et le met en tête après le corps exécuté. Test : 2 faux corps occupent les places, le vrai bloc validé est essayé en premier et se finalise |
 | Erreur temporaire prise pour définitive | Nouvelle exception `PendingProofError`, quand la preuve de finalité d'un reçu d'un autre shard manque encore. Comme `CertificateError`, elle ne condamne pas le corps : il est réessayé ensuite. Test : une preuve absente au premier essai, puis le bloc se finalise au second |
 
+### Sixième relecture du 8 décembre : budget mémoire du pilote appliqué dès l'admission
+
+| Point | Ce qui a changé |
+|---|---|
+| Budget dépassable | Le budget de 64 Mo est vérifié **avant** d'accepter un corps (`_hold` → `_make_room`). On libère d'abord la place en retirant les corps des tours plus anciens que le nouveau (et que le tour courant), les plus vieux d'abord. S'il n'y a toujours pas de place, le corps est refusé : ni gardé, ni relayé. |
+| Blocs indispensables | Deux corps sont hors budget : celui que le nœud a exécuté et son bloc valide ou verrouillé (`_exempt`). Mémoire maximale : 64 Mo plus deux blocs. |
+| Corps évincé encore référencé | Un corps n'est retiré (`_drop`) qu'avec toutes les propositions qui le portent. Un corps qui arrive ne peut plus être évincé par sa propre admission. |
+| Corps refusés | `_failed` ne garde qu'une empreinte BLAKE2b de 32 octets par corps, jamais ses octets. |
+| Test | Propositions futures (tour local 0) : 5 admises, les 35 suivantes refusées. Propositions tardives, tour courant, bloc valide hors budget, corps refusé. Après chaque étape, on vérifie : chaque proposition pointe vers un corps compté, le compteur égale la somme réelle des octets, le budget est respecté, au plus 2 corps exemptés, et les empreintes font 32 octets. |
+
 **Règle `MANDATE_LOCK` (`regam/upgrades.py`).** Un membre du comité ne peut pas retirer la
 part de son dépôt qui couvre ses voix tant qu'il siège, même si le comité est reconduit. Une
 preuve de double vote n'est plus reçue au bloc où le dépôt retiré au moment du vote est
