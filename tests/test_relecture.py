@@ -332,6 +332,7 @@ def test_8_les_octets_d_un_pair_sont_comptes_avant_d_etre_dechiffres():
 
 from types import SimpleNamespace
 
+from regam.block import Proposal
 from regam.driver import ConsensusDriver
 from regam.p2p import _global
 from regam.upgrades import ACTIVATIONS
@@ -422,6 +423,12 @@ def test_deux_departs_a_la_fois_sans_remplacant_le_comite_reste_et_les_depots_au
             net.nodes[0].mempool.add(unstake(kp, UNIT, _validator_nonce(chain, kp), FEE, CID))
 
 
+def _held(d, **rounds):
+    """Proposals as the driver keeps them: each body registered once, by id."""
+    for r, block in rounds.items():
+        d.proposals[int(r[1:])] = SimpleNamespace(block=d._hold(block) or block)
+
+
 def _driver_for(node):
     d = ConsensusDriver(node, lambda *a: None, None)
     d.loop = SimpleNamespace(time=lambda: 0.0)
@@ -439,8 +446,7 @@ def test_17_pilote_plusieurs_corps_un_seul_essai_par_contenu_le_bon_d_abord():
     copy = Block.decode(good.encode())        # autre objet, mêmes octets
     node.chain.execute_pending(good)
     d = _driver_for(node)
-    d.proposals = {0: SimpleNamespace(block=forged), 1: SimpleNamespace(block=copy),
-                   2: SimpleNamespace(block=good)}
+    _held(d, r0=forged, r1=copy, r2=good)
     found = d._find_block(good.hash)
     assert len(found) == 2 and found[0].encode() == good.encode()   # dédupliqués, le bon d'abord
     commit = _commit_for(good, vkeys)
@@ -457,10 +463,10 @@ def test_17_pilote_sans_bon_corps_n_avance_pas_puis_avance_quand_il_arrive():
     forged = Block(good.header, (), good.evidence, good.inbound, good.votes)
     d = _driver_for(node)
     votes = _commit_for(good, vkeys).votes
-    d.proposals = {0: SimpleNamespace(block=forged)}
+    _held(d, r0=forged)
     assert not d._commit(d._find_block(good.hash), 0, votes)          # rien d'écrit
     assert node.chain.height == 0
-    d.proposals[1] = SimpleNamespace(block=good)                       # arrive en retard
+    _held(d, r1=good)                                                  # arrive en retard
     assert d._commit(d._find_block(good.hash), 0, votes)
     assert node.chain.height == 1
 
@@ -544,8 +550,7 @@ def test_17_pilote_travail_borne_aucun_reencodage_un_essai_par_corps(monkeypatch
                                            genesis.timestamp_ms + P.block_time_ms)
     forged = Block(good.header, (), good.evidence, good.inbound, good.votes)
     d = _driver_for(node)
-    d.proposals = {0: SimpleNamespace(block=forged), 1: SimpleNamespace(block=good)}
-    d._find_block(good.hash)                       # les octets sont lus une fois ici
+    _held(d, r0=forged, r1=good)                   # les octets sont lus une fois ici
     calls = []
     real = Block.encode
     monkeypatch.setattr(Block, "encode", lambda self: calls.append(1) or real(self))
@@ -573,10 +578,13 @@ def test_17_pilote_au_plus_deux_corps_sous_un_meme_identifiant():
     d._running, d.round = True, 0
     node.check_proposal = lambda p: True           # signature supposée valide : le pire cas
     d._do_prevote = d._check_votes = lambda *a: None
-    kept = [d.on_proposal(SimpleNamespace(height=d.height, round=r, block=b))
-            for r, b in enumerate(bodies)]
+    prop = lambda r, b: Proposal(d.height, r, b, -1, (), b"", b"")
+    kept = [d.on_proposal(prop(r, b)) for r, b in enumerate(bodies)]
     assert kept == [True, True, False, False]
-    assert d.on_proposal(SimpleNamespace(height=d.height, round=9, block=Block.decode(good.encode())))
+    # une copie aux mêmes octets, reçue à un autre tour, partage l'objet déjà gardé
+    assert d.on_proposal(prop(9, Block.decode(good.encode())))
+    assert d.proposals[9].block is d.proposals[0].block
+    assert sum(len(v) for v in d._bodies.values()) == 2
 
 
 def test_17_reseau_tcp_proposeur_malhonnete_la_victime_se_resynchronise():
@@ -706,3 +714,49 @@ def test_7_retraits_en_attente_comptes_contre_la_garantie_du_mandat():
     pool.add(unstake(member, P.min_deposit, n + 1, FEE, CID))      # 2 sur 2
     with pytest.raises(MempoolError, match="backs the votes"):     # le 3e entamerait la garantie
         pool.add(unstake(member, P.min_deposit, n + 2, FEE, CID))
+
+
+# ======================== cinquième relecture (8 décembre, soir)
+
+def test_17_pilote_une_hauteur_de_500_tours_reste_bornee(monkeypatch):
+    """500 tours à la même hauteur, avec des copies du bon corps et un faux corps :
+    deux corps gardés, des propositions qui partagent ces deux objets, et une
+    recherche qui ne parcourt pas les tours."""
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    tx = transfer(alice, bob.address, UNIT, 0, FEE, CID)
+    good = Blockchain(genesis).build_block([tx], [], vkeys[0].address,
+                                           genesis.timestamp_ms + P.block_time_ms)
+    forged = Block(good.header, (), good.evidence, good.inbound, good.votes)
+    d = _driver_for(node)
+    d._running, d.round = True, 0
+    node.check_proposal = lambda p: True
+    d._do_prevote = d._check_votes = lambda *a: None
+    for r in range(500):
+        d.round = r                                # la hauteur dure : les tours avancent
+        body = forged if r % 7 == 3 else good
+        d.on_proposal(Proposal(d.height, r, Block.decode(body.encode()), -1, (), b"", b""))
+    assert len(d.proposals) == 500
+    assert sum(len(v) for v in d._bodies.values()) == 2          # deux corps en mémoire
+    assert len({id(p.block) for p in d.proposals.values()}) == 2 # partagés par les 500 tours
+    calls = []
+    real = Block.encode
+    monkeypatch.setattr(Block, "encode", lambda self: calls.append(1) or real(self))
+    d.proposals = {}                               # la recherche ne passe plus par les tours
+    assert len(d._find_block(good.hash)) == 2
+    assert calls == []
+
+
+def test_17_un_certificat_invalide_ne_condamne_pas_le_corps():
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    tx = transfer(alice, bob.address, UNIT, 0, FEE, CID)
+    good = Blockchain(genesis).build_block([tx], [], vkeys[0].address,
+                                           genesis.timestamp_ms + P.block_time_ms)
+    d = _driver_for(node)
+    _held(d, r0=good)
+    too_few = _commit_for(good, vkeys[:1]).votes   # 10 voix sur 40 : pas de quorum
+    assert not d._commit(d._find_block(good.hash), 0, too_few)
+    assert d._failed == set() and d._find_block(good.hash) == [good]   # le corps reste candidat
+    assert d._commit(d._find_block(good.hash), 0, _commit_for(good, vkeys).votes)
+    assert node.chain.height == 1

@@ -22,6 +22,11 @@ class BlockError(Exception):
     pass
 
 
+class CertificateError(BlockError):
+    """The finality certificate does not prove this block (votes, height), whatever
+    its body: another body under the same id would fail the same way."""
+
+
 class GenesisFormatError(ValueError):
     """The genesis file was written by a version whose chain rules differ.
     `newer` tells whether that version is more recent than this code."""
@@ -490,13 +495,13 @@ class Blockchain:
     def commit_block(self, block: Block, commit: Commit, persist: bool = True) -> None:
         height = self.height + 1
         if block.header.height != height:
-            raise BlockError("block does not extend the current tip")
+            raise CertificateError("block does not extend the current tip")
         voters, pubkeys = self.validators, self.pubkeys      # the committee that voted on it
         try:
             votes = verify_commit(commit, block.hash, height, self.params.chain_id,
                                   self.shard_id, voters, pubkeys)
         except ConsensusError as e:
-            raise BlockError(str(e)) from e
+            raise CertificateError(str(e)) from e
         self.execute_pending(block)
         if persist:
             # On disk first, the exact bytes that were executed: if the write fails

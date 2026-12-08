@@ -96,6 +96,15 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page.click("button:text-is('Ouvrir')")
         page.wait_for_selector("text=Mon adresse")
 
+        # the same transaction sent twice: the second answer is "already known",
+        # shown as pending with its id, not as a refusal (fourth review)
+        twice = page.evaluate("""async (dest) => {
+            const p = await prepareTx(KINDS.TRANSFER, parseAddress(dest), 1000);
+            const a = await sendTx(p), b = await sendTx(p);
+            return [!!a.known, !!b.known, a.hash === b.hash];
+        }""", other)
+        assert twice == [False, True, True]
+
         # what is signed was shown: network and maximum fee (second review, point 14)
         assert any("Réseau REGAM 7342" in m and "frais maximum" in m for m in dialogs)
 

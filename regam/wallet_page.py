@@ -219,6 +219,9 @@ async function sendTx(prepared) {
   let r;
   try { r = await api('/tx', {tx: hex(concat(prepared.signing, sig))}); }
   catch (e) {
+    // "already known": this very transaction reached the node before (a repeated
+    // click, an answer lost the first time). It is pending, not refused.
+    if (e.refused && /already known/i.test(e.message)) return {hash: local, fee: prepared.fee, known: true};
     // A refusal by the network is certain; a lost answer is not: the transaction
     // may have left. Its id is given so its fate can be checked.
     if (e.refused) throw e;
@@ -412,7 +415,8 @@ async function confirmAndSend(box, button, text, kind, to, value) {
                  ' REGAM (le réseau prélève le tarif du bloc, souvent moins).')) return;
     say(box, 'signature et envoi…', true);
     const r = await sendTx(tx);
-    say(box, 'Transmise au réseau. Transaction ' + r.hash.slice(0, 16) + '… — visible dans l’historique une fois incluse dans un bloc (quelques secondes).', true);
+    say(box, (r.known ? 'Déjà connue du réseau (envoyée plus tôt), en attente. Transaction ' : 'Transmise au réseau. Transaction ') +
+        r.hash + ' — visible dans l’historique une fois incluse dans un bloc (quelques secondes).', true);
   } catch (e) { say(box, (e.unknown ? 'Attention : ' : 'Refusé : ') + e.message, false); }
   finally { button.disabled = false; }
 }

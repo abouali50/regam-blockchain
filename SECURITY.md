@@ -141,6 +141,16 @@ correction.
 
 Configuration réelle : le mainnet a été créé avec 3 validateurs fondateurs, donc `committee_min = min(3, 21) = 3` (`__main__.py`, création du réseau). Avec 4 validateurs, un départ est remplacé dès que les 3 autres se portent candidats.
 
+### Quatrième relecture du 8 décembre : condition 3 et portefeuille
+
+| Point | Ce qui a changé |
+|---|---|
+| Une seule copie de chaque corps, recherche directe | `driver._bodies` indexe les corps par identifiant de bloc, puis par octets. Une copie reçue à un autre tour partage l'objet déjà gardé. `_find_block` fait une seule recherche dans un dictionnaire : il ne parcourt plus les tours et ne réencode rien. Test : 500 tours à la même hauteur, 2 corps en mémoire, partagés par les 500 propositions, et une recherche sans aucun encodage |
+| Rejet définitif réservé au corps | `chain.commit_block` lève `CertificateError` quand le certificat ne prouve pas le bloc (votes, hauteur). Le pilote ne marque alors pas le corps comme refusé. Seule une erreur d'exécution du corps le fait. Test : un certificat de 10 voix sur 40 échoue, le corps reste candidat, puis se finalise avec le bon certificat |
+| Portefeuille : « already known » | La même transaction renvoyée est affichée « déjà connue du réseau, en attente », avec son empreinte complète, et non « Refusé ». Test navigateur : la même transaction envoyée deux fois |
+
+Ce qui grandit encore avec les tours : un petit enregistrement par tour (la proposition, au plus une par tour, et les votes du tour). C'est inhérent à Tendermint, et le nombre de tours en avance est borné par `MAX_ROUND_AHEAD`.
+
 **Règle `MANDATE_LOCK` (`regam/upgrades.py`).** Un membre du comité ne peut pas retirer la
 part de son dépôt qui couvre ses voix tant qu'il siège, même si le comité est reconduit. Une
 preuve de double vote n'est plus reçue au bloc où le dépôt retiré au moment du vote est
