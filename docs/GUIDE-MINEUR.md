@@ -13,8 +13,22 @@ des mineurs, partagé à parts égales entre tous les tickets de l'heure.
    adresse et recevoir des REGAM.
 2. **1 000 REGAM** pour le dépôt. Ils restent à toi : le dépôt se retire quand tu arrêtes de
    miner (ils reviennent après le délai de retrait).
-3. **Le mineur** : le fichier `regam-mineur` de ton système (Windows, Mac ou Linux), ou la
-   commande `regam mineur` si Python est installé.
+3. **Le mineur** : le fichier de ton système, à télécharger ici :
+   `https://github.com/abouali50/regam-blockchain/releases/latest`
+   (`regam-mineur-windows.exe`, `regam-mineur-mac` ou `regam-mineur-linux`), ou la commande
+   `regam mineur` si Python est installé.
+
+### Premier lancement sur Mac et Linux
+
+Le fichier téléchargé n'a pas encore le droit de s'exécuter. Dans le Terminal :
+
+```bash
+cd ~/Downloads && chmod +x regam-mineur-mac && ./regam-mineur-mac
+```
+
+Sur Mac, si le système refuse (« développeur non identifié ») : Réglages Système →
+Confidentialité et sécurité → « Ouvrir quand même ». Sur Windows, si SmartScreen s'affiche :
+« Informations complémentaires » → « Exécuter quand même ».
 
 ## Lancer le mineur
 
