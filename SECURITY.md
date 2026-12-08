@@ -16,6 +16,7 @@ suite de tests échoue.
 | Signatures et hachage | `crypto.py`, `polw.py` | rien trouvé |
 | Réseau et API | `p2p.py`, `service.py`, `rpc.py`, `guard.py`, Caddy | 1 faille moyenne, corrigée |
 | Exploitation | serveurs, clés, fonds | 1 risque grave, traité le 7 décembre (voir plus bas) |
+| Deuxième relecture (8 décembre) | 14 fichiers, 18 constats (19 points) | 17 confirmés : 13 corrigés, 4 suivis ; 2 écartés |
 
 ## Failles corrigées
 
@@ -80,6 +81,42 @@ votes simplement en retard, ou d'un autre tour, ne sont jamais punis.
   en cache. Compatibilité vérifiée : une clé et une signature faites dans le navigateur sont
   acceptées par la chaîne (`tests/test_portefeuille.py`).
 
+## Deuxième relecture — 8 décembre 2026
+
+Relecture séparée faite par ChatGPT sur 14 fichiers (18 constats), puis vérifiée point par
+point sur le code du mainnet (commit `1a8ab37`). Chaque constat corrigé est rejoué par un test
+dans `tests/test_relecture.py`. Tous ces tests échouent sur `1a8ab37` et passent après
+correction.
+
+| N° | Constat | Verdict | Correction |
+|---|---|---|---|
+| 1 | Fausse preuve d'absence de compte (`state.verify_account_proof`) | confirmé, démontré | forme canonique exigée ; racines inchangées |
+| 2 | Voix conservées après un retrait de dépôt (`state.apply_tx`, `_close_epoch`) | confirmé | règle `MANDATE_LOCK` |
+| 3 | Comité reconduit vidé par des retraits | confirmé | règle `MANDATE_LOCK` |
+| 4 | Vote omis par le proposeur compté comme absence (`state.note_votes`) | confirmé, limité | non corrigé (voir plus bas) |
+| 5a | Double vote d'une clé hors comité sanctionné (`chain._check_evidence`) | confirmé, sans victime honnête | non corrigé |
+| 5b | Preuve de double vote au bloc où le retrait est libéré | confirmé | règle `MANDATE_LOCK` |
+| 6 | Dernier proposeur et tirage du comité | confirmé, inactif (moins de 201 candidats) | non corrigé |
+| 7 | Mempool rempli de transactions impossibles (`mempool.add`) | confirmé | écart de nonce borné, solde cumulé, expiration |
+| 8 | Quotas P2P appliqués après le déchiffrement (`p2p.Peer.read`) | confirmé | octets comptés à la réception, délai par trame |
+| 9 | Nom DNS appris menant à une adresse interne (`p2p._dial_learned`) | confirmé | résolution vérifiée, connexion au numéro vérifié |
+| 10 | Liste d'autorisation vide = réseau ouvert (`p2p.P2P.__init__`) | écarté : voulu | aucune |
+| 11 | Historique coûteux, corps lu avant le quota, client sans adresse (`rpc.py`) | confirmé | cache des blocs, quota avant le corps, délai d'écriture, quota commun |
+| 12 | Coût d'un compartiment d'état concentré (`state._flush`) | confirmé | non corrigé : changement de l'engagement d'état |
+| 13 | Échec d'écriture : nœud en avance sur son disque (`chain.commit_block`) | confirmé, démontré | écriture avant de rendre l'état visible |
+| 14 | Portefeuille : réseau et frais signés sans être montrés (`wallet_page.py`) | confirmé | réseau fixé dans la page, confirmation complète, empreinte comparée |
+| 15 | Portefeuille oublié ouvert | confirmé | verrouillage après 5 min d'inactivité ou 2 min d'onglet caché |
+| 16 | Historique : paiements sautés entre deux pages (`storage.history`) | confirmé | curseur hauteur.position |
+| 17 | Corps de bloc différent écrit sur disque (`chain.execute_pending`, `commit_block`) | confirmé, démontré | octets exécutés gardés et écrits, revérification sinon |
+| 18 | Horodatage très futur | écarté : `node.on_proposal` refuse au-delà de 5 s | aucune |
+
+**Règle `MANDATE_LOCK` (`regam/upgrades.py`).** Un membre du comité ne peut pas retirer la
+part de son dépôt qui couvre ses voix tant qu'il siège, même si le comité est reconduit. Une
+preuve de double vote n'est plus reçue au bloc où le dépôt retiré au moment du vote est
+libéré. Cette règle change le consensus. Les quatre validateurs doivent l'appliquer à partir
+du même bloc. `deploy/verifier-rejeu.sh` rejoue la vraie chaîne avec la nouvelle version
+pour vérifier que l'historique la respecte déjà.
+
 ## Risques connus, non corrigés par du code
 
 1. **Clés des fonds (traité le 7 décembre).** La création du mainnet avait laissé les clés des
@@ -99,7 +136,14 @@ votes simplement en retard, ou d'un autre tour, ne sont jamais punis.
 6. **Le portefeuille est une page web.** Elle vient du serveur de la passerelle : quelqu'un qui
    prendrait la main sur ce serveur pourrait changer la page. Les grosses sommes restent hors
    ligne (papier) ; une extension de navigateur ou une application signée réduira ce risque.
-7. **Revue interne seulement.** Ceux qui ont écrit le code l'ont relu. Une relecture séparée
+7. **Constats 4, 5a, 6 et 12 de la relecture du 8 décembre.** Un proposeur qui omet un
+   vote ne peut faire écarter un validateur que si tous les proposeurs l'omettent pendant 300
+   blocs de suite. L'écart dure 24 époques au plus, sans amende, et jamais plus d'un tiers des
+   voix. Le tirage du comité n'est pas actif tant qu'il y a 201 candidats ou moins. Un
+   compartiment d'état surchargé coûte du calcul, pas de l'argent. Ces quatre points demandent
+   un changement de format (comité historique, graine collective, arbre d'état). Ils sont
+   suivis pour une version suivante.
+8. **Revue interne seulement.** Ceux qui ont écrit le code l'ont relu. Une relecture séparée
    par d'autres (ChatGPT et Gemini dans la REGAM Genius Room, puis une prime aux failles
    ouverte à la communauté) réduira les angles morts.
 

@@ -67,7 +67,7 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page.fill("input[placeholder='RG…']", other)
         page.fill("input[placeholder='0,0']", "12,5")
         page.click("button:text-is('Envoyer') >> nth=1")      # nth=0 is the tab
-        page.wait_for_selector("text=Envoyé. Transaction")
+        page.wait_for_selector("text=Transmise au réseau")
         wait_for(lambda: int(account(other)["balance"]) == 12_500_000_000, timeout=60)
         page.click("button:text-is('Historique')")
         page.wait_for_selector("text=− 12,5 REGAM")
@@ -76,7 +76,7 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page.click("button:text-is('Dépôt')")
         page.fill("input[placeholder='1 000']", "1000")
         page.click("button:text-is('Bloquer')")
-        page.wait_for_selector("text=Envoyé. Transaction")
+        page.wait_for_selector("text=Transmise au réseau")
         wait_for(lambda: int(account(address)["deposit"]) == 1000 * 10**9, timeout=60)
 
         # a typo in an address is caught before anything is signed

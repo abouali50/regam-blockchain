@@ -186,15 +186,26 @@ async function unlock(password) {
 function stored() { try { return JSON.parse(localStorage.getItem(STORE)); } catch (e) { return null; } }
 
 // ---------------------------------------------------------- transactions
-async function sendTx(kind, to, value) {
+// The network this page belongs to. A gateway that answers for another one is
+// refused before anything is signed (security review, December 2026, point 14).
+const CHAIN_ID = __CHAIN_ID__;
+
+async function prepareTx(kind, to, value) {
   const info = await api('/mining/' + wallet.address);
-  const signing = concat(be(info.chain_id, 4), be(kind, 1), wallet.pub, be(info.pending_nonce, 8),
+  if (info.chain_id !== CHAIN_ID) throw new Error('la passerelle répond pour un autre réseau (' + info.chain_id + '), rien n’est signé');
+  const signing = concat(be(CHAIN_ID, 4), be(kind, 1), wallet.pub, be(info.pending_nonce, 8),
                          to, be(value, 8), be(info.fee, 8), be(0, 1), be(0, 4));
-  const txHash = H('regam/tx', signing);
+  return {signing, fee: info.fee, nonce: info.pending_nonce};
+}
+
+async function sendTx(prepared) {
+  if (!wallet) throw new Error('portefeuille verrouillé, rien n’est envoyé');
+  const txHash = H('regam/tx', prepared.signing);
   const sig = RegamPQ.sign(txHash, wallet.sk);
   if (!RegamPQ.verify(sig, txHash, wallet.pub.slice(1))) throw new Error('signature fausse, rien n’est envoyé');
-  const r = await api('/tx', {tx: hex(concat(signing, sig))});
-  return {hash: r.hash, fee: info.fee};
+  const r = await api('/tx', {tx: hex(concat(prepared.signing, sig))});
+  if (r.hash !== hex(txHash)) throw new Error('la passerelle annonce une autre transaction que celle signée');
+  return {hash: r.hash, fee: prepared.fee};
 }
 
 // ------------------------------------------------------------------ screens
@@ -315,7 +326,7 @@ function home() {
       el('div', {class: 'muted'}, 'Solde'), bal, facts,
       el('div', {class: 'muted', style: 'margin-top:14px'}, 'Mon adresse (pour recevoir des REGAM)'), addr,
       el('div', {class: 'row'}, copy,
-         el('button', {class: 'light', on: {click: () => { wallet = null; clearInterval(timer); lockScreen(); }}},
+         el('button', {class: 'light', on: {click: lockNow}},
             'Verrouiller'))),
     tabs, el('div', {class: 'card'}, panel));
   show('Envoyer');
@@ -331,14 +342,44 @@ function home() {
     } catch (e) { bal.textContent = 'réseau injoignable'; }
   };
   refresh(); timer = setInterval(refresh, 5000);
+  armAutoLock();
 }
 
-function confirmAndSend(box, button, text, kind, to, value) {
-  if (!confirm(text)) return;
-  button.disabled = true; say(box, 'signature et envoi…', true);
-  sendTx(kind, to, value).then(r => {
-    say(box, 'Envoyé. Transaction ' + r.hash.slice(0, 16) + '… — elle sera dans un bloc dans quelques secondes.', true);
-  }).catch(e => say(box, 'Refusé : ' + e.message, false)).finally(() => { button.disabled = false; });
+// A wallet left open locks itself: after 5 minutes without use, or 2 minutes
+// in a hidden tab. The key leaves memory, signing needs the password again
+// (security review, December 2026, point 15).
+const IDLE_MS = 5 * 60 * 1000, HIDDEN_MS = 2 * 60 * 1000;
+let lastUse = Date.now(), hiddenSince = 0, lockTimer = null;
+function lockNow() {
+  if (!wallet) return;
+  wallet = null; clearInterval(timer); clearInterval(lockTimer); lockScreen();
+}
+function armAutoLock() {
+  lastUse = Date.now(); hiddenSince = document.hidden ? Date.now() : 0;
+  clearInterval(lockTimer);
+  lockTimer = setInterval(() => {
+    const now = Date.now();
+    if (now - lastUse > IDLE_MS || (hiddenSince && now - hiddenSince > HIDDEN_MS)) lockNow();
+  }, 10000);
+}
+for (const ev of ['pointerdown', 'keydown', 'touchstart']) document.addEventListener(ev, () => { lastUse = Date.now(); }, true);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenSince = Date.now();
+  else { if (hiddenSince && Date.now() - hiddenSince > HIDDEN_MS) lockNow(); hiddenSince = 0; }
+});
+
+async function confirmAndSend(box, button, text, kind, to, value) {
+  button.disabled = true;
+  try {
+    // Everything that is signed is shown first: network, operation, maximum fee.
+    const tx = await prepareTx(kind, to, value);
+    if (!confirm(text + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee, 4) +
+                 ' REGAM (le réseau prélève le tarif du bloc, souvent moins).')) return;
+    say(box, 'signature et envoi…', true);
+    const r = await sendTx(tx);
+    say(box, 'Transmise au réseau. Transaction ' + r.hash.slice(0, 16) + '… — visible dans l’historique une fois incluse dans un bloc (quelques secondes).', true);
+  } catch (e) { say(box, 'Refusé : ' + e.message, false); }
+  finally { button.disabled = false; }
 }
 
 function sendView() {
@@ -434,10 +475,11 @@ else if (stored()) lockScreen(); else welcome();
 </html>
 """
 
-@functools.lru_cache(maxsize=1)
-def wallet_page() -> str:
-    """The page, with the signature library inlined. Read on first request, so the
-    miner (which never serves it) does not need the library file."""
+@functools.lru_cache(maxsize=4)
+def wallet_page(chain_id: int = 7342) -> str:
+    """The page, with the signature library inlined and the network it signs for.
+    Read on first request, so the miner (which never serves it) does not need the
+    library file."""
     with open(os.path.join(os.path.dirname(__file__), "vendor", "regam_pq.js"),
               encoding="utf-8") as f:
-        return _PAGE.replace("__PQ__", f.read())
+        return _PAGE.replace("__CHAIN_ID__", str(int(chain_id))).replace("__PQ__", f.read())

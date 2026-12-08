@@ -217,11 +217,14 @@ class ConsensusDriver:
 
     # --------------------------------------------------------------------- rules
     def _find_block(self, block_hash: bytes):
-        for proposal in self.proposals.values():
-            if proposal.block.hash == block_hash:
-                return proposal.block
+        """The blocks held with this id. Usually one; a proposer may have sent a
+        forged body under a good header in another round, so all are returned and
+        the one that validates is committed."""
+        found = [p.block for p in self.proposals.values() if p.block.hash == block_hash]
         valid = self.node.valid_block
-        return valid if valid is not None and valid.hash == block_hash else None
+        if valid is not None and valid.hash == block_hash and all(b is not valid for b in found):
+            found.insert(0, valid)
+        return found
 
     @staticmethod
     def _stakes(votes: dict, validators: dict) -> dict[bytes, int]:
@@ -243,10 +246,10 @@ class ConsensusDriver:
         pc_stakes = self._stakes(precommits, validators)
         for block_hash, stake in pc_stakes.items():
             if block_hash != NIL and stake >= need:
-                block = self._find_block(block_hash)
-                if block is not None:
-                    self._commit(block, round_, [v for v in precommits.values()
-                                                 if v.block_hash == block_hash])
+                blocks = self._find_block(block_hash)
+                if blocks:
+                    self._commit(blocks, round_, [v for v in precommits.values()
+                                                  if v.block_hash == block_hash])
                     return
 
         # 2. More than 1/3 of the stake is already in a later round: join it.
@@ -281,11 +284,18 @@ class ConsensusDriver:
         if sum(self._stakes(self.precommits.get(round_, {}), validators).values()) >= need:
             self._once(("precommit", round_), self.t.precommit, self._timeout_precommit)
 
-    def _commit(self, block, round_: int, votes) -> None:
-        commit = Commit(self.height, round_, block.hash, tuple(votes))
-        try:
-            self.node.on_commit(block, commit)
-        except BlockError:
+    def _commit(self, blocks, round_: int, votes) -> None:
+        commit = Commit(self.height, round_, blocks[0].hash, tuple(votes))
+        if len(blocks) > 1:   # the body already executed first: it commits at no cost
+            raw = self.node.chain._pending_raw
+            blocks = sorted(blocks, key=lambda b: b.encode() != raw)
+        for block in blocks:
+            try:
+                self.node.on_commit(block, commit)
+                break
+            except BlockError:
+                continue
+        else:
             return   # cannot happen with an honest 2/3; never crash the node on it
         self.last_commit = self.loop.time()
         if self.on_commit is not None:

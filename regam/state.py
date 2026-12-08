@@ -22,8 +22,9 @@ from __future__ import annotations
 from . import polw
 from .codec import Writer
 from .config import block_reward, epoch_of, fee_burn, is_epoch_start
-from .crypto import ZERO_HASH, h, leaf_hash, node_hash
+from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
+from .upgrades import MANDATE_LOCK
 from .transaction import STAKE, TICKET, TRANSFER, UNSTAKE, Transaction, TxError
 
 TREE_DEPTH = 16
@@ -103,6 +104,16 @@ def _bucket_hash(entries: dict[bytes, bytes] | None) -> bytes:
     if not entries:
         return EMPTY_BUCKET
     return h(b"regam/bucket", b"".join(a + entries[a] for a in sorted(entries)))
+
+
+def mandate_backing(committee: tuple, committee_votes: tuple, addr: bytes, params) -> int:
+    """Part of a deposit that backs the votes of a sitting committee member: it
+    stays locked until the member leaves the committee (0 for anyone else)."""
+    try:
+        i = committee.index(addr)
+    except ValueError:
+        return 0
+    return committee_votes[i] * params.min_deposit
 
 
 def votes_of(deposit: int, params) -> int:
@@ -203,6 +214,13 @@ class State:
         self._journal: dict[bytes, Account | None] | None = None
         self._jqueue: dict[int, tuple | None] | None = None
         self._jscalars: tuple | None = None
+        # First height of each rule added after the network started (upgrades.py).
+        # Not part of the state root: it is fixed by the code and the genesis.
+        self.activations: dict[str, int] = {}
+
+    def rule(self, name: str, height: int) -> bool:
+        """Does the rule `name` (see upgrades.py) apply to the block at `height`?"""
+        return height >= self.activations.get(name, 0)
 
     # ------------------------------------------------------------------- access
     def get(self, addr: bytes) -> Account:
@@ -483,22 +501,53 @@ class State:
         self.imported += r.amount
 
 
+MAX_PROOF_ENTRIES = 1 << 20     # far more accounts than one bucket holds in practice
+
+
 def verify_account_proof(root: bytes, addr: bytes, proof: dict) -> bool:
-    """Check `proof` (from State.prove) against a state root from a block header."""
-    entries = dict(proof["bucket"])
-    account = proof["account"]
+    """Check `proof` (from State.prove) against a state root from a block header.
+
+    The bucket hash commits to the plain concatenation of its (address, leaf)
+    pairs, so the pairs are checked to be in their only canonical form first:
+    32-byte addresses of this bucket, strictly increasing, each with a 32-byte
+    leaf. Without it, the same bytes cut differently (an address glued to its
+    leaf, say) hash the same and prove a present account absent (security
+    review, December 2026)."""
+    try:
+        pairs = list(proof["bucket"])
+        siblings = list(proof["siblings"])
+        meta = proof["meta"]
+        account = proof["account"]
+    except (KeyError, TypeError):
+        return False
+    if len(addr) != ADDR_LEN or len(pairs) > MAX_PROOF_ENTRIES or len(siblings) != TREE_DEPTH:
+        return False
+    if not isinstance(meta, bytes) or not (account is None or isinstance(account, bytes)):
+        return False
+    want, prev = bucket_of(addr), None
+    for pair in pairs:
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            return False
+        a, leaf = pair
+        if not (isinstance(a, bytes) and isinstance(leaf, bytes)
+                and len(a) == ADDR_LEN and len(leaf) == HASH_LEN):
+            return False
+        if bucket_of(a) != want or (prev is not None and a <= prev):
+            return False
+        prev = a
+    if any(not isinstance(s, bytes) or len(s) != HASH_LEN for s in siblings):
+        return False
+    entries = dict(pairs)
     if account is None:
         if addr in entries:
             return False
     elif entries.get(addr) != leaf_hash(account):
         return False
     cur, idx = _bucket_hash(entries), BUCKETS + bucket_of(addr)
-    if len(proof["siblings"]) != TREE_DEPTH:
-        return False
-    for sibling in proof["siblings"]:
+    for sibling in siblings:
         cur = node_hash(sibling, cur) if idx & 1 else node_hash(cur, sibling)
         idx >>= 1
-    return h(b"regam/state", cur, proof["meta"]) == root
+    return h(b"regam/state", cur, meta) == root
 
 
 def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
@@ -532,6 +581,10 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
             raise TxError("insufficient balance for fee")
         if len(acc.unbonding) >= p.max_unbonding_entries:
             raise TxError("too many pending withdrawals")
+        if state.rule(MANDATE_LOCK, height) and acc.stake - tx.amount < mandate_backing(
+                state.committee, state.committee_votes, sender, p):
+            raise TxError("this deposit backs the votes of a committee member: "
+                          "it can be withdrawn once the member leaves the committee")
     elif kind == TICKET:
         epoch = epoch_of(p, height)
         if tx.ticket_epoch != epoch:

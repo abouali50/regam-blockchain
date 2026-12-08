@@ -33,8 +33,11 @@ class MemoryStore:
             self._index.setdefault(bytes(addr), []).append((height, idx))
         self._indexed = height
 
-    def history(self, addr: bytes, limit: int, before: int) -> list[tuple[int, int]]:
-        rows = [e for e in self._index.get(bytes(addr), []) if e[0] < before]
+    def history(self, addr: bytes, limit: int, before: int,
+                before_idx: int | None = None) -> list[tuple[int, int]]:
+        cut = (before, before_idx if before_idx is not None else -1)
+        rows = [e for e in self._index.get(bytes(addr), [])
+                if e[0] < before or (before_idx is not None and e < cut)]
         return sorted(rows, reverse=True)[:limit]
 
     def close(self) -> None:
@@ -86,11 +89,17 @@ class SqliteStore:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_to', ?)", (height,))
         self._indexed = height
 
-    def history(self, addr: bytes, limit: int, before: int) -> list[tuple[int, int]]:
-        """The latest (height, position) of transactions of `addr` below `before`."""
+    def history(self, addr: bytes, limit: int, before: int,
+                before_idx: int | None = None) -> list[tuple[int, int]]:
+        """The latest (height, position) of transactions of `addr` before the cursor:
+        below block `before`, or within it before position `before_idx`."""
+        if before_idx is None:
+            before_idx = -1
         return [tuple(r) for r in self.db.execute(
-            "SELECT height, idx FROM addr_tx WHERE addr = ? AND height < ? "
-            "ORDER BY height DESC, idx DESC LIMIT ?", (bytes(addr), before, limit))]
+            "SELECT height, idx FROM addr_tx WHERE addr = ? AND "
+            "(height < ? OR (height = ? AND idx < ?)) "
+            "ORDER BY height DESC, idx DESC LIMIT ?",
+            (bytes(addr), before, before, before_idx, limit))]
 
     def close(self) -> None:
         self.db.close()

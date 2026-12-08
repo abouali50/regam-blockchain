@@ -51,6 +51,9 @@ TX_RATE, TX_BURST = 10, 50          # transactions per second and per client
 # A public gateway: one transaction per second and per client, small bodies only.
 PUBLIC_TX_RATE, PUBLIC_TX_BURST = 1, 5
 HISTORY_PAGE = 50
+HISTORY_BLOCKS_CACHED = 256           # decoded blocks kept for the history pages
+WRITE_TIMEOUT = 10.0                  # a client that does not read its answer is dropped
+UNKNOWN_CLIENT = "client-sans-adresse"
 PUBLIC_MAX_BODY = 64 << 10            # a post-quantum transaction is about 11 KB in hex
 FAULT_FORGED_TX = 34                  # three forged signatures and the client is banned
 CORS = ("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS"
@@ -72,6 +75,7 @@ class RpcServer:
         self.public = public
         self._server = None
         self._open = 0
+        self._blocks: dict[int, Block] = {}
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._handle, self.host, self.port)
@@ -106,9 +110,10 @@ class RpcServer:
                     length = int(value.strip())
             if not 0 <= length <= (PUBLIC_MAX_BODY if self.public else MAX_BODY):
                 raise ValueError("body too large")
-            body = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""
             path = path.split("?")[0]
-            client = self._client(writer, lines)
+            # Who is asking, and may they, before the body is read: a banned or
+            # flooding client does not get to hold a connection (review, point 11).
+            client = self._client(writer, lines, self.public)
             if self.guard.is_banned(client):
                 raise _Limited()
             if method == "POST":
@@ -118,12 +123,14 @@ class RpcServer:
                 kind, rate, burst = "read", READ_RATE, READ_BURST
             if not self.guard.allow(client, "rpc-" + kind, rate, burst):
                 raise _Limited()
+            body = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""
             if method == "OPTIONS":           # CORS preflight of a browser wallet
                 status, result = 200, {}
             elif method == "GET" and path == "/":
                 status, result, ctype = 200, STATUS_PAGE, "text/html; charset=utf-8"
             elif method == "GET" and path.rstrip("/") == "/portefeuille":
-                status, result, ctype = 200, wallet_page(), "text/html; charset=utf-8"
+                status, result, ctype = (200, wallet_page(self.service.node.chain.params.chain_id),
+                                         "text/html; charset=utf-8")
                 extra = WALLET_HEADERS
             else:
                 status, result = self._route(method, path, body)
@@ -141,14 +148,14 @@ class RpcServer:
             writer.write(f"HTTP/1.1 {status} {_REASONS[status]}\r\nContent-Type: {ctype}\r\n"
                          f"Content-Length: {len(payload)}\r\nX-Content-Type-Options: nosniff\r\n{CORS}{extra}"
                          f"Connection: close\r\n\r\n".encode() + payload)
-            await writer.drain()
-        except (ConnectionError, OSError):
+            await asyncio.wait_for(writer.drain(), WRITE_TIMEOUT)
+        except (ConnectionError, OSError, asyncio.TimeoutError):
             pass
         finally:
             writer.close()
 
     @staticmethod
-    def _client(writer, lines) -> str:
+    def _client(writer, lines, public: bool = False) -> str:
         try:
             ip = str(writer.get_extra_info("peername")[0])
         except Exception:
@@ -158,7 +165,24 @@ class RpcServer:
                 name, _, value = line.partition(":")
                 if name.strip().lower() == "x-forwarded-for" and value.strip():
                     return value.split(",")[-1].strip()
+            if public:
+                # A gateway is reached through its proxy, which always says who the
+                # client is. A request without it shares one strict quota and is
+                # never exempt, as a local address would be (review, point 11).
+                return UNKNOWN_CLIENT
         return ip
+
+    def _block(self, height: int) -> Block:
+        """A final block, decoded once: blocks never change, so a busy history page
+        does not decode the same large block for every visitor (review, point 11)."""
+        cache = self._blocks
+        block = cache.get(height)
+        if block is None:
+            block = Block.decode(self.service.node.chain.store.get(height)[0])
+            if len(cache) >= HISTORY_BLOCKS_CACHED:
+                cache.pop(next(iter(cache)))
+            cache[height] = block
+        return block
 
     def _route(self, method: str, path: str, body: bytes):
         node = self.service.node
@@ -270,14 +294,19 @@ class RpcServer:
         if method == "GET" and parts and parts[0] == "history" and len(parts) in (2, 3):
             # /history/<address>[/<before height>]: the latest 50 transactions of an
             # address, newest first; "next" gives the height to ask for the page after.
+            # The cursor is "<height>.<position>": a page may end in the middle of a
+            # block, and the next one starts right after its last transaction (review,
+            # point 16). A bare height (older pages) still means "below that block".
             addr = parse_address(parts[1])
-            before = int(parts[2]) if len(parts) == 3 else chain.height + 1
-            rows = chain.store.history(addr, HISTORY_PAGE, before)
-            blocks, out = {}, []
+            if len(parts) == 3:
+                h_, _, i_ = parts[2].partition(".")
+                before, before_idx = int(h_), (int(i_) if i_ else None)
+            else:
+                before, before_idx = chain.height + 1, None
+            rows = chain.store.history(addr, HISTORY_PAGE, before, before_idx)
+            out = []
             for height, idx in rows:
-                if height not in blocks:
-                    blocks[height] = Block.decode(chain.store.get(height)[0])
-                b = blocks[height]
+                b = self._block(height)
                 tx = b.txs[idx]
                 out.append({"height": height, "timestamp_ms": b.header.timestamp_ms,
                             "hash": tx.hash.hex(), "kind": tx.kind,
@@ -286,7 +315,8 @@ class RpcServer:
                             "amount": str(tx.amount),
                             "outgoing": tx.sender == addr})
             return 200, {"address": parts[1], "txs": out,
-                         "next": rows[-1][0] if len(rows) == HISTORY_PAGE else None}
+                         "next": f"{rows[-1][0]}.{rows[-1][1]}" if len(rows) == HISTORY_PAGE
+                         else None}
         if method == "GET" and len(parts) == 2 and parts[0] in ("block", "h"):
             height = int(parts[1])
             if not 1 <= height <= chain.height:

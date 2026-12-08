@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import socket
 import json
 import os
 import random
@@ -44,6 +45,7 @@ from .noise import TAG_LEN, MAX_MESSAGE, NoiseXX, public_bytes
 MAX_FRAME = 32 * 1024 * 1024
 RECORD = MAX_MESSAGE - TAG_LEN     # plaintext bytes per encrypted record
 HANDSHAKE_TIMEOUT = 5.0
+FRAME_TIMEOUT = 60.0               # a message that has started must be complete by then
 _ERRORS = (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, OSError, ValueError)
 
 # Per-connection limits. Generous for an honest node (a full block every 2 seconds,
@@ -61,6 +63,10 @@ GET_PEERS_EVERY = 60.0            # seconds between two address requests to the 
 ANSWER_EVERY = 10.0               # a peer gets at most one answer per this many seconds
 FORGET_AFTER = 7 * 86_400         # an address not confirmed for a week is dropped
 _HOSTNAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+
+
+class PeerFlood(ValueError):
+    """A peer sent more than its quota."""
 
 
 class Peer:
@@ -109,7 +115,12 @@ class Peer:
             self.close()
 
     async def _fill(self) -> None:
-        self._buf += self._rx.decrypt(b"", await self.read_raw())
+        record = await self.read_raw()
+        # Counted as it arrives, before it is decrypted and kept: a peer cannot make
+        # the node work or hold memory beyond its quota (security review, point 8).
+        if self._rx is not None and not self.bytes.take(len(record) + 2):
+            raise PeerFlood("too many bytes")
+        self._buf += self._rx.decrypt(b"", record)
 
     async def read(self) -> tuple[int, bytes]:
         while len(self._buf) < 4:
@@ -117,8 +128,15 @@ class Peer:
         size = int.from_bytes(self._buf[:4], "big")
         if not 1 <= size <= MAX_FRAME:
             raise ValueError("bad frame size")
-        while len(self._buf) < 4 + size:
+        if len(self._buf) < 4 + size:
+            await asyncio.wait_for(self._fill_to(4 + size), FRAME_TIMEOUT)
+        return self._take(size)
+
+    async def _fill_to(self, n: int) -> None:
+        while len(self._buf) < n:
             await self._fill()
+
+    def _take(self, size: int) -> tuple[int, bytes]:
         data = bytes(self._buf[4:4 + size])
         del self._buf[:4 + size]
         return data[0], data[1:]
@@ -150,6 +168,21 @@ def _local_only(host: str) -> bool:
         return host.lower() == "localhost"
     return (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified
             or ip.is_multicast or ip.is_reserved)
+
+
+async def _public_address(host: str, port: int) -> str | None:
+    """The numeric address to dial for `host`, or None if any of its addresses is
+    private, loopback or otherwise local."""
+    try:
+        ipaddress.ip_address(host)
+        return None if _local_only(host) else host
+    except ValueError:
+        pass
+    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addrs = sorted({info[4][0] for info in infos})
+    if not addrs or any(_local_only(a) for a in addrs):
+        return None
+    return addrs[0]
 
 
 def encode_peers(entries) -> bytes:
@@ -264,9 +297,19 @@ class P2P:
             await self._dial_once(host, port, node_key)
             await asyncio.sleep(self.redial)
 
-    async def _dial_once(self, host: str, port: int, node_key: bytes | None) -> bool:
-        """One connection attempt; returns once it is closed. True if it got through."""
+    async def _dial_once(self, host: str, port: int, node_key: bytes | None,
+                         public_only: bool = False) -> bool:
+        """One connection attempt; returns once it is closed. True if it got through.
+
+        `public_only`: the address was learned from another node, not configured by
+        the operator. A name is then resolved here, every address it gives must be
+        public, and the connection goes to the checked number, never to a second
+        resolution (security review, point 9)."""
         try:
+            if public_only:
+                host = await asyncio.wait_for(_public_address(host, port), HANDSHAKE_TIMEOUT)
+                if host is None:
+                    return False
             reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port),
                                                     HANDSHAKE_TIMEOUT)
         except (OSError, asyncio.TimeoutError, ValueError):
@@ -316,8 +359,12 @@ class P2P:
             if self.discover:
                 peer.send(MSG_GET_PEERS, b"")
             while True:
-                mtype, payload = await peer.read()
-                if not (peer.msgs.take() and peer.bytes.take(len(payload) + 5)):
+                try:
+                    mtype, payload = await peer.read()
+                except PeerFlood:
+                    self.guard.fault(peer.ip, FAULT_FLOOD, "trop d'octets")
+                    return True
+                if not peer.msgs.take():
                     self.guard.fault(peer.ip, FAULT_FLOOD, "trop de messages")
                     return True
                 try:
@@ -424,7 +471,8 @@ class P2P:
         try:
             if entry is None:
                 return
-            if not await self._dial_once(entry["host"], entry["port"], node_id):
+            public_only = not _local_only(entry["host"])   # a local one came from a local node
+            if not await self._dial_once(entry["host"], entry["port"], node_id, public_only):
                 entry["fails"] += 1
                 # back off: 30 s, 1 min, 2 min … up to an hour
                 entry["next"] = time.monotonic() + min(3600.0, 30.0 * 2 ** (entry["fails"] - 1))

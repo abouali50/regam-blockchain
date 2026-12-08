@@ -14,6 +14,7 @@ from .crypto import (ALGORITHMS, EMPTY_ROOT, PUB_LEN, ZERO_ADDR, address_from_pu
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
+from .upgrades import MANDATE_LOCK, activation_heights
 from .transaction import TICKET, Transaction, TxError
 
 
@@ -191,11 +192,13 @@ class Blockchain:
         self.state = genesis.build_state(shard_id)
         self.tip: Header = genesis.header(self.state)
         self.genesis_hash = self.tip.hash
+        self.state.activations = activation_heights(self.genesis_hash)
         self.store = store if store is not None else MemoryStore()
         self.sig_cache: set[bytes] = set()
         self.outgoing: dict[int, tuple] = {}  # height -> receipts that block sent to other shards
         self._inbound_ok: set[bytes] = set()  # receipts whose proof was already checked
         self._pending: bytes | None = None   # block executed speculatively, not yet final
+        self._pending_raw: bytes | None = None   # ... and its exact bytes: what is stored
         # The votes that finalized the tip, and the committee that cast them: the next
         # block carries these votes, so that the chain records who voted and who did not.
         self.tip_validators: dict[bytes, int] = {}
@@ -287,7 +290,7 @@ class Blockchain:
     def drop_pending(self) -> None:
         if self._pending is not None:
             self.state.revert()
-            self._pending = None
+            self._pending = self._pending_raw = None
 
     def _check_evidence(self, ev: Evidence, height: int) -> None:
         a, b = ev.vote_a, ev.vote_b
@@ -295,7 +298,13 @@ class Blockchain:
             raise BlockError("evidence is not a double-sign")
         if a.chain_id != self.params.chain_id or a.shard_id != self.shard_id:
             raise BlockError("evidence from another chain")
-        if not height - self.params.unbonding_blocks <= a.height < height:
+        oldest = height - self.params.unbonding_blocks
+        if self.state.rule(MANDATE_LOCK, height):
+            # A deposit withdrawn at the height of the double vote is released at
+            # oldest + unbonding_blocks, at the start of this very block, before its
+            # evidence is read: from then on it is too late (review, point 5b).
+            oldest += 1
+        if not oldest <= a.height < height:
             raise BlockError("evidence too old or from the future")
         acc = self.state.get(a.validator)
         if not acc.pubkey or acc.jailed or acc.stake + sum(x for x, _ in acc.unbonding) == 0:
@@ -454,14 +463,19 @@ class Blockchain:
             timestamp_ms=timestamp_ms, proposer=proposer, base_fee=base_fee, tx_count=len(txs),
         )
         block = Block(header, tuple(txs), tuple(included_ev), tuple(included_in), votes)
-        self._pending = block.hash
+        self._pending, self._pending_raw = block.hash, block.encode()
         return block
 
     def execute_pending(self, block: Block) -> None:
         """Validate a block by executing it. The result is kept (uncommitted) so
         that committing the same block later costs nothing more."""
         if self._pending == block.hash:
-            return
+            # The block id is the header hash: a body that is not the one executed
+            # may come with the same id (a forged proposal reusing a good header).
+            # It is reused only if it is byte for byte the block that was checked
+            # (security review of December 2026, point 17).
+            if block.encode() == self._pending_raw:
+                return
         self.drop_pending()
         self._check_static(block)
         self.state.snapshot()
@@ -471,7 +485,7 @@ class Blockchain:
         except (TxError, BlockError) as e:
             self.state.revert()
             raise BlockError(str(e)) from e
-        self._pending = block.hash
+        self._pending, self._pending_raw = block.hash, block.encode()
 
     def commit_block(self, block: Block, commit: Commit, persist: bool = True) -> None:
         height = self.height + 1
@@ -484,15 +498,25 @@ class Blockchain:
         except ConsensusError as e:
             raise BlockError(str(e)) from e
         self.execute_pending(block)
+        if persist:
+            # On disk first, the exact bytes that were executed: if the write fails
+            # (disk full...), the block is rolled back and the node stays at its
+            # previous height, consistent with its store (review, points 13, 17).
+            try:
+                self.store.append(height, self._pending_raw, commit.encode())
+            except Exception:
+                self.drop_pending()
+                raise
         self.state.commit()
-        self._pending = None
+        self._pending = self._pending_raw = None
         if self.state.receipts:
             self.outgoing[height] = tuple(self.state.receipts)
         self.tip = block.header
         self.tip_validators, self.tip_pubkeys = voters, pubkeys
         self.tip_votes, self.tip_round = votes, commit.round
         self._refresh_validators()
-        if persist:
-            self.store.append(height, block.encode(), commit.encode())
-        self.store.index(height, [(a, i) for i, tx in enumerate(block.txs)
-                                  for a in {tx.sender, tx.to} if a != ZERO_ADDR])
+        try:
+            self.store.index(height, [(a, i) for i, tx in enumerate(block.txs)
+                                      for a in {tx.sender, tx.to} if a != ZERO_ADDR])
+        except Exception:
+            pass   # the history index is only a convenience; the next start rebuilds it

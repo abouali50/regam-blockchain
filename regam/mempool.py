@@ -11,11 +11,21 @@ import heapq
 
 from . import polw
 from .shard import shard_of
+from .state import mandate_backing
+from .upgrades import MANDATE_LOCK
 from .transaction import STAKE, TICKET, TRANSFER, UNSTAKE, Transaction, TxError
 
 
 class MempoolError(Exception):
     pass
+
+
+# A transaction whose nonce leaves a gap cannot be included until the gap is
+# filled. A few are accepted (gossip may deliver a burst out of order), but they
+# expire, so that funded accounts cannot fill the pool with transactions that
+# never run and turn honest payments away (security review, December 2026, point 7).
+MAX_NONCE_GAP = 16
+GAP_EXPIRY_BLOCKS = 150          # five minutes
 
 
 class Mempool:
@@ -29,6 +39,7 @@ class Mempool:
         self._strikes: set[bytes] = set()        # senders of a bad ticket this epoch
         self._epoch = -1
         self._seq = 0
+        self._born: dict[tuple[bytes, int], int] = {}   # (sender, nonce) -> height it arrived
 
     def __len__(self) -> int:
         return self.size
@@ -55,6 +66,7 @@ class Mempool:
             if queue[nonce][1].kind == TICKET:
                 self.tickets.pop(sender, None)
             del queue[nonce]
+            self._born.pop((sender, nonce), None)
             self.size -= 1
             if not queue:
                 del self.by_sender[sender]
@@ -74,16 +86,28 @@ class Mempool:
         acc = chain.state.committed(sender)
         if tx.nonce < acc.nonce:
             raise MempoolError("nonce already used")
-        if tx.nonce >= acc.nonce + self.max_per_sender:
+        if tx.nonce >= acc.nonce + self.max_per_sender or \
+                tx.nonce > self.pending_nonce(sender) + MAX_NONCE_GAP:
             raise MempoolError("nonce too far ahead")
         if tx.fee < chain.next_base_fee():
             raise MempoolError("fee below the current fee")
         height = chain.height + 1
-        need = tx.fee + (tx.amount if tx.kind in (TRANSFER, STAKE) else 0)
+        # What the sender's earlier pending transactions will already have spent:
+        # each one is checked against what is left, not against the whole balance.
+        earlier = self.by_sender.get(sender, {})
+        need = _cost(tx) + sum(_cost(t) for n, (_, t) in earlier.items() if n < tx.nonce)
         if acc.spendable(height) < need:
             raise MempoolError("insufficient balance")
-        if tx.kind == UNSTAKE and acc.stake < tx.amount:
-            raise MempoolError("insufficient deposit")
+        if tx.kind == UNSTAKE:
+            if acc.stake < tx.amount:
+                raise MempoolError("insufficient deposit")
+            st = chain.state
+            if st.rule(MANDATE_LOCK, height):
+                s = st.committed_scalars()
+                if acc.stake - tx.amount < mandate_backing(s["committee"], s["committee_votes"],
+                                                           sender, p):
+                    raise MempoolError("this deposit backs the votes of a committee member: "
+                                       "it can be withdrawn once the member leaves the committee")
         seed = b""
         if tx.kind == TICKET:
             epoch, seed = chain.mining_info()
@@ -122,6 +146,7 @@ class Mempool:
         if queue is None:
             queue = self.by_sender[sender] = {}
         queue[tx.nonce] = (seq, tx)
+        self._born[(sender, tx.nonce)] = height
         if tx.kind == TICKET:
             self.tickets[sender] = tx.nonce
 
@@ -151,7 +176,8 @@ class Mempool:
         return out
 
     def prune(self, senders) -> None:
-        """Drop transactions made obsolete by a committed block."""
+        """Drop transactions made obsolete by a committed block, and those stuck
+        behind a missing nonce for too long."""
         state = self.chain.state
         for sender in set(senders):
             queue = self.by_sender.get(sender)
@@ -160,4 +186,18 @@ class Mempool:
             nonce = state.committed(sender).nonce
             for n in [n for n in queue if n < nonce]:
                 self._remove(sender, n)
+        horizon = self.chain.height - GAP_EXPIRY_BLOCKS
+        if horizon > 0 and self._born:
+            for sender, queue in list(self.by_sender.items()):
+                ready = state.committed(sender).nonce
+                while ready in queue:
+                    ready += 1
+                for n in [n for n in queue if n > ready
+                          and self._born.get((sender, n), horizon) < horizon]:
+                    self._remove(sender, n)
         self._roll_epoch(self.chain.mining_info()[0])
+
+
+def _cost(tx: Transaction) -> int:
+    """The most a transaction can take from the spendable balance."""
+    return tx.fee + (tx.amount if tx.kind in (TRANSFER, STAKE) else 0)
