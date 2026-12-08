@@ -69,6 +69,9 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page.click("button:text-is('Envoyer') >> nth=1")      # nth=0 is the tab
         page.wait_for_selector("text=Envoyé. Transaction")
         wait_for(lambda: int(account(other)["balance"]) == 12_500_000_000, timeout=60)
+        page.click("button:text-is('Historique')")
+        page.wait_for_selector("text=− 12,5 REGAM")
+        page.wait_for_selector("text=Reçu")                  # the 2 000 REGAM of the faucet
 
         page.click("button:text-is('Dépôt')")
         page.fill("input[placeholder='1 000']", "1000")

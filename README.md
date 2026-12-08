@@ -94,6 +94,8 @@ Le minage distribue la monnaie et désigne qui peut entrer au comité. Il ne con
 rien : chaque identité résout **un** puzzle par époque, à difficulté fixe. Plus de matériel
 ne donne pas plus de tickets.
 
+Guides : [miner des REGAM](docs/GUIDE-MINEUR.md), [devenir validateur](docs/GUIDE-VALIDATEUR.md).
+
 **Le mineur pour tous** : une seule commande, ou un double-clic sur le fichier
 `regam-mineur` (Windows, Mac, Linux, fabriqué par GitHub : onglet Actions, « Mineur REGAM »).
 

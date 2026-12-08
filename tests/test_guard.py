@@ -205,3 +205,19 @@ def test_api_answers_429_beyond_its_rate(monkeypatch):
             await svc.stop()
 
     asyncio.run(scenario())
+
+
+def test_address_index_is_idempotent_and_newest_first(tmp_path):
+    from regam.storage import MemoryStore, SqliteStore
+    for store in (MemoryStore(), SqliteStore(str(tmp_path / "chain.db"))):
+        a, b = b"\x01" * 32, b"\x02" * 32
+        store.index(1, [(a, 0), (b, 0)])
+        store.index(2, [(a, 0), (a, 1)])
+        store.index(2, [(a, 5)])                 # a replay of a block already indexed
+        assert store.history(a, 10, 100) == [(2, 1), (2, 0), (1, 0)]
+        assert store.history(a, 2, 100) == [(2, 1), (2, 0)]
+        assert store.history(a, 10, 2) == [(1, 0)]
+        assert store.history(b, 10, 100) == [(1, 0)]
+    reopened = SqliteStore(str(tmp_path / "chain.db"))
+    reopened.index(2, [(a, 9)])                  # survives a restart: still indexed
+    assert reopened.history(a, 10, 100) == [(2, 1), (2, 0), (1, 0)]

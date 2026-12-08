@@ -494,3 +494,5 @@ class Blockchain:
         self._refresh_validators()
         if persist:
             self.store.append(height, block.encode(), commit.encode())
+        self.store.index(height, [(a, i) for i, tx in enumerate(block.txs)
+                                  for a in {tx.sender, tx.to} if a != ZERO_ADDR])

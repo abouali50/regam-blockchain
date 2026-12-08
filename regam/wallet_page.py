@@ -306,7 +306,7 @@ function home() {
   const facts = el('div', {class: 'grid'});
   const panel = el('div');
   const tabs = el('div', {class: 'tabs'});
-  const views = {'Envoyer': sendView, 'Dépôt': stakeView, 'Ma clé': keyView};
+  const views = {'Envoyer': sendView, 'Historique': historyView, 'Dépôt': stakeView, 'Ma clé': keyView};
   const show = name => {
     for (const b of tabs.children) b.className = b.textContent === name ? 'on' : '';
     panel.textContent = ''; panel.append(views[name]());
@@ -359,6 +359,35 @@ function sendView() {
     el('label', {}, 'Adresse du destinataire'), to, el('label', {}, 'Montant (REGAM)'), val, box, btn,
     el('p', {class: 'muted'}, 'Les frais du réseau sont minimes (quelques dix-millièmes de REGAM). ' +
        'Une adresse mal tapée est refusée grâce à sa somme de contrôle.'));
+}
+
+function historyView() {
+  const list = el('div', {}, el('p', {class: 'muted'}, 'chargement…'));
+  const LABELS = {1: 'Envoi', 2: 'Dépôt', 3: 'Retrait de dépôt', 4: 'Ticket de minage'};
+  const load = async before => {
+    const r = await api('/history/' + wallet.address + (before ? '/' + before : ''));
+    if (!before) list.textContent = '';
+    if (!r.txs.length && !before) list.append(el('p', {class: 'muted'}, 'Aucune transaction pour l\u2019instant.'));
+    for (const t of r.txs) {
+      const incoming = t.kind === 1 && !t.outgoing;
+      const label = incoming ? 'Reçu' : LABELS[t.kind] || 'Transaction';
+      const sign = t.kind === 4 ? '' : (incoming || t.kind === 3 ? '+' : '−');
+      const other = t.kind === 1 ? (incoming ? t.from : t.to) : null;
+      list.append(el('div', {style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
+        el('div', {class: 'row', style: 'justify-content:space-between'},
+          el('b', {}, label), el('b', {}, t.kind === 4 ? '' : sign + ' ' + amount(t.amount, 4) + ' REGAM')),
+        el('div', {class: 'muted'}, new Date(t.timestamp_ms).toLocaleString('fr-FR') + ' · bloc ' +
+           t.height.toLocaleString('fr-FR')),
+        other ? el('div', {class: 'mono muted'}, (incoming ? 'de ' : 'à ') + other.slice(0, 14) + '…' + other.slice(-6)) : ''));
+    }
+    if (r.next) {
+      const more = el('button', {class: 'light', on: {click: () => { more.remove(); load(r.next); }}}, 'Plus ancien');
+      list.append(more);
+    }
+  };
+  load().catch(e => { list.textContent = 'Historique indisponible : ' + e.message; });
+  return el('div', {}, el('h2', {}, 'Historique'), list,
+    el('p', {class: 'muted'}, 'Les parts de minage et les récompenses de bloc arrivent directement sur le solde, sans transaction.'));
 }
 
 function stakeView() {

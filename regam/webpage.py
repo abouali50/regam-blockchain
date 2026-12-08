@@ -270,6 +270,23 @@ async function addressView(addr) {
   if (a.excluded_until_epoch) pairs.push(['Écarté du comité', 'jusqu\\u2019à l\\u2019époque ' + a.excluded_until_epoch]);
   if (a.jailed) pairs.push(['Sanction', 'dépôt confisqué (double vote)']);
   v.appendChild(facts(pairs));
+  let hist;
+  try { hist = await getJSON('/history/' + encodeURIComponent(addr)); } catch (e) { return; }
+  if (route !== 'adresse/' + addr) return;
+  v.appendChild(el('h2', 'Dernières transactions'));
+  if (!hist.txs.length) { v.appendChild(el('div', 'Aucune transaction.', 'msg')); return; }
+  const [wrap, body] = table(['Bloc', 'Heure', 'Type', 'De', 'Vers', 'Montant (REGAM)']);
+  for (const t of hist.txs) {
+    const row = el('tr');
+    td(row, link('#/bloc/' + t.height, '#' + t.height.toLocaleString('fr-FR')));
+    td(row, new Date(t.timestamp_ms).toLocaleString('fr-FR'));
+    td(row, KINDS[t.kind] || ('type ' + t.kind));
+    td(row, t.from === addr ? 'cette adresse' : addrLink(t.from));
+    td(row, !t.to ? '—' : t.to === addr ? 'cette adresse' : addrLink(t.to));
+    td(row, t.kind === 4 ? '—' : amount(t.amount));
+    body.appendChild(row);
+  }
+  v.appendChild(wrap);
 }
 
 // --------------------------------------------------------------------- routing

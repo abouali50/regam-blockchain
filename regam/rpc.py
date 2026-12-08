@@ -6,6 +6,7 @@
   GET  /validators             the committee of the current epoch, with the votes of each member
   GET  /invite                 the invitation another server needs to join (if one was saved)
   GET  /mining/<address>       the puzzle a light miner must solve this epoch
+  GET  /history/<address>[/<h>] latest transactions of an address (before height h)
   GET  /portefeuille           the wallet page (keys made and kept in the browser)
   GET  /block/<height>         block header, transaction ids, finality signatures
   GET  /peers                  connected peers, known addresses, banned addresses (counts)
@@ -33,7 +34,7 @@ import os
 
 from .block import Block, Commit
 from .config import block_reward, epoch_of
-from .crypto import format_address, parse_address
+from .crypto import ZERO_ADDR, format_address, parse_address
 from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
@@ -49,6 +50,7 @@ READ_RATE, READ_BURST = 20, 60      # requests per second and per client
 TX_RATE, TX_BURST = 10, 50          # transactions per second and per client
 # A public gateway: one transaction per second and per client, small bodies only.
 PUBLIC_TX_RATE, PUBLIC_TX_BURST = 1, 5
+HISTORY_PAGE = 50
 PUBLIC_MAX_BODY = 64 << 10            # a post-quantum transaction is about 11 KB in hex
 FAULT_FORGED_TX = 34                  # three forged signatures and the client is banned
 CORS = ("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS"
@@ -265,6 +267,26 @@ class RpcServer:
             }
         # "/h/<height>" is the same as "/block/<height>", for the live page: some content
         # filters block every address that holds the word "block".
+        if method == "GET" and parts and parts[0] == "history" and len(parts) in (2, 3):
+            # /history/<address>[/<before height>]: the latest 50 transactions of an
+            # address, newest first; "next" gives the height to ask for the page after.
+            addr = parse_address(parts[1])
+            before = int(parts[2]) if len(parts) == 3 else chain.height + 1
+            rows = chain.store.history(addr, HISTORY_PAGE, before)
+            blocks, out = {}, []
+            for height, idx in rows:
+                if height not in blocks:
+                    blocks[height] = Block.decode(chain.store.get(height)[0])
+                b = blocks[height]
+                tx = b.txs[idx]
+                out.append({"height": height, "timestamp_ms": b.header.timestamp_ms,
+                            "hash": tx.hash.hex(), "kind": tx.kind,
+                            "from": format_address(tx.sender),
+                            "to": format_address(tx.to) if tx.to != ZERO_ADDR else None,
+                            "amount": str(tx.amount),
+                            "outgoing": tx.sender == addr})
+            return 200, {"address": parts[1], "txs": out,
+                         "next": rows[-1][0] if len(rows) == HISTORY_PAGE else None}
         if method == "GET" and len(parts) == 2 and parts[0] in ("block", "h"):
             height = int(parts[1])
             if not 1 <= height <= chain.height:

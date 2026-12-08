@@ -69,6 +69,9 @@ def test_public_gateway_and_miner_for_everyone(tmp_path, procs):
     assert "dépôt de 1 000 REGAM envoyé" in out and "ticket envoyé" in out
     acc = lambda: json.loads(get(rpc, f"/account/{address}")[2])
     wait_for(lambda: acc()["has_ticket"] and int(acc()["deposit"]) == 1000 * 10**9, timeout=60)
+    hist = json.loads(get(rpc, f"/history/{address}")[2])["txs"]
+    assert [t["kind"] for t in hist] == [4, 2, 1]          # ticket, deposit, coins received
+    assert not hist[2]["outgoing"] and hist[1]["outgoing"]
     # a second run in the same epoch sends nothing twice
     out = regam("mineur", "--rpc", gw_url, "--key", key, "--une-fois").stdout
     assert "déjà son ticket" in out

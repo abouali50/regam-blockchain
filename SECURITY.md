@@ -69,7 +69,16 @@ votes simplement en retard, ou d'un autre tour, ne sont jamais punis.
   CVE-2012-2459 de Bitcoin).
 - **Blocs** : le bloc s'engage sur les signatures des transactions (racine des transactions) ;
   un bloc ne peut pas arriver moins de 2 secondes après le précédent.
-- **API publique** : en lecture seule derrière Caddy (`POST` refusé), débit limité par client.
+- **API publique** : derrière Caddy, une seule écriture possible, `POST /tx` (64 Ko au plus),
+  vers une passerelle sans clé ; les validateurs ne sont jamais exposés. Une transaction par
+  seconde et par adresse IP ; la signature est vérifiée avant le mempool ; trois signatures
+  fausses et l'adresse IP est bannie (`tests/test_mineur.py`).
+- **Portefeuille** (`/portefeuille`) : la clé naît dans le navigateur (`getRandomValues`), est
+  gardée chiffrée (PBKDF2-SHA256 600 000 tours, AES-256-GCM) et n'est jamais envoyée ; chaque
+  transaction est vérifiée avant l'envoi. La page interdit tout échange avec un autre site
+  (CSP `connect-src 'self'`), tout affichage dans le cadre d'un autre site, et ne se met pas
+  en cache. Compatibilité vérifiée : une clé et une signature faites dans le navigateur sont
+  acceptées par la chaîne (`tests/test_portefeuille.py`).
 
 ## Risques connus, non corrigés par du code
 
@@ -87,7 +96,10 @@ votes simplement en retard, ou d'un autre tour, ne sont jamais punis.
    restent toujours connectés, ce qui protège les validateurs.
 5. **Le proposeur du bloc suivant est connu un bloc à l'avance**, et le dernier proposeur
    d'une époque peut influencer la graine du tirage du comité.
-6. **Revue interne seulement.** Ceux qui ont écrit le code l'ont relu. Une relecture séparée
+6. **Le portefeuille est une page web.** Elle vient du serveur de la passerelle : quelqu'un qui
+   prendrait la main sur ce serveur pourrait changer la page. Les grosses sommes restent hors
+   ligne (papier) ; une extension de navigateur ou une application signée réduira ce risque.
+7. **Revue interne seulement.** Ceux qui ont écrit le code l'ont relu. Une relecture séparée
    par d'autres (ChatGPT et Gemini dans la REGAM Genius Room, puis une prime aux failles
    ouverte à la communauté) réduira les angles morts.
 

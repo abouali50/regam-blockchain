@@ -1,5 +1,9 @@
 """Block storage. Each block is stored with its finality certificate, so a node
-restarting (or a new node syncing) re-verifies everything from genesis."""
+restarting (or a new node syncing) re-verifies everything from genesis.
+
+The store also keeps an index address -> (height, position of the transaction), so
+a wallet or the explorer can show the history of an address. It is rebuilt by the
+replay at start-up when it lags behind the blocks."""
 from __future__ import annotations
 
 import sqlite3
@@ -8,6 +12,8 @@ import sqlite3
 class MemoryStore:
     def __init__(self) -> None:
         self._blocks: list[tuple[bytes, bytes]] = []
+        self._index: dict[bytes, list[tuple[int, int]]] = {}
+        self._indexed = 0
 
     def height(self) -> int:
         return len(self._blocks)
@@ -19,6 +25,17 @@ class MemoryStore:
 
     def get(self, height: int) -> tuple[bytes, bytes]:
         return self._blocks[height - 1]
+
+    def index(self, height: int, entries) -> None:
+        if height <= self._indexed:
+            return
+        for addr, idx in entries:
+            self._index.setdefault(bytes(addr), []).append((height, idx))
+        self._indexed = height
+
+    def history(self, addr: bytes, limit: int, before: int) -> list[tuple[int, int]]:
+        rows = [e for e in self._index.get(bytes(addr), []) if e[0] < before]
+        return sorted(rows, reverse=True)[:limit]
 
     def close(self) -> None:
         pass
@@ -33,7 +50,14 @@ class SqliteStore:
             "CREATE TABLE IF NOT EXISTS blocks ("
             "height INTEGER PRIMARY KEY, block BLOB NOT NULL, commit_cert BLOB NOT NULL)"
         )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS addr_tx (addr BLOB NOT NULL, height INTEGER NOT NULL, "
+            "idx INTEGER NOT NULL, PRIMARY KEY (addr, height, idx)) WITHOUT ROWID"
+        )
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER)")
         self.db.commit()
+        row = self.db.execute("SELECT value FROM meta WHERE key = 'indexed_to'").fetchone()
+        self._indexed = row[0] if row else 0
 
     def height(self) -> int:
         return self.db.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0]
@@ -51,6 +75,22 @@ class SqliteStore:
         if row is None:
             raise KeyError(height)
         return bytes(row[0]), bytes(row[1])
+
+    def index(self, height: int, entries) -> None:
+        """Record the addresses touched by the block at `height`, once."""
+        if height <= self._indexed:
+            return
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO addr_tx VALUES (?, ?, ?)",
+                                [(bytes(a), height, i) for a, i in entries])
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_to', ?)", (height,))
+        self._indexed = height
+
+    def history(self, addr: bytes, limit: int, before: int) -> list[tuple[int, int]]:
+        """The latest (height, position) of transactions of `addr` below `before`."""
+        return [tuple(r) for r in self.db.execute(
+            "SELECT height, idx FROM addr_tx WHERE addr = ? AND height < ? "
+            "ORDER BY height DESC, idx DESC LIMIT ?", (bytes(addr), before, limit))]
 
     def close(self) -> None:
         self.db.close()

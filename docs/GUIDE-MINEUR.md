@@ -1,0 +1,49 @@
+# Miner des REGAM
+
+Auteur : Aziz Mernissi
+
+Le minage REGAM est **léger** : un ordinateur ordinaire suffit, il ne chauffe pas et ne
+consomme presque rien. Chaque mineur résout **un** puzzle par heure (une époque) ; résoudre
+plus vite ou avec plus de machines ne rapporte pas plus. La moitié de chaque bloc va au pool
+des mineurs, partagé à parts égales entre tous les tickets de l'heure.
+
+## Ce qu'il faut
+
+1. **Un portefeuille** : `https://blockchain.pay212.online/portefeuille`, pour avoir une
+   adresse et recevoir des REGAM.
+2. **1 000 REGAM** pour le dépôt. Ils restent à toi : le dépôt se retire quand tu arrêtes de
+   miner (ils reviennent après le délai de retrait).
+3. **Le mineur** : le fichier `regam-mineur` de ton système (Windows, Mac ou Linux), ou la
+   commande `regam mineur` si Python est installé.
+
+## Lancer le mineur
+
+Double-clique sur `regam-mineur` (ou tape `regam mineur`). La première fois il :
+
+1. crée **sa propre clé** sur ton ordinateur (`.regam/mineur.json` dans ton dossier
+   personnel) et affiche l'**adresse du mineur** ;
+2. attend que des REGAM arrivent sur cette adresse : envoie-lui **1 000 REGAM et un peu
+   plus** (quelques REGAM pour les frais) depuis ton portefeuille ;
+3. te demande s'il peut **bloquer les 1 000 REGAM en dépôt** : réponds `o` ;
+4. puis, à chaque heure, résout le puzzle (quelques secondes) et envoie son ticket. La part
+   du pool arrive à la fin de l'heure sur l'adresse du mineur.
+
+Laisse la fenêtre ouverte : le mineur tourne tant qu'elle l'est. Une coupure d'Internet ne
+l'arrête pas, il attend et réessaie.
+
+## Sécurité
+
+- **Fais une copie de la clé du mineur** (`.regam/mineur.json`) : sans elle, les REGAM de
+  l'adresse du mineur sont perdus. Ne la donne jamais à personne.
+- Télécharge le mineur seulement depuis l'adresse officielle donnée par REGAM.
+- Personne de l'équipe REGAM ne te demandera jamais ta clé ni ton mot de passe.
+
+## Questions
+
+- **Combien je gagne ?** Le pool de chaque heure (environ 4,76 REGAM par bloc de 2 secondes,
+  soit près de 8 500 REGAM par heure aujourd'hui) divisé par le nombre de tickets de l'heure.
+  La récompense est divisée par deux tous les deux ans.
+- **Plusieurs ordinateurs ?** Chaque identité a un ticket par heure ; une deuxième identité
+  demande un deuxième dépôt de 1 000 REGAM.
+- **Arrêter ?** Ferme la fenêtre. Pour récupérer le dépôt : onglet « Dépôt » du portefeuille
+  (si la clé du mineur y est ouverte) ou `regam unstake`.
