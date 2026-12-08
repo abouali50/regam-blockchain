@@ -812,7 +812,9 @@ def test_17_le_bloc_valide_du_noeud_reste_candidat_meme_si_l_identifiant_est_ple
     node.valid_block = good                        # le nœud a validé le vrai
     found = d._find_block(good.hash)
     assert found[0] is good and len(found) == 3
-    assert d._commit(found, 0, _commit_for(good, vkeys).votes)
+    assert d._hold(good, 2) is good
+    assert len(d._bodies[good.hash]) == driver_mod.MAX_BODIES_PER_ID
+    assert d._commit(d._find_block(good.hash), 0, _commit_for(good, vkeys).votes)
     assert node.chain.store.get(1)[0] == good.encode()
 
 
@@ -934,4 +936,143 @@ def test_17_le_tour_courant_passe_avant_les_tours_futurs(monkeypatch):
     assert not d.on_proposal(prop(6, blocks[6]))    # un autre tour futur : refusé
     assert d.on_proposal(prop(0, blocks[0]))        # le tour courant : admis...
     assert 0 in d.proposals and 5 not in d.proposals      # ... à la place du plus lointain
+    _check_budget(d, cap)
+
+
+@pytest.mark.parametrize("event", ["buffered_round", "vote_quorum", "deferred_commit"])
+def test_17_budget_after_execution_without_new_proposal(monkeypatch, event):
+    net, keys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    prior, buffered, ordinary = _blocks_with_ids(genesis, keys, alice, bob, 3)
+    cap = len(ordinary.encode())
+    monkeypatch.setattr(driver_mod, "MAX_HELD_BYTES", cap)
+    d = _driver_for(node)
+    d._running = True
+    d.t = driver_mod.Timing()
+    # Drive rounds synchronously. Votes still execute the actual node callbacks.
+    d._later = lambda *args: None
+    d._emit = lambda vote: None
+    node.chain.execute_pending(prior)
+    node.valid_block = buffered
+    for r, body in enumerate((prior, ordinary, buffered)):
+        held = d._hold(body, r)
+        d.proposals[r] = Proposal(d.height, r, held, -1, (), b"", b"")
+    _check_budget(d, cap)
+
+    if event == "buffered_round":
+        monkeypatch.setattr(node, "check_proposal", lambda p: True)
+        d._start_round(2)
+        assert node.chain._pending_raw == buffered.encode()
+    elif event == "vote_quorum":
+        d.round, d.step = 2, driver_mod.S_PREVOTE
+        for key in keys:
+            d.on_vote(make_vote(key, CID, 0, d.height, 2, PREVOTE, buffered.hash))
+        assert node.locked_hash == buffered.hash
+    else:
+        def wait_for_proof(block, certificate):
+            node.chain.drop_pending()
+            raise PendingProofError("waiting for finality")
+        monkeypatch.setattr(node, "on_commit", wait_for_proof)
+        assert not d._commit([buffered], 0, _commit_for(buffered, keys).votes)
+        assert not d._failed
+    _check_budget(d, cap)
+    assert buffered in d._find_block(buffered.hash)
+
+
+def test_17_budget_prefers_current_proposal_after_reserve_rotation(monkeypatch):
+    net, keys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    old, active = _blocks_with_ids(genesis, keys, alice, bob, 2)
+    cap = len(active.encode())
+    monkeypatch.setattr(driver_mod, "MAX_HELD_BYTES", cap)
+    d = _driver_for(node)
+    node.chain.execute_pending(old)
+    d._hold(old)
+    d.proposals[d.round] = Proposal(d.height, d.round, d._hold(active), -1, (), b"", b"")
+    with d.block_execution():
+        node.chain.drop_pending()
+    _check_budget(d, cap)
+    assert d.proposals[d.round].block is active
+    assert d._find_block(old.hash) == []
+
+
+def test_17_sync_keeps_committed_prefix_on_storage_failure(monkeypatch):
+    from regam.codec import Writer
+    from regam.service import NodeService
+
+    net, _, _, genesis = make_net()
+    service = NodeService(genesis)
+    service._loop = SimpleNamespace(time=lambda: 1.0)
+    driver = service.driver
+    driver.loop = service._loop
+    driver._running = True
+    monkeypatch.setattr(driver, "_later", lambda *args: None)
+    driver.new_height()
+    blocks = [net.step(), net.step()]
+    payload = Writer().u32(len(blocks))
+    for block, commit in blocks:
+        payload.var(block.encode()).var(commit.encode())
+
+    chain = service.node.chain
+    append = chain.store.append
+
+    def store_first_only(height, raw, cert):
+        if height == 2:
+            raise OSError("disk full")
+        append(height, raw, cert)
+
+    monkeypatch.setattr(chain.store, "append", store_first_only)
+    with pytest.raises(OSError, match="disk full"):
+        service._on_blocks(None, payload.done())
+    assert chain.height == 1 and chain.tip_hash == blocks[0][0].hash
+    assert driver.height == 2 and driver.proposals == {}
+    _check_budget(driver, driver_mod.MAX_HELD_BYTES)
+
+
+# ======================== neuvième relecture (8 décembre, soir) — vérification croisée
+
+def _driver_full(monkeypatch, n_bodies_cap):
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    blocks = _blocks_with_ids(genesis, vkeys, alice, bob, 6)
+    size = len(blocks[0].encode())
+    monkeypatch.setattr(driver_mod, "MAX_HELD_BYTES", n_bodies_cap * size)
+    d = _driver_for(node)
+    d._running, d.round = True, 0
+    return net, vkeys, node, blocks, d, n_bodies_cap * size
+
+
+def test_17_le_verrouillage_change_les_corps_indispensables_budget_retabli(monkeypatch):
+    """Chemin 1 : au verrou (on_polka), le nœud exécute un autre bloc et en fait son
+    bloc valide. Les anciens corps indispensables redeviennent ordinaires : le
+    budget est rétabli tout de suite."""
+    from regam.driver import S_PREVOTE
+    net, vkeys, node, blocks, d, cap = _driver_full(monkeypatch, 1)
+    node.chain.execute_pending(blocks[0])            # exécuté : indispensable
+    node.valid_block = blocks[1]                     # valide : indispensable
+    for r, b in enumerate(blocks[:3]):
+        d.proposals[r] = Proposal(d.height, r, d._hold(b, r) or b, -1, (), b"", b"")
+    d.round = 2                                      # le tour 2 propose blocks[2]
+    _check_budget(d, cap)
+    d.step = S_PREVOTE
+    d.prevotes[2] = {k.address: make_vote(k, CID, 0, d.height, 2, PREVOTE, blocks[2].hash)
+                     for k in vkeys}
+    d._check_votes(2)                                # 2/3 de prévotes : verrou sur blocks[2]
+    assert node.valid_block is d.proposals[2].block or node.valid_block.hash == blocks[2].hash
+    assert node.chain._pending_raw == blocks[2].encode()
+    _check_budget(d, cap)                            # blocks[0] et [1] ne sont plus exemptés
+
+
+def test_17_un_essai_de_finalisation_rate_change_le_bloc_execute_budget_retabli(monkeypatch):
+    """Chemin 2 : un faux corps essayé dans _commit fait perdre au nœud son bloc
+    exécuté. L'ancien redevient ordinaire : le budget est rétabli tout de suite."""
+    net, vkeys, node, blocks, d, cap = _driver_full(monkeypatch, 1)
+    node.chain.execute_pending(blocks[0])            # exécuté : indispensable, hors budget
+    for r, b in enumerate(blocks[:2]):
+        d.proposals[r] = Proposal(d.height, r, d._hold(b, r) or b, -1, (), b"", b"")
+    d.round = 2
+    _check_budget(d, cap)
+    forged = Block(blocks[0].header, (), (), (), ())
+    assert not d._commit([forged], 0, _commit_for(blocks[0], vkeys).votes)
+    assert node.chain._pending_raw is None           # le bloc exécuté a été abandonné
     _check_budget(d, cap)

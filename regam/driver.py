@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 from .block import NIL, PRECOMMIT, PREVOTE, Commit, Proposal, Vote
@@ -144,23 +145,24 @@ class ConsensusDriver:
             return
         if round_ in self.proposals:
             return
-        proposal = self.node.propose(round_, _now_ms())
+        with self.block_execution():
+            proposal = self.node.propose(round_, _now_ms())
         if proposal is None:
             return   # already proposed for this round before a restart: the round times out
         block = self._hold(proposal.block, round_)
         if block is None:
-            return   # no room even for this round (cannot happen: it is the block executed)
+            return
         self.proposals[round_] = replace(proposal, block=block)
         self.broadcast(MSG_PROPOSAL, proposal.encode())
         self._do_prevote()
-        self._enforce()
 
     def _do_prevote(self) -> None:
         if self.step != S_PROPOSE:
             return
         proposal = self.proposals.get(self.round)
         if proposal is not None:
-            vote = self.node.on_proposal(proposal, _now_ms())
+            with self.block_execution():
+                vote = self.node.on_proposal(proposal, _now_ms())
         else:
             vote = self.node.sign_nil(self.round, PREVOTE)
         self.step = S_PREVOTE
@@ -207,7 +209,6 @@ class ConsensusDriver:
         self.proposals[proposal.round] = proposal
         if proposal.round == self.round:
             self._do_prevote()
-            self._enforce()                   # its execution may have changed the needed bodies
         if self._running and proposal.height == self.height:
             self._check_votes(proposal.round)   # its block may already have a quorum
         return True
@@ -262,20 +263,27 @@ class ConsensusDriver:
         the object to use (the one already held if the bytes are known), or None if
         the id has its quota or the budget has no room for it."""
         round_ = self.round if round_ is None else round_
+        self._enforce()
         bodies = self._bodies.get(block.hash, {})
         raw = block.encode()
         known = bodies.get(raw)
         if known is not None:
             self._body_round[raw] = max(self._body_round[raw], round_)
             return known
+        needed = self._needed()
         if len(bodies) >= MAX_BODIES_PER_ID:
-            return None
-        if raw not in self._needed() and not self._make_room(len(raw), round_):
+            if raw not in needed:
+                return None
+            # The incoming body is one of at most two needed bodies. With two
+            # different bodies already cached, at least one is replaceable.
+            victim = min((entry for entry in bodies if entry not in needed),
+                         key=self._body_round.__getitem__)
+            self._drop(victim)
+        if raw not in needed and not self._make_room(len(raw), round_):
             return None
         self._bodies.setdefault(block.hash, {})[raw] = block
         self._body_round[raw] = round_
         self._held += len(raw)
-        self._enforce()
         return block
 
     def _needed(self) -> set:
@@ -285,10 +293,33 @@ class ConsensusDriver:
     def _allowance(self) -> int:
         return MAX_HELD_BYTES + sum(len(r) for r in self._needed() if r in self._body_round)
 
+    @contextmanager
+    def block_execution(self):
+        """Building, executing or rolling back a block can change the reserved bodies."""
+        try:
+            yield
+        finally:
+            self._enforce()
+
     def _enforce(self) -> None:
-        """Back under the budget after the needed bodies changed (a new local block,
-        a new execution): a body that lost that status is counted like any other."""
-        self._make_room(0, self.round)
+        """Release bodies that no longer qualify for either reserved slot."""
+        if self._valid_raw[0] is not self.node.valid_block:
+            self._valid_raw = (None, None)
+        if self._held <= MAX_HELD_BYTES:
+            return
+        if self._make_room(0, self.round):
+            return
+        # Only nonessential bodies tagged with the current round can remain
+        # over budget here. Preserve the active proposal until all others go.
+        needed = self._needed()
+        active = self.proposals.get(self.round)
+        current = active.block if active is not None else None
+        ordinary = [(raw, block) for bodies in self._bodies.values()
+                    for raw, block in bodies.items() if raw not in needed]
+        for raw, _ in sorted(ordinary, key=lambda item: item[1] is current):
+            self._drop(raw)
+            if self._held <= self._allowance():
+                break
 
     def _make_room(self, size: int, round_: int) -> bool:
         """Drop bodies until `size` more bytes fit: rounds older than both `round_`
@@ -306,7 +337,7 @@ class ConsensusDriver:
                 break
             if raw not in needed:
                 self._drop(raw)
-        if not fits() and round_ <= self.round:
+        if not fits() and round_ == self.round:
             for raw, r in sorted(self._body_round.items(), key=lambda x: -x[1]):
                 if fits() or r <= self.round:
                     break
@@ -331,6 +362,7 @@ class ConsensusDriver:
     def _valid_bytes(self):
         valid = self.node.valid_block
         if valid is None:
+            self._valid_raw = (None, None)
             return None
         if self._valid_raw[0] is not valid:
             self._valid_raw = (valid, valid.encode())
@@ -393,8 +425,9 @@ class ConsensusDriver:
             if winner == NIL:
                 self._precommit_nil()
             elif winner is not None and proposal is not None and proposal.block.hash == winner:
-                vote = self.node.on_polka(proposal.block, round_,
-                                          [v for v in prevotes.values() if v.block_hash == winner])
+                with self.block_execution():
+                    vote = self.node.on_polka(proposal.block, round_,
+                                              [v for v in prevotes.values() if v.block_hash == winner])
                 self.step = S_PRECOMMIT
                 if vote is not None:
                     self._emit(vote)
@@ -412,7 +445,8 @@ class ConsensusDriver:
         commit = Commit(self.height, round_, blocks[0].hash, tuple(votes))
         for block in blocks:
             try:
-                self.node.on_commit(block, commit)
+                with self.block_execution():
+                    self.node.on_commit(block, commit)
                 break
             except (CertificateError, PendingProofError):
                 # the votes, or a proof this node does not have yet (a receipt from

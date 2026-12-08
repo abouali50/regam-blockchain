@@ -178,6 +178,19 @@ Ce qui grandit encore avec les tours : un petit enregistrement par tour (la prop
 | Tour courant prioritaire | Pour faire de la place au tour courant, `_make_room` retire d'abord les tours passés, puis les tours futurs, du plus lointain au plus proche. Un tour futur ne peut évincer que des tours passés. |
 | Tests | 30 propositions locales successives, chacune avec un nouveau bloc en attente, et un bloc valide qui change de temps en temps : budget respecté à chaque tour. Budget rempli par des tours futurs : un autre tour futur est refusé, le tour courant est admis à la place du plus lointain. Les deux tests échouent sur `8901026`. |
 
+### Huitième relecture du pilote
+
+Le pilote limite à 64 Mio les octets sérialisés des corps ordinaires conservés. Il réserve
+en plus la taille du corps exécuté et celle du bloc valide quand ils sont présents dans le
+cache. Cette mesure porte sur les corps de blocs. Les votes, les objets Python et les
+tampons réseau occupent aussi de la mémoire.
+
+Le budget est réévalué après la construction d'un bloc, un prévote, un quorum de prévotes
+et une tentative de finalisation ou de synchronisation, y compris si l'opération échoue.
+Un corps indispensable peut remplacer une variante ordinaire dans les deux places de
+son identifiant. Quand une synchronisation est interrompue après une écriture réussie,
+le pilote reprend à la hauteur qui suit le dernier bloc enregistré.
+
 **Règle `MANDATE_LOCK` (`regam/upgrades.py`).** Un membre du comité ne peut pas retirer la
 part de son dépôt qui couvre ses voix tant qu'il siège, même si le comité est reconduit. Une
 preuve de double vote n'est plus reçue au bloc où le dépôt retiré au moment du vote est

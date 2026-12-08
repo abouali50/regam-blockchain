@@ -104,7 +104,8 @@ class NodeService:
             await asyncio.gather(self._ticker, return_exceptions=True)
         await self.rpc.stop()
         await self.p2p.stop()
-        self.node.chain.drop_pending()
+        with self.driver.block_execution():
+            self.node.chain.drop_pending()
         self.node.chain.store.close()
 
     async def _tick(self) -> None:
@@ -308,19 +309,23 @@ class NodeService:
 
     def _on_blocks(self, peer: Peer, payload: bytes) -> None:
         r = Reader(payload)
-        applied = 0
-        for _ in range(min(r.u32(), SYNC_BATCH)):
-            raw_block, raw_commit = r.var(), r.var()
-            block = Block.decode(raw_block)
-            if block.header.height != self.node.chain.height + 1:
-                continue
-            # commit_block verifies the 2/3 finality certificate before anything else
-            self.node.on_commit(block, Commit.decode(raw_commit))
-            applied += 1
+        start = self.node.chain.height
+        try:
+            with self.driver.block_execution():
+                for _ in range(min(r.u32(), SYNC_BATCH)):
+                    raw_block, raw_commit = r.var(), r.var()
+                    block = Block.decode(raw_block)
+                    if block.header.height != self.node.chain.height + 1:
+                        continue
+                    # commit_block verifies the 2/3 finality certificate first.
+                    self.node.on_commit(block, Commit.decode(raw_commit))
+        finally:
+            applied = self.node.chain.height - start
+            if applied:
+                self.driver.last_commit = self._loop.time()
+                self.driver.new_height()
         self._sync_until = 0.0
         if applied:
-            self.driver.last_commit = self._loop.time()
-            self.driver.new_height()
             self.p2p.broadcast(MSG_STATUS, self._status())
             if self.log is not None:
                 self.log(f"synchronisé jusqu'au bloc #{self.node.chain.height} (+{applied})")
