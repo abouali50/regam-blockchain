@@ -22,8 +22,10 @@ echo "== 2/3 Validateur"
 for s in regam-validator regam-public; do
   systemctl is-enabled --quiet "$s" 2>/dev/null && systemctl restart "$s" && echo "$s redemarre"
 done
-# the node needs a few seconds to open its API again after the restart
-H1=0; for _ in $(seq 1 30); do H1="$(height)"; [ "$H1" -gt 0 ] && break; sleep 2; done
+# at start-up the node re-verifies the whole chain from its disk before it opens its
+# API again: a few minutes on a long chain
+echo "le validateur relit la chaine, quelques minutes..."
+H1=0; for _ in $(seq 1 120); do H1="$(height)"; [ "$H1" -gt 0 ] && break; sleep 5; done
 sleep 20; H2="$(height)"
 if [ "$H2" -gt "$H1" ]; then
   echo "le validateur suit la chaine (hauteur $H1 -> $H2)"
