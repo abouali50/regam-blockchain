@@ -9,10 +9,8 @@ celui qui l'a servie : même une extension de page piégée ne pourrait pas envo
 clé ailleurs.
 Auteur : Aziz Mernissi
 """
+import functools
 import os
-
-with open(os.path.join(os.path.dirname(__file__), "vendor", "regam_pq.js"), encoding="utf-8") as _f:
-    _PQ = _f.read()
 
 WALLET_HEADERS = (
     "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; "
@@ -436,4 +434,10 @@ else if (stored()) lockScreen(); else welcome();
 </html>
 """
 
-WALLET_PAGE = _PAGE.replace("__PQ__", _PQ)
+@functools.lru_cache(maxsize=1)
+def wallet_page() -> str:
+    """The page, with the signature library inlined. Read on first request, so the
+    miner (which never serves it) does not need the library file."""
+    with open(os.path.join(os.path.dirname(__file__), "vendor", "regam_pq.js"),
+              encoding="utf-8") as f:
+        return _PAGE.replace("__PQ__", f.read())

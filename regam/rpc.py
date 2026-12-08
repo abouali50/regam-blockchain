@@ -39,7 +39,7 @@ from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from .transaction import TICKET, Transaction, TxError
-from .wallet_page import WALLET_HEADERS, WALLET_PAGE
+from .wallet_page import WALLET_HEADERS, wallet_page
 from .webpage import STATUS_PAGE
 
 MAX_BODY = 1 << 20
@@ -123,7 +123,7 @@ class RpcServer:
             elif method == "GET" and path == "/":
                 status, result, ctype = 200, STATUS_PAGE, "text/html; charset=utf-8"
             elif method == "GET" and path.rstrip("/") == "/portefeuille":
-                status, result, ctype = 200, WALLET_PAGE, "text/html; charset=utf-8"
+                status, result, ctype = 200, wallet_page(), "text/html; charset=utf-8"
                 extra = WALLET_HEADERS
             else:
                 status, result = self._route(method, path, body)
