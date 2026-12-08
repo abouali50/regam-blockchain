@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, replace
 
 from .block import NIL, PRECOMMIT, PREVOTE, Commit, Proposal, Vote
-from .chain import BlockError, CertificateError
+from .chain import BlockError, CertificateError, PendingProofError
 from .consensus import quorum, select_proposer
 from .p2p import MSG_PROPOSAL, MSG_VOTE
 
@@ -23,6 +23,11 @@ MAX_ROUND_AHEAD = 64
 # same bytes, so a second body under the same id comes from a Byzantine proposer:
 # one is enough to hold (the one executed is always kept apart, see _find_block).
 MAX_BODIES_PER_ID = 2
+# Bytes of block bodies held at one height, all ids together: about twelve blocks of
+# the largest size. Past it, the bodies of the oldest rounds go first; the body this
+# node executed, its locked block and the bodies of the current round are kept. A
+# body dropped and finalized later comes back by syncing (fifth review, 8 December).
+MAX_HELD_BYTES = 64 << 20
 
 
 @dataclass
@@ -47,7 +52,10 @@ class ConsensusDriver:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.height = 0
         self._bodies: dict[bytes, dict[bytes, object]] = {}
+        self._body_round: dict[bytes, int] = {}   # bytes -> latest round that brought it
+        self._held = 0                            # bytes held in _bodies
         self._failed: set[bytes] = set()
+        self._valid_raw: tuple = (None, None)     # (valid block object, its bytes)
         self.round = 0
         self.step = S_PROPOSE
         self.last_commit = 0.0
@@ -97,7 +105,10 @@ class ConsensusDriver:
         # Finding the bodies of an id is one lookup; nothing grows with the rounds but
         # the small per-round records (reviews of 8 December 2026, condition 3).
         self._bodies: dict[bytes, dict[bytes, object]] = {}
+        self._body_round: dict[bytes, int] = {}   # bytes -> latest round that brought it
+        self._held = 0                            # bytes held in _bodies
         self._failed: set[bytes] = set()
+        self._valid_raw: tuple = (None, None)     # (valid block object, its bytes)
         self._start_round(0)
 
     def _start_round(self, round_: int) -> None:
@@ -130,7 +141,7 @@ class ConsensusDriver:
         proposal = self.node.propose(round_, _now_ms())
         if proposal is None:
             return   # already proposed for this round before a restart: the round times out
-        self._hold(proposal.block)
+        self._hold(proposal.block, round_)
         self.proposals[round_] = proposal
         self.broadcast(MSG_PROPOSAL, proposal.encode())
         self._do_prevote()
@@ -179,7 +190,7 @@ class ConsensusDriver:
             return False
         if not self.node.check_proposal(proposal):
             return False
-        block = self._hold(proposal.block)
+        block = self._hold(proposal.block, proposal.round)
         if block is None:
             return False                      # a third body under one id: dropped, not relayed
         if block is not proposal.block:       # a copy of a body held: keep one object
@@ -236,31 +247,67 @@ class ConsensusDriver:
                     self.broadcast(MSG_VOTE, vote.encode())
 
     # --------------------------------------------------------------------- rules
-    def _hold(self, block):
+    def _hold(self, block, round_: int | None = None):
         """Keep `block` among the bodies of its id. Returns the object to use (the one
         already held if the bytes are known), or None if the id has its quota."""
+        round_ = self.round if round_ is None else round_
         bodies = self._bodies.setdefault(block.hash, {})
         raw = block.encode()
         known = bodies.get(raw)
         if known is not None:
+            self._body_round[raw] = max(self._body_round.get(raw, round_), round_)
             return known
         if len(bodies) >= MAX_BODIES_PER_ID:
             return None
         bodies[raw] = block
+        self._body_round[raw] = round_
+        self._held += len(raw)
+        self._trim()
         return block
+
+    def _trim(self) -> None:
+        """Bring the bytes held under MAX_HELD_BYTES, oldest rounds first, never the
+        bodies of the current round or later, nor the one executed or locked."""
+        if self._held <= MAX_HELD_BYTES:
+            return
+        keep = {self.node.chain._pending_raw, self._valid_bytes()}
+        for raw, r in sorted(self._body_round.items(), key=lambda x: x[1]):
+            if self._held <= MAX_HELD_BYTES:
+                break
+            if r >= self.round or raw in keep:
+                continue
+            for block_hash, bodies in list(self._bodies.items()):
+                block = bodies.pop(raw, None)
+                if block is None:
+                    continue
+                if not bodies:
+                    del self._bodies[block_hash]
+                for rnd in [k for k, p in self.proposals.items() if p.block is block]:
+                    del self.proposals[rnd]
+                self._held -= len(raw)
+                break
+            del self._body_round[raw]
+
+    def _valid_bytes(self):
+        valid = self.node.valid_block
+        if valid is None:
+            return None
+        if self._valid_raw[0] is not valid:
+            self._valid_raw = (valid, valid.encode())
+        return self._valid_raw[1]
 
     def _find_block(self, block_hash: bytes):
         """The bodies held under this block id that have not failed, the one already
-        executed first: one dictionary lookup, no scan of the rounds, no encoding."""
-        bodies = self._bodies.get(block_hash, {})
+        executed first, and this node's locked/valid block always among them even when
+        the id has its quota: one dictionary lookup, no scan of the rounds."""
+        bodies = dict(self._bodies.get(block_hash, {}))
         valid = self.node.valid_block
-        if valid is not None and valid.hash == block_hash and all(
-                b is not valid for b in bodies.values()):
-            self._hold(valid)                 # the locked body is always kept
-            bodies = self._bodies.get(block_hash, {})
+        if valid is not None and valid.hash == block_hash:
+            bodies.setdefault(self._valid_bytes(), valid)
         pending = self.node.chain._pending_raw
-        ready = [(raw != pending, b) for raw, b in bodies.items() if raw not in self._failed]
-        return [b for _, b in sorted(ready, key=lambda x: x[0])]
+        ready = [(raw != pending, raw != self._valid_raw[1], b) for raw, b in bodies.items()
+                 if raw not in self._failed]
+        return [b for *_, b in sorted(ready, key=lambda x: x[:2])]
 
     @staticmethod
     def _stakes(votes: dict, validators: dict) -> dict[bytes, int]:
@@ -327,8 +374,10 @@ class ConsensusDriver:
             try:
                 self.node.on_commit(block, commit)
                 break
-            except CertificateError:
-                return False   # the votes, not the body: the body may commit later
+            except (CertificateError, PendingProofError):
+                # the votes, or a proof this node does not have yet (a receipt from
+                # another shard): not the body. It is tried again later.
+                return False
             except BlockError:
                 self._failed.add(block.encode())   # the body itself is invalid here
         else:

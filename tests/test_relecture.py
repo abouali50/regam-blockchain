@@ -760,3 +760,78 @@ def test_17_un_certificat_invalide_ne_condamne_pas_le_corps():
     assert d._failed == set() and d._find_block(good.hash) == [good]   # le corps reste candidat
     assert d._commit(d._find_block(good.hash), 0, _commit_for(good, vkeys).votes)
     assert node.chain.height == 1
+
+
+# ======================== sixième relecture (8 décembre, soir)
+
+from regam import driver as driver_mod
+from regam.chain import PendingProofError
+
+
+def _blocks_with_ids(genesis, vkeys, alice, bob, n):
+    """n corps valides, chacun avec son identifiant (horodatages différents)."""
+    builder = Blockchain(genesis)
+    txs = [transfer(alice, bob.address, UNIT, 0, FEE, CID)]
+    return [builder.build_block(txs, [], vkeys[0].address,
+                                genesis.timestamp_ms + P.block_time_ms * (k + 1))
+            for k in range(n)]
+
+
+def test_17_pilote_memoire_bornee_avec_des_identifiants_differents(monkeypatch):
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    blocks = _blocks_with_ids(genesis, vkeys, alice, bob, 300)
+    size = len(blocks[0].encode())
+    monkeypatch.setattr(driver_mod, "MAX_HELD_BYTES", 5 * size)   # place pour ~5 corps
+    d = _driver_for(node)
+    d._running = True
+    node.check_proposal = lambda p: True
+    d._do_prevote = d._check_votes = lambda *a: None
+    executed = blocks[2]
+    node.chain.execute_pending(executed)           # le corps exécuté au tour 2
+    for r, b in enumerate(blocks):                 # 300 tours, 300 identifiants
+        d.round = r
+        assert d.on_proposal(Proposal(d.height, r, b, -1, (), b"", b""))
+        assert d._held <= 5 * size + size          # jamais plus que le plafond (+ le corps gardé)
+    assert d.proposals.get(299) is not None        # le tour courant est gardé
+    assert d._find_block(executed.hash) == [executed]    # le corps exécuté aussi
+    assert d._find_block(blocks[10].hash) == []          # un vieux tour est parti...
+    assert 10 not in d.proposals                         # ... avec sa proposition
+
+
+def test_17_le_bloc_valide_du_noeud_reste_candidat_meme_si_l_identifiant_est_plein():
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    txs = [transfer(alice, bob.address, UNIT, n, FEE, CID) for n in range(3)]
+    good = Blockchain(genesis).build_block(txs, [], vkeys[0].address,
+                                           genesis.timestamp_ms + P.block_time_ms)
+    f1, f2 = (Block(good.header, good.txs[:k], good.evidence, good.inbound, good.votes)
+              for k in (0, 1))
+    d = _driver_for(node)
+    _held(d, r0=f1, r1=f2)                         # les deux places sont prises par des faux
+    node.valid_block = good                        # le nœud a validé le vrai
+    found = d._find_block(good.hash)
+    assert found[0] is good and len(found) == 3
+    assert d._commit(found, 0, _commit_for(good, vkeys).votes)
+    assert node.chain.store.get(1)[0] == good.encode()
+
+
+def test_17_une_preuve_encore_absente_ne_condamne_pas_le_corps(monkeypatch):
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    good = _blocks_with_ids(genesis, vkeys, alice, bob, 1)[0]
+    d = _driver_for(node)
+    _held(d, r0=good)
+    real = node.chain.execute_pending
+    calls = []
+
+    def missing_once(block):
+        calls.append(1)
+        if len(calls) == 1:                        # la preuve de l'autre shard manque encore
+            raise PendingProofError("the source block of a receipt is not known to be final")
+        return real(block)
+    monkeypatch.setattr(node.chain, "execute_pending", missing_once)
+    votes = _commit_for(good, vkeys).votes
+    assert not d._commit(d._find_block(good.hash), 0, votes)
+    assert d._failed == set()                      # pas condamné : réessayé ensuite
+    assert d._commit(d._find_block(good.hash), 0, votes) and node.chain.height == 1

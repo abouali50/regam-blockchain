@@ -22,6 +22,11 @@ class BlockError(Exception):
     pass
 
 
+class PendingProofError(BlockError):
+    """A proof this node does not have yet (the source block of a cross-shard receipt
+    is not known to be final here). The block may become valid once it arrives."""
+
+
 class CertificateError(BlockError):
     """The finality certificate does not prove this block (votes, height), whatever
     its body: another body under the same id would fail the same way."""
@@ -260,7 +265,7 @@ class Blockchain:
         if self.cross is not None:
             root = self.cross.receipt_root(r.source, inb.source_height)
         if root is None:
-            raise BlockError("the source block of a receipt is not known to be final")
+            raise PendingProofError("the source block of a receipt is not known to be final")
         if not inb.verify(root):
             raise BlockError("a receipt is not in its source block")
         if len(self._inbound_ok) > 200_000:

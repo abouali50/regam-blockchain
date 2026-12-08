@@ -151,6 +151,14 @@ Configuration réelle : le mainnet a été créé avec 3 validateurs fondateurs,
 
 Ce qui grandit encore avec les tours : un petit enregistrement par tour (la proposition, au plus une par tour, et les votes du tour). C'est inhérent à Tendermint, et le nombre de tours en avance est borné par `MAX_ROUND_AHEAD`.
 
+### Cinquième relecture du 8 décembre : les trois derniers points du pilote
+
+| Point | Ce qui a changé |
+|---|---|
+| Mémoire avec des identifiants différents | Plafond global de 64 Mo de corps par hauteur (`MAX_HELD_BYTES`, environ 12 blocs de taille maximale). Au-delà, les corps des tours les plus anciens partent les premiers, avec leurs propositions. Restent toujours : le corps exécuté, le bloc verrouillé ou valide du nœud, et les corps du tour courant et des suivants. Un bloc écarté puis finalisé revient par la synchronisation. Test : 300 tours, 300 identifiants, un plafond de 5 corps jamais dépassé, le tour courant et le corps exécuté gardés |
+| Bloc valide du nœud écarté si l'identifiant est plein | `_find_block` ajoute toujours `node.valid_block`, même quand les 2 places de l'identifiant sont prises, et le met en tête après le corps exécuté. Test : 2 faux corps occupent les places, le vrai bloc validé est essayé en premier et se finalise |
+| Erreur temporaire prise pour définitive | Nouvelle exception `PendingProofError`, quand la preuve de finalité d'un reçu d'un autre shard manque encore. Comme `CertificateError`, elle ne condamne pas le corps : il est réessayé ensuite. Test : une preuve absente au premier essai, puis le bloc se finalise au second |
+
 **Règle `MANDATE_LOCK` (`regam/upgrades.py`).** Un membre du comité ne peut pas retirer la
 part de son dépôt qui couvre ses voix tant qu'il siège, même si le comité est reconduit. Une
 preuve de double vote n'est plus reçue au bloc où le dépôt retiré au moment du vote est
