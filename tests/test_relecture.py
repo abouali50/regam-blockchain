@@ -843,9 +843,10 @@ def _check_budget(d, cap):
     held = {raw: b for bodies in d._bodies.values() for raw, b in bodies.items()}
     objs = {id(b) for b in held.values()}
     assert all(id(p.block) in objs for p in d.proposals.values())      # rien hors compteur
-    assert d._held == sum(len(r) for r in held if r not in d._exempt)  # compteur exact
-    assert d._held <= cap                                               # budget respecté
-    assert len(d._exempt) <= 2                                          # exécuté + valide
+    assert d._held == sum(len(r) for r in held)                         # tout est compté
+    needed = [r for r in d._needed() if r in held]
+    assert len(needed) <= 2                                             # exécuté + valide
+    assert d._held <= cap + sum(len(r) for r in needed)                 # budget respecté
     assert all(len(x) == 32 for x in d._failed)                         # empreintes fixes
 
 
@@ -883,3 +884,54 @@ def test_17_budget_respecte_des_l_admission_propositions_futures_et_tardives(mon
     d._commit([forged], 0, _commit_for(blocks[60], vkeys).votes)   # votes du tour 0
     _check_budget(d, cap)
     assert len(d._failed) == 1
+
+
+# ======================== huitième relecture (8 décembre, soir)
+
+def test_17_exemptions_qui_tournent_propositions_locales_successives(monkeypatch):
+    """Le nœud construit et propose un nouveau bloc à chaque tour : le bloc « en
+    attente » change à chaque fois. L'ancien perd son exemption et redevient compté ;
+    la mémoire reste sous le budget plus les deux corps indispensables du moment."""
+    from regam.driver import S_PROPOSE
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    size = len(_blocks_with_ids(genesis, vkeys, alice, bob, 1)[0].encode())
+    cap = 2 * size
+    monkeypatch.setattr(driver_mod, "MAX_HELD_BYTES", cap)
+    d = _driver_for(node)
+    d._running = True
+    d._do_prevote = lambda *a: None
+    tx = transfer(alice, bob.address, UNIT, 0, FEE, CID)
+
+    def propose(round_, now_ms):                    # un bloc neuf, différent, à chaque tour
+        b = node.chain.build_block([tx], [], vkeys[0].address,
+                                   genesis.timestamp_ms + P.block_time_ms * (round_ + 1))
+        return Proposal(d.height, round_, b, -1, (), b"", b"")
+    node.propose = propose
+    for r in range(30):
+        d.round, d.step = r, S_PROPOSE
+        d._propose(d.height, r)
+        assert d.proposals[r].block.encode() == node.chain._pending_raw   # le sien, gardé
+        _check_budget(d, cap)
+        if r % 5 == 0:                              # le bloc valide change aussi de temps en temps
+            node.valid_block = d.proposals[r].block
+
+
+def test_17_le_tour_courant_passe_avant_les_tours_futurs(monkeypatch):
+    net, vkeys, (alice, bob, _), genesis = make_net()
+    node = net.nodes[0]
+    blocks = _blocks_with_ids(genesis, vkeys, alice, bob, 8)
+    size = len(blocks[0].encode())
+    cap = 5 * size
+    monkeypatch.setattr(driver_mod, "MAX_HELD_BYTES", cap)
+    d = _driver_for(node)
+    d._running, d.round = True, 0
+    node.check_proposal = lambda p: True
+    d._do_prevote = d._check_votes = lambda *a: None
+    prop = lambda r, b: Proposal(d.height, r, b, -1, (), b"", b"")
+    for r in range(1, 6):                           # le budget est rempli par des tours futurs
+        assert d.on_proposal(prop(r, blocks[r]))
+    assert not d.on_proposal(prop(6, blocks[6]))    # un autre tour futur : refusé
+    assert d.on_proposal(prop(0, blocks[0]))        # le tour courant : admis...
+    assert 0 in d.proposals and 5 not in d.proposals      # ... à la place du plus lointain
+    _check_budget(d, cap)

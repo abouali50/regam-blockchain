@@ -169,6 +169,15 @@ Ce qui grandit encore avec les tours : un petit enregistrement par tour (la prop
 | Corps refusés | `_failed` ne garde qu'une empreinte BLAKE2b de 32 octets par corps, jamais ses octets. |
 | Test | Propositions futures (tour local 0) : 5 admises, les 35 suivantes refusées. Propositions tardives, tour courant, bloc valide hors budget, corps refusé. Après chaque étape, on vérifie : chaque proposition pointe vers un corps compté, le compteur égale la somme réelle des octets, le budget est respecté, au plus 2 corps exemptés, et les empreintes font 32 octets. |
 
+### Septième relecture du 8 décembre : exemptions recalculées, tour courant prioritaire
+
+| Point | Ce qui a changé |
+|---|---|
+| Exemptions qui s'accumulent | Il n'y a plus d'exemption mémorisée : **tous** les corps gardés sont comptés dans `_held`. Le budget autorisé vaut 64 Mo plus la taille des corps indispensables **à cet instant** (le corps exécuté et le bloc valide), recalculés à chaque fois (`_needed`, `_allowance`). Un ancien bloc en attente qui perd ce statut redevient un corps ordinaire, évinçable. `_enforce` remet la mémoire sous le budget à chaque admission, après chaque proposition locale et après l'exécution d'une proposition reçue. |
+| Chemin local | `_propose` utilise le résultat de `_hold` et garde l'objet admis. |
+| Tour courant prioritaire | Pour faire de la place au tour courant, `_make_room` retire d'abord les tours passés, puis les tours futurs, du plus lointain au plus proche. Un tour futur ne peut évincer que des tours passés. |
+| Tests | 30 propositions locales successives, chacune avec un nouveau bloc en attente, et un bloc valide qui change de temps en temps : budget respecté à chaque tour. Budget rempli par des tours futurs : un autre tour futur est refusé, le tour courant est admis à la place du plus lointain. Les deux tests échouent sur `8901026`. |
+
 **Règle `MANDATE_LOCK` (`regam/upgrades.py`).** Un membre du comité ne peut pas retirer la
 part de son dépôt qui couvre ses voix tant qu'il siège, même si le comité est reconduit. Une
 preuve de double vote n'est plus reçue au bloc où le dépôt retiré au moment du vote est

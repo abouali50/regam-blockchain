@@ -25,12 +25,14 @@ MAX_ROUND_AHEAD = 64
 # one is enough to hold (the one executed is always kept apart, see _find_block).
 MAX_BODIES_PER_ID = 2
 # Bytes of block bodies held at one height, all ids together: about twelve blocks of
-# the largest size. The budget is enforced when a body arrives: room is made by
-# dropping bodies of rounds older than the newcomer, oldest first; if there is still
-# no room, the newcomer is refused (not stored, not relayed). Two bodies are exempt
-# because consensus needs them: the one this node executed and its locked/valid
-# block, each at most one block. So at most MAX_HELD_BYTES plus two blocks are ever
-# held. A body dropped and finalized later comes back by syncing (sixth review).
+# the largest size. Every body held is counted. The budget grows only by the size of
+# the two bodies consensus cannot do without, as they are *now* (computed each time,
+# never remembered): the one this node executed and its locked/valid block. So at
+# most MAX_HELD_BYTES plus two blocks are held, checked at every admission and after
+# every local execution. To make room: rounds older than the current one go first,
+# oldest first; then, for the current round only, future rounds, farthest first.
+# A body that cannot fit is refused (not stored, not relayed). A body dropped and
+# finalized later comes back by syncing (seventh review, 8 December 2026).
 MAX_HELD_BYTES = 64 << 20
 
 
@@ -57,8 +59,7 @@ class ConsensusDriver:
         self.height = 0
         self._bodies: dict[bytes, dict[bytes, object]] = {}
         self._body_round: dict[bytes, int] = {}   # bytes -> latest round that brought it
-        self._held = 0                            # bytes held in _bodies, exempt ones aside
-        self._exempt: set[bytes] = set()          # bodies held outside the budget
+        self._held = 0                            # bytes of every body held in _bodies
         self._failed: set[bytes] = set()          # 32-byte digests of bodies refused
         self._valid_raw: tuple = (None, None)     # (valid block object, its bytes)
         self.round = 0
@@ -111,8 +112,7 @@ class ConsensusDriver:
         # the small per-round records (reviews of 8 December 2026, condition 3).
         self._bodies: dict[bytes, dict[bytes, object]] = {}
         self._body_round: dict[bytes, int] = {}   # bytes -> latest round that brought it
-        self._held = 0                            # bytes held in _bodies, exempt ones aside
-        self._exempt: set[bytes] = set()          # bodies held outside the budget
+        self._held = 0                            # bytes of every body held in _bodies
         self._failed: set[bytes] = set()          # 32-byte digests of bodies refused
         self._valid_raw: tuple = (None, None)     # (valid block object, its bytes)
         self._start_round(0)
@@ -147,10 +147,13 @@ class ConsensusDriver:
         proposal = self.node.propose(round_, _now_ms())
         if proposal is None:
             return   # already proposed for this round before a restart: the round times out
-        self._hold(proposal.block, round_)
-        self.proposals[round_] = proposal
+        block = self._hold(proposal.block, round_)
+        if block is None:
+            return   # no room even for this round (cannot happen: it is the block executed)
+        self.proposals[round_] = replace(proposal, block=block)
         self.broadcast(MSG_PROPOSAL, proposal.encode())
         self._do_prevote()
+        self._enforce()
 
     def _do_prevote(self) -> None:
         if self.step != S_PROPOSE:
@@ -204,6 +207,7 @@ class ConsensusDriver:
         self.proposals[proposal.round] = proposal
         if proposal.round == self.round:
             self._do_prevote()
+            self._enforce()                   # its execution may have changed the needed bodies
         if self._running and proposal.height == self.height:
             self._check_votes(proposal.round)   # its block may already have a quorum
         return True
@@ -266,33 +270,49 @@ class ConsensusDriver:
             return known
         if len(bodies) >= MAX_BODIES_PER_ID:
             return None
-        exempt = raw == self.node.chain._pending_raw or raw == self._valid_bytes()
-        if not exempt and not self._make_room(len(raw), round_):
+        if raw not in self._needed() and not self._make_room(len(raw), round_):
             return None
         self._bodies.setdefault(block.hash, {})[raw] = block
         self._body_round[raw] = round_
-        if exempt:
-            self._exempt.add(raw)
-        else:
-            self._held += len(raw)
+        self._held += len(raw)
+        self._enforce()
         return block
 
+    def _needed(self) -> set:
+        """The bodies consensus cannot do without, as they are now."""
+        return {r for r in (self.node.chain._pending_raw, self._valid_bytes()) if r is not None}
+
+    def _allowance(self) -> int:
+        return MAX_HELD_BYTES + sum(len(r) for r in self._needed() if r in self._body_round)
+
+    def _enforce(self) -> None:
+        """Back under the budget after the needed bodies changed (a new local block,
+        a new execution): a body that lost that status is counted like any other."""
+        self._make_room(0, self.round)
+
     def _make_room(self, size: int, round_: int) -> bool:
-        """Drop bodies of rounds older than `round_` (and than the current round),
-        oldest first, until `size` more bytes fit. Bodies exempt from the budget and
-        those of the current round or later stay. False if it cannot fit."""
-        if self._held + size <= MAX_HELD_BYTES:
+        """Drop bodies until `size` more bytes fit: rounds older than both `round_`
+        and the current round first, oldest first; then, when room is made for the
+        current round, future rounds, farthest first. Needed bodies always stay.
+        False if it cannot fit."""
+        def fits():
+            return self._held + size <= self._allowance()
+        if fits():
             return True
+        needed = self._needed()
         limit = min(round_, self.round)
-        keep = {self.node.chain._pending_raw, self._valid_bytes()}
         for raw, r in sorted(self._body_round.items(), key=lambda x: x[1]):
-            if self._held + size <= MAX_HELD_BYTES:
+            if fits() or r >= limit:
                 break
-            if r >= limit:
-                break                          # sorted: nothing older is left
-            if raw not in keep:
+            if raw not in needed:
                 self._drop(raw)
-        return self._held + size <= MAX_HELD_BYTES
+        if not fits() and round_ <= self.round:
+            for raw, r in sorted(self._body_round.items(), key=lambda x: -x[1]):
+                if fits() or r <= self.round:
+                    break
+                if raw not in needed:
+                    self._drop(raw)
+        return fits()
 
     def _drop(self, raw: bytes) -> None:
         """Forget a held body and the proposals that carried it."""
@@ -306,10 +326,7 @@ class ConsensusDriver:
                 del self.proposals[rnd]
             break
         del self._body_round[raw]
-        if raw in self._exempt:
-            self._exempt.discard(raw)
-        else:
-            self._held -= len(raw)
+        self._held -= len(raw)
 
     def _valid_bytes(self):
         valid = self.node.valid_block
