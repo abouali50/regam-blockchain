@@ -38,8 +38,9 @@ from .crypto import ZERO_ADDR, format_address, parse_address
 from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
-from . import tokens
-from .transaction import TICKET, TOKEN_CREATE, TOKEN_KINDS, Transaction, TxError
+from . import nfts, tokens
+from .transaction import (COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_TRANSFER, TICKET, TOKEN_CREATE,
+                          TOKEN_KINDS, Transaction, TxError)
 from .wallet_page import WALLET_HEADERS, wallet_page
 from .webpage import STATUS_PAGE
 
@@ -69,6 +70,30 @@ def _token_of(tx: Transaction) -> str | None:
     if tx.kind in TOKEN_KINDS:
         return tx.payload.hex()
     return None
+
+
+def _collection_of(tx: Transaction) -> str | None:
+    """Id of the collection a transaction creates, fills, closes, or whose piece it
+    gives or destroys (None: not about a collection)."""
+    if tx.kind == COLLECTION_CREATE:
+        return nfts.collection_id(tx.sender, tx.nonce).hex()
+    if tx.kind in NFT_KINDS:
+        return tx.payload[:32].hex()
+    return None
+
+
+def _piece_of(tx: Transaction) -> int | None:
+    """Number of the piece a transaction gives or destroys. A new piece takes its
+    number when its block runs: ask the collection for it."""
+    if tx.kind in (NFT_TRANSFER, NFT_BURN):
+        return int.from_bytes(tx.payload[32:], "big")
+    return None
+
+
+def _collection_info(cid: bytes, c) -> dict:
+    return {"id": cid.hex(), "symbol": c.symbol, "name": c.name, "pieces": c.live,
+            "minted": c.minted, "open": c.open, "creator": format_address(c.creator),
+            "created_height": c.created}
 
 
 class _Limited(Exception):
@@ -272,6 +297,26 @@ class RpcServer:
             holder = parse_address(parts[2])
             return 200, {"token": info, "address": parts[2],
                          "balance": str(tokens.balance_of(chain.state, tid, holder, committed=True))}
+        if method == "GET" and len(parts) in (2, 3) and parts[0] == "collection":
+            # /collection/<id>: a collection; /collection/<id>/<number>: one of its pieces.
+            try:
+                cid = bytes.fromhex(parts[1])
+                number = int(parts[2]) if len(parts) == 3 else 0
+            except ValueError:
+                cid, number = b"", 0
+            c = nfts.get_collection(chain.state, cid, committed=True) if len(cid) == 32 else None
+            if c is None:
+                return 404, {"error": "no such collection"}
+            info = _collection_info(cid, c)
+            if len(parts) == 2:
+                return 200, info
+            piece = nfts.get_piece(chain.state, cid, number, committed=True) \
+                if 0 < number <= c.minted else None
+            if piece is None:
+                return 404, {"error": "no such piece"}
+            return 200, {"collection": info, "number": number,
+                         "owner": format_address(piece.owner), "digest": piece.digest.hex(),
+                         "label": piece.label}
         if method == "GET" and parts == ["validators"]:
             return 200, {"validators": [
                 {"address": format_address(a), "deposit": str(chain.state.committed(a).stake),
@@ -345,7 +390,8 @@ class RpcServer:
                             "hash": tx.hash.hex(), "kind": tx.kind,
                             "from": format_address(tx.sender),
                             "to": format_address(tx.to) if tx.to != ZERO_ADDR else None,
-                            "amount": str(tx.amount), "token": _token_of(tx),
+                            "amount": str(tx.amount), "token": _token_of(tx), "collection": _collection_of(tx),
+                         "piece": _piece_of(tx),
                             "outgoing": tx.sender == addr})
             return 200, {"address": parts[1], "txs": out,
                          "next": f"{rows[-1][0]}.{rows[-1][1]}" if len(rows) == HISTORY_PAGE
@@ -372,7 +418,8 @@ class RpcServer:
                 "txs": [{"hash": tx.hash.hex(), "kind": tx.kind,
                          "from": format_address(tx.sender), "to": format_address(tx.to),
                          "amount": str(tx.amount), "nonce": tx.nonce,
-                         "token": _token_of(tx)} for tx in block.txs],
+                         "token": _token_of(tx), "collection": _collection_of(tx),
+                         "piece": _piece_of(tx)} for tx in block.txs],
                 "tickets": sum(1 for tx in block.txs if tx.kind == TICKET),
                 "evidence": len(block.evidence),
                 "shard": hdr.shard_id,

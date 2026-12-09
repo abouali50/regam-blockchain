@@ -40,6 +40,8 @@ from .multishard import ShardedNetwork, keys_on_shard, run_load, try_submit
 from .service import NodeService, load_or_create_node_key
 from .shard import Inbound
 from .tokens import TOKEN_CREATE_FEE, TokenError, token_id
+from .nfts import COLLECTION_CREATE_FEE, NftError, collection_id
+from .transaction import (collection_close, collection_create, nft_burn, nft_mint, nft_transfer)
 from .transaction import (Transaction, stake, ticket, token_burn, token_close, token_create,
                           token_mint, token_transfer, unstake)
 
@@ -51,6 +53,18 @@ _FR = {
     "unknown token": "jeton inconnu",
     "no such token": "jeton inconnu",
     "insufficient token balance": "quantité de jetons insuffisante",
+    "unknown collection": "collection inconnue",
+    "no such collection": "collection inconnue",
+    "unknown piece": "pièce inconnue (jamais créée, ou détruite)",
+    "no such piece": "pièce inconnue (jamais créée, ou détruite)",
+    "only the creator of a collection may add a piece or close it":
+        "seul le créateur de la collection peut y ajouter une pièce ou la fermer",
+    "this collection is closed": "cette collection est fermée : on ne peut plus y ajouter de pièce",
+    "only the owner of a piece may give it or destroy it":
+        "seul le propriétaire d'une pièce peut la donner ou la détruire",
+    "this piece is already being given or destroyed":
+        "cette pièce est déjà en cours d'envoi ou de destruction",
+    "a label is at most 96 bytes": "le libellé fait 96 octets au plus",
     "only the creator of a token may issue it or close its issue":
         "seul le créateur du jeton peut en émettre ou en fermer l'émission",
     "the issue of this token is closed": "l'émission de ce jeton est fermée : sa quantité est fixe",
@@ -1192,6 +1206,107 @@ def token_close_cmd(rpc: str, key_path: str, token: str) -> None:
           f"C'est définitif.\ntransaction {tx_hash}")
 
 
+def _digest(text: str | None, file: str | None) -> bytes:
+    """The 32 bytes a piece carries: given in hex, or the SHA-256 of a file."""
+    if file:
+        sha = hashlib.sha256()
+        with open(file, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                sha.update(chunk)
+        return sha.digest()
+    if not text:
+        return bytes(32)
+    try:
+        raw = bytes.fromhex(text)
+    except ValueError:
+        raw = b""
+    if len(raw) != 32:
+        raise SystemExit("empreinte refusée : 64 caractères hexadécimaux attendus")
+    return raw
+
+
+def collection_create_cmd(rpc: str, key_path: str, symbol: str, name: str) -> None:
+    kp = _load_key(key_path)
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    nonce = account["pending_nonce"]
+    try:
+        tx = collection_create(kp, symbol.upper(), name, nonce, fee, chain_id)
+    except (NftError, ValueError) as e:
+        raise SystemExit(f"collection refusée : {_fr(e)}")
+    tx_hash = _submit(rpc, tx)
+    print(f"collection créée : {symbol.upper()} ({name})\n"
+          f"frais de création : {_amount(COLLECTION_CREATE_FEE)}, détruits\n"
+          f"identifiant de la collection : {collection_id(kp.address, nonce).hex()}\n"
+          f"transaction {tx_hash}")
+
+
+def nft_mint_cmd(rpc: str, key_path: str, collection: str, to: str | None, label: str,
+                 digest: str | None, file: str | None) -> None:
+    kp = _load_key(key_path)
+    info = _rpc(rpc, f"/collection/{collection}")
+    try:
+        dest = parse_address(to) if to else kp.address
+    except ValueError as e:
+        raise SystemExit(f"adresse du destinataire refusée : {_fr(e)}")
+    mark = _digest(digest, file)
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    try:
+        tx = nft_mint(kp, bytes.fromhex(info["id"]), dest, account["pending_nonce"], fee, chain_id,
+                      mark, label)
+    except (NftError, ValueError) as e:
+        raise SystemExit(f"pièce refusée : {_fr(e)}")
+    tx_hash = _submit(rpc, tx)
+    print(f"pièce ajoutée à la collection {info['symbol']} → {to or format_address(kp.address)}\n"
+          f"  numéro attendu : n° {info['minted'] + 1} (le bloc le confirme)\n"
+          + (f"  empreinte : {mark.hex()}\n" if any(mark) else "") + f"transaction {tx_hash}")
+
+
+def nft_send_cmd(rpc: str, key_path: str, collection: str, number: int, to: str) -> None:
+    kp = _load_key(key_path)
+    info = _rpc(rpc, f"/collection/{collection}/{number}")["collection"]
+    try:
+        dest = parse_address(to)
+    except ValueError as e:
+        raise SystemExit(f"adresse du destinataire refusée : {_fr(e)}")
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    tx = nft_transfer(kp, bytes.fromhex(info["id"]), number, dest, account["pending_nonce"], fee,
+                      chain_id)
+    print(f"envoyé : {info['symbol']} n° {number} → {to}\ntransaction {_submit(rpc, tx)}")
+
+
+def nft_burn_cmd(rpc: str, key_path: str, collection: str, number: int) -> None:
+    kp = _load_key(key_path)
+    info = _rpc(rpc, f"/collection/{collection}/{number}")["collection"]
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    tx = nft_burn(kp, bytes.fromhex(info["id"]), number, account["pending_nonce"], fee, chain_id)
+    print(f"détruit : {info['symbol']} n° {number}, pour toujours\ntransaction {_submit(rpc, tx)}")
+
+
+def collection_close_cmd(rpc: str, key_path: str, collection: str) -> None:
+    kp = _load_key(key_path)
+    info = _rpc(rpc, f"/collection/{collection}")
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    tx = collection_close(kp, bytes.fromhex(info["id"]), account["pending_nonce"], fee, chain_id)
+    tx_hash = _submit(rpc, tx)
+    print(f"collection {info['symbol']} fermée : plus aucune pièce ne pourra y être ajoutée. "
+          f"C'est définitif.\ntransaction {tx_hash}")
+
+
+def collection_show(rpc: str, collection: str, number: int | None) -> None:
+    if number is not None:
+        r = _rpc(rpc, f"/collection/{collection}/{number}")
+        info = r["collection"]
+        print(f"pièce {info['symbol']} n° {r['number']}\n  propriétaire : {r['owner']}"
+              + (f"\n  libellé : {r['label']}" if r["label"] else "")
+              + (f"\n  empreinte : {r['digest']}" if int(r["digest"], 16) else ""))
+    else:
+        info = _rpc(rpc, f"/collection/{collection}")
+    print(f"collection {info['symbol']} — {info['name']}\n  identifiant : {info['id']}\n"
+          f"  pièces existantes : {info['pieces']} (créées en tout : {info['minted']})\n"
+          f"  état : {'ouverte' if info['open'] else 'fermée (plus aucune pièce ajoutée)'}\n"
+          f"  créée par : {info['creator']} (bloc {info['created_height']})")
+
+
 def token_show(rpc: str, token: str, address: str | None) -> None:
     if address:
         r = _rpc(rpc, f"/token/{token}/{address}")
@@ -1505,6 +1620,35 @@ def main() -> None:
     ts.add_argument("--token", required=True, help="identifiant du jeton (64 caractères)")
     ts.add_argument("--to", required=True)
     ts.add_argument("--amount", required=True)
+    cc = sub.add_parser("collection-create", help="crée une collection de pièces uniques (NFT) ; 100 REGAM détruits")
+    cc.add_argument("--rpc", default=DEFAULT_RPC)
+    cc.add_argument("--key", required=True)
+    cc.add_argument("--symbol", required=True, help="1 à 12 lettres capitales ou chiffres")
+    cc.add_argument("--name", required=True, help="nom de la collection, 48 octets au plus")
+    nm = sub.add_parser("nft-mint", help="ajoute une pièce à une collection (créateur seulement)")
+    nm.add_argument("--rpc", default=DEFAULT_RPC)
+    nm.add_argument("--key", required=True)
+    nm.add_argument("--collection", required=True, help="identifiant de la collection (64 caractères)")
+    nm.add_argument("--to", help="propriétaire de la pièce (par défaut : le créateur)")
+    nm.add_argument("--label", default="", help="titre, référence ou lien, 96 octets au plus")
+    nm.add_argument("--digest", help="empreinte d'un document, 64 caractères hexadécimaux")
+    nm.add_argument("--file", help="fichier dont l'empreinte SHA-256 est inscrite dans la pièce")
+    ns = sub.add_parser("nft-send", help="donne une pièce à une autre adresse (propriétaire seulement)")
+    nb = sub.add_parser("nft-burn", help="détruit une pièce pour toujours (propriétaire seulement)")
+    for q in (ns, nb):
+        q.add_argument("--rpc", default=DEFAULT_RPC)
+        q.add_argument("--key", required=True)
+        q.add_argument("--collection", required=True, help="identifiant de la collection (64 caractères)")
+        q.add_argument("--number", type=int, required=True, help="numéro de la pièce")
+    ns.add_argument("--to", required=True)
+    ccl = sub.add_parser("collection-close", help="ferme pour toujours une collection (créateur seulement)")
+    ccl.add_argument("--rpc", default=DEFAULT_RPC)
+    ccl.add_argument("--key", required=True)
+    ccl.add_argument("--collection", required=True)
+    cs = sub.add_parser("collection", help="une collection, ou l'une de ses pièces")
+    cs.add_argument("--rpc", default=DEFAULT_RPC)
+    cs.add_argument("--collection", required=True)
+    cs.add_argument("--number", type=int)
     tk = sub.add_parser("token", help="un jeton natif, ou ce qu'une adresse en détient")
     tk.add_argument("--rpc", default=DEFAULT_RPC)
     tk.add_argument("--token", required=True)
@@ -1558,6 +1702,18 @@ def main() -> None:
     elif args.cmd == "token-create":
         token_create_cmd(args.rpc, args.key, args.symbol, args.name, args.supply, args.decimals,
                          args.open)
+    elif args.cmd == "collection-create":
+        collection_create_cmd(args.rpc, args.key, args.symbol, args.name)
+    elif args.cmd == "nft-mint":
+        nft_mint_cmd(args.rpc, args.key, args.collection, args.to, args.label, args.digest, args.file)
+    elif args.cmd == "nft-send":
+        nft_send_cmd(args.rpc, args.key, args.collection, args.number, args.to)
+    elif args.cmd == "nft-burn":
+        nft_burn_cmd(args.rpc, args.key, args.collection, args.number)
+    elif args.cmd == "collection-close":
+        collection_close_cmd(args.rpc, args.key, args.collection)
+    elif args.cmd == "collection":
+        collection_show(args.rpc, args.collection, args.number)
     elif args.cmd == "token-mint":
         token_mint_cmd(args.rpc, args.key, args.token, args.to, args.amount)
     elif args.cmd == "token-burn":

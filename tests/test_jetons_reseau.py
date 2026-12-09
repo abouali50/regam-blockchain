@@ -96,3 +96,57 @@ def test_emettre_puis_fermer_un_jeton_ouvert_en_ligne_de_commande(tmp_path, proc
                     check=False)
     assert refused.returncode != 0 and "émission de ce jeton est fermée" in refused.stdout + refused.stderr
     assert json.loads(get(rpc, f"/token/{tid}")[2])["supply"] == "1500"
+
+
+def test_une_collection_et_ses_pieces_en_ligne_de_commande(tmp_path, procs):
+    net = str(tmp_path / "net")
+    base = free_base_port(10)
+    regam("init", "--dir", net, "--base-port", str(base), "--block-time-ms", "300")
+    for i in range(1, 5):
+        start_node(procs, os.path.join(net, f"node{i}"))
+    rpc = base + 1
+    url = f"http://127.0.0.1:{rpc}"
+    wait_for(lambda: json.loads(get(rpc, "/status")[2])["height"] >= 2, timeout=60)
+    faucet = os.path.join(net, "faucet.json")
+    me = json.load(open(faucet))["address"]
+
+    out = regam("collection-create", "--rpc", url, "--key", faucet, "--symbol", "actes",
+                "--name", "Actes de test").stdout
+    assert "collection créée : ACTES" in out and "100 REGAM" in out
+    cid = re.search(r"identifiant de la collection : ([0-9a-f]{64})", out).group(1)
+    wait_for(lambda: get(rpc, f"/collection/{cid}")[0] == 200, timeout=60)
+
+    doc = tmp_path / "acte.pdf"
+    doc.write_bytes(b"un document de test")
+    import hashlib
+    mark = hashlib.sha256(b"un document de test").hexdigest()
+    out = regam("nft-mint", "--rpc", url, "--key", faucet, "--collection", cid,
+                "--label", "Acte n° 1", "--file", str(doc)).stdout
+    assert "numéro attendu : n° 1" in out and mark in out
+    wait_for(lambda: get(rpc, f"/collection/{cid}/1")[0] == 200, timeout=60)
+    piece = json.loads(get(rpc, f"/collection/{cid}/1")[2])
+    assert (piece["owner"], piece["label"], piece["digest"], piece["number"]) == (me, "Acte n° 1", mark, 1)
+    assert piece["collection"]["pieces"] == 1 and piece["collection"]["open"] is True
+
+    friend = format_address(KeyPair.generate().address)
+    out = regam("nft-send", "--rpc", url, "--key", faucet, "--collection", cid, "--number", "1",
+                "--to", friend).stdout
+    assert "envoyé : ACTES n° 1" in out
+    wait_for(lambda: json.loads(get(rpc, f"/collection/{cid}/1")[2])["owner"] == friend, timeout=60)
+    shown = regam("collection", "--rpc", url, "--collection", cid, "--number", "1").stdout
+    assert friend in shown and "Acte n° 1" in shown and mark in shown
+    hist = json.loads(get(rpc, f"/history/{friend}")[2])["txs"]
+    assert hist and (hist[0]["kind"], hist[0]["collection"], hist[0]["piece"]) == (12, cid, 1)
+
+    # the piece now belongs to the friend: its former owner can no longer destroy it
+    refused = regam("nft-burn", "--rpc", url, "--key", faucet, "--collection", cid, "--number", "1",
+                    check=False)
+    assert refused.returncode != 0 and "seul le propriétaire" in refused.stdout + refused.stderr
+
+    out = regam("collection-close", "--rpc", url, "--key", faucet, "--collection", cid).stdout
+    assert "fermée" in out and "définitif" in out
+    wait_for(lambda: json.loads(get(rpc, f"/collection/{cid}")[2])["open"] is False, timeout=60)
+    refused = regam("nft-mint", "--rpc", url, "--key", faucet, "--collection", cid, check=False)
+    assert refused.returncode != 0 and "collection est fermée" in refused.stdout + refused.stderr
+    assert "fermée" in regam("collection", "--rpc", url, "--collection", cid).stdout
+    assert get(rpc, f"/collection/{cid}/2")[0] == 404 and get(rpc, "/collection/xyz")[0] == 404

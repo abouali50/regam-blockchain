@@ -20,7 +20,12 @@ Kinds:
   TOKEN_MINT      the creator of an open token issues `amount` new units to `to`.
   TOKEN_BURN      the sender destroys `amount` units it holds of the token.
   TOKEN_CLOSE     the creator of an open token closes its issue, for good.
-The token kinds exist only where the rule TOKENS is active (upgrades.py):
+  COLLECTION_CREATE  creates a collection of unique pieces (nfts.py); the payload names it.
+  NFT_MINT           the creator of an open collection adds a piece, owned by `to`.
+  NFT_TRANSFER       the owner of a piece gives it to `to`.
+  NFT_BURN           the owner of a piece destroys it.
+  COLLECTION_CLOSE   the creator closes the collection, for good: no piece is added.
+The token and collection kinds exist only where the rule TOKENS is active (upgrades.py):
 elsewhere they are unknown transactions.
 """
 from __future__ import annotations
@@ -31,7 +36,10 @@ from .crypto import ADDR_LEN, HASH_LEN, PUB_LEN, SIG_LEN, ZERO_ADDR, KeyPair, ad
 TRANSFER, STAKE, UNSTAKE, TICKET = 1, 2, 3, 4
 TOKEN_CREATE, TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN, TOKEN_CLOSE = 5, 6, 7, 8, 9
 KINDS = (TRANSFER, STAKE, UNSTAKE, TICKET)
+COLLECTION_CREATE, NFT_MINT, NFT_TRANSFER, NFT_BURN, COLLECTION_CLOSE = 10, 11, 12, 13, 14
 TOKEN_KINDS = (TOKEN_CREATE, TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN, TOKEN_CLOSE)
+NFT_KINDS = (COLLECTION_CREATE, NFT_MINT, NFT_TRANSFER, NFT_BURN, COLLECTION_CLOSE)
+ASSET_KINDS = TOKEN_KINDS + NFT_KINDS
 PUBLIC, HIDDEN = 0, 1          # payload_type: readable by all, or encrypted (Hidden Mode)
 U64 = 1 << 64
 
@@ -108,7 +116,7 @@ class Transaction:
         """Checks that need no chain state. Raises TxError. `tokens` says whether the
         rule TOKENS applies at the height the transaction is checked for: without it
         the token kinds are unknown, as they were before the rule existed."""
-        if self.kind not in KINDS and not (tokens and self.kind in TOKEN_KINDS):
+        if self.kind not in KINDS and not (tokens and self.kind in ASSET_KINDS):
             raise TxError("unknown transaction kind")
         if len(self.sender_pub) != PUB_LEN or len(self.to) != ADDR_LEN:
             raise TxError("malformed key or address")
@@ -127,6 +135,25 @@ class Transaction:
                 raise TxError("a ticket carries no recipient and no amount")
             if self.payload_type != PUBLIC or len(self.payload) != 17 or self.payload[16] > 1:
                 raise TxError("malformed ticket")
+            return
+        if self.kind in NFT_KINDS:
+            from .nfts import NftError, parse_collection, parse_piece, split_piece_id
+            if self.amount != 0 or self.payload_type != PUBLIC:
+                raise TxError("a collection or piece transaction is public and carries no amount")
+            if (self.to == ZERO_ADDR) != (self.kind not in (NFT_MINT, NFT_TRANSFER)):
+                raise TxError("adding or giving a piece names a recipient, and nothing else does")
+            try:
+                if self.kind == COLLECTION_CREATE:
+                    parse_collection(self.payload)
+                elif self.kind == NFT_MINT:
+                    parse_piece(self.payload)
+                elif self.kind == COLLECTION_CLOSE:
+                    if len(self.payload) != HASH_LEN:
+                        raise NftError("closing a collection names its id")
+                else:
+                    split_piece_id(self.payload)
+            except NftError as e:
+                raise TxError(str(e)) from e
             return
         if self.kind in TOKEN_KINDS:
             from .tokens import TokenError, parse_create
@@ -226,3 +253,37 @@ def token_burn(kp: KeyPair, token: bytes, amount: int, nonce: int, fee: int,
 def token_close(kp: KeyPair, token: bytes, nonce: int, fee: int, chain_id: int) -> Transaction:
     return Transaction(chain_id, TOKEN_CLOSE, kp.public, nonce, ZERO_ADDR, 0, fee, PUBLIC,
                        token).sign(kp)
+
+
+def collection_create(kp: KeyPair, symbol: str, name: str, nonce: int, fee: int,
+                      chain_id: int) -> Transaction:
+    from .nfts import collection_payload
+    return Transaction(chain_id, COLLECTION_CREATE, kp.public, nonce, ZERO_ADDR, 0, fee, PUBLIC,
+                       collection_payload(symbol, name)).sign(kp)
+
+
+def nft_mint(kp: KeyPair, collection: bytes, to: bytes, nonce: int, fee: int, chain_id: int,
+             digest: bytes = bytes(HASH_LEN), label: str = "") -> Transaction:
+    from .nfts import piece_payload
+    return Transaction(chain_id, NFT_MINT, kp.public, nonce, to, 0, fee, PUBLIC,
+                       piece_payload(collection, digest, label)).sign(kp)
+
+
+def nft_transfer(kp: KeyPair, collection: bytes, number: int, to: bytes, nonce: int, fee: int,
+                 chain_id: int) -> Transaction:
+    from .nfts import piece_id
+    return Transaction(chain_id, NFT_TRANSFER, kp.public, nonce, to, 0, fee, PUBLIC,
+                       piece_id(collection, number)).sign(kp)
+
+
+def nft_burn(kp: KeyPair, collection: bytes, number: int, nonce: int, fee: int,
+             chain_id: int) -> Transaction:
+    from .nfts import piece_id
+    return Transaction(chain_id, NFT_BURN, kp.public, nonce, ZERO_ADDR, 0, fee, PUBLIC,
+                       piece_id(collection, number)).sign(kp)
+
+
+def collection_close(kp: KeyPair, collection: bytes, nonce: int, fee: int,
+                     chain_id: int) -> Transaction:
+    return Transaction(chain_id, COLLECTION_CLOSE, kp.public, nonce, ZERO_ADDR, 0, fee, PUBLIC,
+                       collection).sign(kp)

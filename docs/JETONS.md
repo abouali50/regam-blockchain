@@ -23,6 +23,10 @@ chaque nœud, et les jetons sont inscrits dans la racine d'état comme les compt
 | Qui peut émettre | le créateur du jeton, lui seul, et seulement si le jeton est ouvert |
 | Fermer l'émission | possible à tout moment par le créateur ; définitif, sans retour |
 | Destruction d'un jeton | chaque détenteur peut détruire ce qu'il détient, jamais ce que détient un autre |
+| Frais d'une collection | 100 REGAM détruits à la création, comme pour un jeton ; ajouter une pièce ne coûte que les frais du bloc |
+| Qui ajoute des pièces | le créateur de la collection, lui seul, tant qu'il ne l'a pas fermée (fermeture définitive) |
+| Contenu d'une pièce | une empreinte de document (32 octets) et un libellé (96 octets), écrits une fois, jamais modifiés |
+| Reprise d'une pièce | impossible : une fois donnée, le créateur n'a plus aucun droit sur elle |
 
 ## Étape 1 (faite, sur la branche `fonction/jetons-natifs`)
 
@@ -65,6 +69,37 @@ regam token-close  --key ma-cle.json --token <identifiant>
 
 `GET /token/<identifiant>` indique `"open": true` ou `false`.
 
+## Étape 3 (faite, sur la branche `fonction/jetons-natifs`)
+
+Une **collection** est une série numérotée de **pièces uniques** (NFT). Chaque pièce a un
+seul propriétaire à la fois.
+
+- `COLLECTION_CREATE` : crée une collection (symbole, nom). 100 REGAM détruits.
+- `NFT_MINT` : le créateur ajoute une pièce et désigne son propriétaire. Les pièces sont
+  numérotées 1, 2, 3… dans l'ordre ; le numéro d'une pièce détruite n'est jamais redonné.
+- `NFT_TRANSFER` : le propriétaire donne sa pièce à une autre adresse.
+- `NFT_BURN` : le propriétaire détruit sa pièce. Personne d'autre ne le peut, pas même le
+  créateur de la collection.
+- `COLLECTION_CLOSE` : le créateur ferme la collection, pour toujours.
+
+Une pièce peut porter l'**empreinte d'un document** (SHA-256 d'un fichier gardé ailleurs)
+et un libellé. Celui qui détient le document peut vérifier qu'il correspond à la pièce :
+c'est la base d'une certification de documents (acte, diplôme, titre).
+
+```
+regam collection-create --key ma-cle.json --symbol ACTES --name "Actes de test"
+regam nft-mint          --key ma-cle.json --collection <identifiant> --to RG… --label "Acte n° 1" --file acte.pdf
+regam nft-send          --key ma-cle.json --collection <identifiant> --number 1 --to RG…
+regam nft-burn          --key ma-cle.json --collection <identifiant> --number 1
+regam collection-close  --key ma-cle.json --collection <identifiant>
+regam collection        --collection <identifiant> [--number 1]
+```
+
+RPC : `GET /collection/<identifiant>` et `GET /collection/<identifiant>/<numéro>`.
+
+Limite connue, pour l'étape 4 : la chaîne ne tient pas la liste des pièces d'une adresse.
+Le portefeuille la construira à partir de l'historique.
+
 ## Activation
 
 La règle `TOKENS` (`regam/upgrades.py`) n'est **pas** active sur le mainnet : tant qu'une
@@ -74,6 +109,5 @@ premier bloc.
 
 ## Suite
 
-3. Collections et NFT (`COLLECTION_CREATE`, `NFT_MINT`, `NFT_TRANSFER`, destruction).
 4. Portefeuille et explorateur : voir, envoyer, créer.
 5. Relecture de sécurité, rejeu complet du mainnet, puis choix de la hauteur d'activation.

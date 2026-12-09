@@ -13,8 +13,9 @@ from . import polw
 from .shard import shard_of
 from .state import mandate_backing
 from .upgrades import MANDATE_LOCK
-from . import tokens
-from .transaction import (STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_KINDS,
+from . import nfts, tokens
+from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_MINT,
+                          NFT_TRANSFER, STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_KINDS,
                           TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
                           Transaction, TxError)
 from .upgrades import TOKENS
@@ -125,6 +126,8 @@ class Mempool:
                 if tokens.balance_of(chain.state, tx.payload, sender,
                                      committed=True) < tx.amount + queued:
                     raise MempoolError("insufficient token balance")
+        if tx.kind in NFT_KINDS and tx.kind != COLLECTION_CREATE:
+            self._check_piece(tx, sender, others)
         if tx.kind == UNSTAKE and \
                 acc.stake < tx.amount + sum(t.amount for t in others if t.kind == UNSTAKE):
             raise MempoolError("insufficient deposit")
@@ -182,6 +185,30 @@ class Mempool:
         self._born[(sender, tx.nonce)] = height
         if tx.kind == TICKET:
             self.tickets[sender] = tx.nonce
+
+    def _check_piece(self, tx: Transaction, sender: bytes, others: list) -> None:
+        """What a block would refuse for a collection or a piece, seen from the last
+        final block and from what this sender already has waiting."""
+        state = self.chain.state
+        cid = tx.payload[:32]
+        collection = nfts.get_collection(state, cid, committed=True)
+        if collection is None:
+            raise MempoolError("unknown collection")
+        if tx.kind in (NFT_MINT, COLLECTION_CLOSE):
+            if collection.creator != sender:
+                raise MempoolError("only the creator of a collection may add a piece or close it")
+            if not collection.open or any(
+                    t.kind == COLLECTION_CLOSE and t.payload == cid for t in others):
+                raise MempoolError("this collection is closed")
+            return
+        number = int.from_bytes(tx.payload[32:], "big")
+        piece = nfts.get_piece(state, cid, number, committed=True)
+        if piece is None:
+            raise MempoolError("unknown piece")
+        if piece.owner != sender:
+            raise MempoolError("only the owner of a piece may give it or destroy it")
+        if any(t.kind in (NFT_TRANSFER, NFT_BURN) and t.payload == tx.payload for t in others):
+            raise MempoolError("this piece is already being given or destroyed")
 
     def _stuck(self, sender: bytes, queue: dict) -> list[int]:
         """Nonces of `sender` that wait behind a missing one."""
@@ -253,4 +280,6 @@ def _cost(tx: Transaction) -> int:
     """The most a transaction can take from the spendable balance."""
     if tx.kind == TOKEN_CREATE:
         return tx.fee + tokens.TOKEN_CREATE_FEE
+    if tx.kind == COLLECTION_CREATE:
+        return tx.fee + nfts.COLLECTION_CREATE_FEE
     return tx.fee + (tx.amount if tx.kind in (TRANSFER, STAKE) else 0)

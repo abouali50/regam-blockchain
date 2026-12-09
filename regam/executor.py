@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from .shard import shard_of
 from .state import State, apply_tx
-from . import tokens
-from .transaction import (TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
+from . import nfts, tokens
+from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, NFT_BURN, NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
                           TRANSFER, Transaction)
 
 
@@ -42,6 +42,17 @@ def touched(tx: Transaction, shard_count: int = 1, shard_id: int = 0) -> tuple:
         return (tx.sender, tokens.token_key(tx.payload), tokens.balance_key(tx.payload, tx.sender))
     if tx.kind == TOKEN_CLOSE:
         return (tx.sender, tokens.token_key(tx.payload))
+    if tx.kind == COLLECTION_CREATE:
+        return (tx.sender, nfts.collection_key(nfts.collection_id(tx.sender, tx.nonce)))
+    # A new piece takes the next number of its collection: two additions to the same
+    # collection never share a wave, and the record of the collection stands for the
+    # piece whose number is not known before the one ahead has run.
+    if tx.kind in (NFT_MINT, COLLECTION_CLOSE):
+        return (tx.sender, nfts.collection_key(tx.payload[:32]))
+    # Giving or destroying a piece waits for the collection too: the piece may have
+    # been added earlier in the same block.
+    if tx.kind in (NFT_TRANSFER, NFT_BURN):
+        return (tx.sender, nfts.collection_key(tx.payload[:32]), tx.payload)
     return (tx.sender,)
 
 

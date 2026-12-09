@@ -25,9 +25,10 @@ from .config import block_reward, epoch_of, fee_burn, is_epoch_start
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
 from .upgrades import MANDATE_LOCK, TOKENS
-from . import tokens
-from .transaction import (STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_KINDS,
-                          TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
+from . import nfts, tokens
+from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_MINT,
+                          NFT_TRANSFER, STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE,
+                          TOKEN_KINDS, TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
                           Transaction, TxError)
 
 TREE_DEPTH = 16
@@ -681,6 +682,44 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
                     raise TxError("the token would exceed the largest supply")
             elif tokens.balance_of(state, tid, sender) < tx.amount:
                 raise TxError("insufficient token balance")
+    elif kind in NFT_KINDS and state.rule(TOKENS, height):
+        if shards > 1:
+            raise TxError("collections are not available on a network with several shards")
+        try:
+            if kind == COLLECTION_CREATE:
+                if spendable < fee + nfts.COLLECTION_CREATE_FEE:
+                    raise TxError("insufficient balance for the creation fee")
+                symbol, name = nfts.parse_collection(tx.payload)
+                cid = nfts.collection_id(sender, tx.nonce)
+                if state.record(nfts.collection_key(cid)) is not None:
+                    raise TxError("this collection already exists")
+            else:
+                if spendable < fee:
+                    raise TxError("insufficient balance for fee")
+                if kind == NFT_MINT:
+                    cid, digest, label = nfts.parse_piece(tx.payload)
+                elif kind == COLLECTION_CLOSE:
+                    cid = tx.payload
+                else:
+                    cid, number = nfts.split_piece_id(tx.payload)
+                collection = nfts.get_collection(state, cid)
+                if collection is None:
+                    raise TxError("unknown collection")
+                if kind in (NFT_MINT, COLLECTION_CLOSE):
+                    if collection.creator != sender:
+                        raise TxError("only the creator of a collection may add a piece or close it")
+                    if not collection.open:
+                        raise TxError("this collection is closed")
+                    if collection.minted >= nfts.MAX_PIECES:
+                        raise TxError("this collection is full")
+                else:
+                    piece = nfts.get_piece(state, cid, number)
+                    if piece is None:
+                        raise TxError("unknown piece")
+                    if piece.owner != sender:
+                        raise TxError("only the owner of a piece may give it or destroy it")
+        except nfts.NftError as e:
+            raise TxError(str(e)) from e
     else:
         raise TxError("unknown transaction kind")
 
@@ -727,6 +766,30 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
         a.balance -= fee
         token.open = False
         tokens.put_token(state, tid, token)
+    elif kind == COLLECTION_CREATE:
+        # Same burned fee as a token; the collection starts open and empty.
+        a.balance -= fee + nfts.COLLECTION_CREATE_FEE
+        state.burn(nfts.COLLECTION_CREATE_FEE)
+        nfts.put_collection(state, cid, nfts.Collection(sender, symbol, name, height))
+    elif kind == NFT_MINT:
+        a.balance -= fee
+        collection.minted += 1            # the number of the new piece, never given again
+        collection.live += 1
+        nfts.put_collection(state, cid, collection)
+        nfts.put_piece(state, cid, collection.minted, nfts.Piece(tx.to, digest, label))
+    elif kind == NFT_TRANSFER:
+        a.balance -= fee
+        piece.owner = tx.to
+        nfts.put_piece(state, cid, number, piece)
+    elif kind == NFT_BURN:
+        a.balance -= fee
+        collection.live -= 1
+        nfts.put_collection(state, cid, collection)
+        nfts.put_piece(state, cid, number, None)
+    elif kind == COLLECTION_CLOSE:
+        a.balance -= fee
+        collection.open = False
+        nfts.put_collection(state, cid, collection)
     else:
         a.balance -= fee
         a.ticket_epoch = epoch
