@@ -74,11 +74,32 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page.wait_for_selector("text=− 12,5 REGAM")
         page.wait_for_selector("text=Reçu")                  # the 2 000 REGAM of the faucet
 
+        # mining needs the deposit first, and says so (the miner in the page, 9 December)
+        page.click("button:text-is('Miner')")
+        page.click("text=Miner le ticket de cette heure")
+        page.wait_for_selector("text=il faut d’abord bloquer 1 000 REGAM")
+
         page.click("button:text-is('Dépôt')")
         page.fill("input[placeholder='1 000']", "1000")
         page.click("button:text-is('Bloquer')")
         page.wait_for_selector("text=Transmise au réseau")
         wait_for(lambda: int(account(address)["deposit"]) == 1000 * 10**9, timeout=60)
+
+        # the puzzle solved and the ticket signed in the browser, accepted by the chain;
+        # a second ticket in the same epoch is not sent. Epochs are short here, so
+        # the ticket is looked for in the blocks, not in the account of the moment.
+        def tickets_of(addr):
+            top = json.loads(get(rpc, "/status")[2])["height"]
+            return sum(1 for h in range(1, top + 1)
+                       for tx in json.loads(get(rpc, f"/h/{h}")[2])["txs"]
+                       if tx["kind"] == 4 and tx["from"] == addr)
+        page.click("button:text-is('Miner')")
+        page.click("text=Miner le ticket de cette heure")
+        page.wait_for_selector("text=Ticket envoyé pour l’époque", timeout=120_000)
+        wait_for(lambda: tickets_of(address) >= 1, timeout=60)
+        assert page.evaluate("autoMine") is False
+        page.check("input[type=checkbox]")
+        assert page.evaluate("autoMine") is True
 
         # a typo in an address is caught before anything is signed
         page.click("button:text-is('Envoyer')")
@@ -113,5 +134,6 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page.keyboard.press("Shift")
         page.wait_for_selector("button:text-is('Ouvrir')")
         assert page.evaluate("wallet === null")
+        assert page.evaluate("autoMine") is False        # a locked wallet mines nothing
         browser.close()
     assert not errors

@@ -61,8 +61,9 @@ button:disabled { opacity:.5; cursor:default; }
 .seed { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin:12px 0; }
 .seed span { font-family:ui-monospace,Menlo,monospace; font-size:16px; text-align:center; padding:6px 0;
              border:1px solid var(--line); border-radius:8px; }
-.tabs { display:flex; gap:6px; margin-top:16px; }
-.tabs button { flex:1; margin:0; background:transparent; color:var(--muted); border:1px solid var(--line); }
+.tabs { display:flex; flex-wrap:wrap; gap:6px; margin-top:16px; }
+.tabs button { flex:1 0 auto; margin:0; padding-left:10px; padding-right:10px; background:transparent; color:var(--muted); border:1px solid var(--line); }
+input[type=checkbox] { width:auto; margin-right:8px; vertical-align:middle; }
 .tabs button.on { background:var(--accent); color:var(--bg); }
 .hidden { display:none; }
 .check { display:flex; gap:10px; align-items:flex-start; margin-top:12px; font-size:14px; }
@@ -84,7 +85,7 @@ Si tu perds à la fois ce navigateur et ta copie papier de la clé, tes REGAM so
 <script>
 "use strict";
 const UNIT = 1000000000n, ALG = 0x01, STORE = 'regam-portefeuille-v1', ITER = 600000;
-const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3};
+const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3, TICKET: 4};
 const enc = new TextEncoder();
 const $ = id => document.getElementById(id);
 let wallet = null;        // {seed, pub, sk, address} once unlocked; only in memory
@@ -342,7 +343,7 @@ function home() {
   const facts = el('div', {class: 'grid'});
   const panel = el('div');
   const tabs = el('div', {class: 'tabs'});
-  const views = {'Envoyer': sendView, 'Historique': historyView, 'Dépôt': stakeView, 'Ma clé': keyView};
+  const views = {'Envoyer': sendView, 'Historique': historyView, 'Dépôt': stakeView, 'Miner': mineView, 'Ma clé': keyView};
   const show = name => {
     for (const b of tabs.children) b.className = b.textContent === name ? 'on' : '';
     panel.textContent = ''; panel.append(views[name]());
@@ -384,6 +385,7 @@ function expired() {
 function lockNow() {
   session += 1;                       // whatever was prepared before is void
   clearInterval(lockTimer);
+  autoMine = false;                   // a locked wallet mines nothing: the choice is made again
   if (!wallet) return;
   if (wallet.sk && wallet.sk.fill) wallet.sk.fill(0);
   if (wallet.seed && wallet.seed.fill) wallet.seed.fill(0);
@@ -485,6 +487,91 @@ function stakeView() {
     el('p', {class: 'muted'}, 'Un dépôt d’au moins 1 000 REGAM permet de miner (logiciel « regam mineur ») ' +
        'et, pour un validateur, de siéger au comité. Les REGAM restent à toi.'),
     el('label', {}, 'Montant (REGAM)'), val, box, el('div', {class: 'row'}, lock, free));
+}
+
+// ------------------------------------------------------------------- mining
+// The light miner, in the page: the same puzzle as the « regam mineur » program
+// (regam/polw.py), one ticket per identity and per epoch. A phone can do it: the
+// puzzle is fixed and small, a faster machine earns nothing more.
+const MINE_WHY = {
+  'a deposit of at least the minimum is required': 'il faut d’abord bloquer 1 000 REGAM (onglet « Dépôt »)',
+  'this identity already has its ticket for the epoch': 'le ticket de cette heure est déjà envoyé',
+  'identity barred after a double vote': 'cette identité est écartée',
+};
+let mining = false, autoMine = false, mineTimer = null;
+async function solvePuzzle(info, progress) {
+  const seed = unhex(info.seed), salt = new TextEncoder().encode('regam/polw/1');
+  const bits = info.puzzle.bits;
+  for (let n = 0; ; n++) {
+    if (!wallet) throw new Error('portefeuille verrouillé, minage arrêté');
+    const nonce = be(n, 8);
+    const d = await RegamPQ.puzzle(concat(seed, wallet.pub, nonce), salt, info.puzzle.log_n, info.puzzle.r);
+    let zero = 0;                       // leading zero bits of the digest
+    for (const byte of d) { if (byte === 0) { zero += 8; continue; } zero += Math.clz32(byte) - 24; break; }
+    progress(n + 1);
+    if (zero >= bits) return nonce;
+  }
+}
+async function mineOnce(box) {
+  if (mining) return false;
+  mining = true;
+  try {
+    if (!wallet || expired()) { lockNow(); throw new Error('portefeuille verrouillé, rien n’est signé'); }
+    let info = await api('/mining/' + wallet.address);
+    if (info.chain_id !== CHAIN_ID) throw new Error('la passerelle répond pour un autre réseau (' + info.chain_id + ')');
+    if (!info.can_mine) { say(box, MINE_WHY[info.reason] || info.reason, info.reason.indexOf('already') >= 0); return false; }
+    const epoch = info.epoch, t0 = Date.now();
+    const nonce = await solvePuzzle(info, n => say(box, 'Puzzle de l’époque ' + epoch + ' : essai ' + n + '…', true));
+    // Solving took a while: the counter, the fee and the epoch are read again
+    // right before signing, and a ticket for a finished epoch is not sent.
+    const opened = session;
+    info = await api('/mining/' + wallet.address);
+    if (info.epoch !== epoch) throw new Error('l’époque a changé pendant le calcul, recommence');
+    if (!info.can_mine) { say(box, MINE_WHY[info.reason] || info.reason, true); return false; }
+    const signing = concat(be(CHAIN_ID, 4), be(KINDS.TICKET, 1), wallet.pub, be(info.pending_nonce, 8),
+                           new Uint8Array(32), be(0, 8), be(info.fee, 8), be(0, 1),
+                           be(17, 4), be(epoch, 8), nonce, be(0, 1));
+    const r = await sendTx({signing, fee: info.fee, nonce: info.pending_nonce, session: opened});
+    say(box, 'Ticket envoyé pour l’époque ' + epoch + ' (puzzle résolu en ' +
+        Math.round((Date.now() - t0) / 1000) + ' s). La part du pool arrive à la fin de l’heure. Transaction ' +
+        r.hash.slice(0, 16) + '…', true);
+    return true;
+  } catch (e) { say(box, e.message, false); return false; }
+  finally { mining = false; }
+}
+function mineView() {
+  const box = el('div'), state = el('p', {class: 'muted'}, '…');
+  const go = el('button', {on: {click: async () => { go.disabled = true; await mineOnce(box); go.disabled = false; show(); }}},
+                'Miner le ticket de cette heure');
+  const auto = el('input', {type: 'checkbox'});
+  auto.checked = autoMine;
+  const show = async () => {
+    try {
+      const i = await api('/mining/' + wallet.address);
+      const left = Math.max(0, i.epoch_ends_at - i.height);
+      state.textContent = 'Époque ' + i.epoch + ' · encore ' + left + ' blocs (environ ' +
+        Math.round(left * 2 / 60) + ' min) · ' + (i.can_mine ? 'ticket à miner' : (MINE_WHY[i.reason] || i.reason));
+    } catch (e) { state.textContent = 'réseau injoignable'; }
+  };
+  // Automatic mode: while this page stays open AND visible, the ticket of each
+  // epoch is mined by itself. It is the reader's explicit choice to keep the
+  // wallet open meanwhile: the idle lock is held back, the hidden-tab lock is not.
+  clearInterval(mineTimer);
+  mineTimer = setInterval(async () => {
+    if (!wallet) { clearInterval(mineTimer); return; }
+    if (!autoMine || document.hidden || mining) return;
+    lastUse = Date.now();
+    try { const i = await api('/mining/' + wallet.address); if (i.can_mine) { await mineOnce(box); show(); } } catch (e) {}
+  }, 30000);
+  auto.addEventListener('change', () => { autoMine = auto.checked; });
+  show();
+  return el('div', {}, el('h2', {}, 'Miner'),
+    el('p', {class: 'muted'}, 'Un ticket par heure et par identité : le puzzle prend quelques secondes à une minute, ' +
+       'sur un téléphone comme sur un ordinateur. Il faut un dépôt de 1 000 REGAM (onglet « Dépôt »). ' +
+       'Le pool de l’heure est partagé à parts égales entre tous les tickets.'),
+    state, box, el('div', {class: 'row'}, go),
+    el('label', {}, auto, ' Miner tout seul à chaque heure tant que cette page reste ouverte et à l’écran ' +
+       '(le portefeuille reste alors déverrouillé)'));
 }
 
 function keyView() {

@@ -232,3 +232,16 @@ la base.
 ## Signaler une faille
 
 Écrire à contact@pay212.online, sans publier la faille avant sa correction.
+
+## Mineur dans la page du portefeuille (9 décembre 2026)
+
+L'onglet « Miner » de `/portefeuille` résout le puzzle de l'époque (scrypt, le même que
+`regam/polw.py`) et signe le ticket dans le navigateur. Rien ne change dans les règles de
+la chaîne : un ticket fait dans la page est vérifié comme celui du logiciel.
+
+- La clé ne quitte pas l'appareil ; le compteur, les frais et l'époque sont relus juste
+  avant la signature, et un ticket d'une époque finie n'est pas envoyé.
+- Le mode « Miner tout seul » est un choix explicite du lecteur : tant que la page est
+  ouverte **et à l'écran**, le verrou d'inactivité (5 minutes) est retenu. Le verrou de
+  l'onglet caché (2 minutes) reste, et un portefeuille verrouillé remet ce mode à zéro.
+

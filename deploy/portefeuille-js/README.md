@@ -1,7 +1,7 @@
 # Bibliothèque cryptographique du portefeuille
 
 Le portefeuille (page `/portefeuille` d'un nœud) signe dans le navigateur avec
-ML-DSA-65 et hache avec BLAKE2b, comme la chaîne. Il embarque `regam/vendor/regam_pq.js`,
+ML-DSA-65, hache avec BLAKE2b et résout le puzzle de minage avec scrypt, comme la chaîne. Il embarque `regam/vendor/regam_pq.js`,
 fait à partir de bibliothèques auditées et sous licence MIT (Paul Miller) :
 
 ```bash

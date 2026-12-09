@@ -45,6 +45,20 @@ Double-clique sur `regam-mineur` (ou tape `regam mineur`). La première fois il 
 Laisse la fenêtre ouverte : le mineur tourne tant qu'elle l'est. Une coupure d'Internet ne
 l'arrête pas, il attend et réessaie.
 
+## Miner depuis un téléphone (iPhone, Android) ou sans rien installer
+
+Le portefeuille en ligne sait miner : `https://blockchain.pay212.online/portefeuille`,
+onglet **Miner**. Il marche sur iPhone, Android et tout ordinateur, sans logiciel.
+
+1. Crée ton portefeuille dans la page (ou ouvre-le) et note ta clé sur papier.
+2. Reçois **1 000 REGAM et un peu plus** sur ton adresse, puis onglet **Dépôt** : bloque 1 000.
+3. Onglet **Miner** : appuie sur **Miner le ticket de cette heure**. Le puzzle prend de
+   quelques secondes à une minute ; le ticket part tout seul.
+4. Reviens une fois par heure, ou coche « Miner tout seul » et laisse la page ouverte et
+   à l'écran : un téléphone met en veille une page cachée, elle ne mine alors plus.
+
+La part du pool est la même qu'avec le logiciel : un ticket par heure et par identité.
+
 ## Sécurité
 
 - **Fais une copie de la clé du mineur** (`.regam/mineur.json`) : sans elle, les REGAM de
