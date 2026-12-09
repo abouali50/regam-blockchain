@@ -54,8 +54,10 @@ onglet **Miner**. Il marche sur iPhone, Android et tout ordinateur, sans logicie
 2. Reçois **1 000 REGAM et un peu plus** sur ton adresse, puis onglet **Dépôt** : bloque 1 000.
 3. Onglet **Miner** : appuie sur **Miner le ticket de cette heure**. Le puzzle prend de
    quelques secondes à une minute ; le ticket part tout seul.
-4. Reviens une fois par heure, ou coche « Miner tout seul » et laisse la page ouverte et
-   à l'écran : un téléphone met en veille une page cachée, elle ne mine alors plus.
+4. Reviens une fois par heure, ou coche « Miner tout seul » et laisse la page ouverte :
+   sur un ordinateur elle mine alors même cachée ; un téléphone, lui, met en veille une
+   page qui n'est plus à l'écran. Le choix est retenu : après ton mot de passe, le minage
+   reprend seul.
 
 La part du pool est la même qu'avec le logiciel : un ticket par heure et par identité.
 

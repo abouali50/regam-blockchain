@@ -241,7 +241,11 @@ la chaîne : un ticket fait dans la page est vérifié comme celui du logiciel.
 
 - La clé ne quitte pas l'appareil ; le compteur, les frais et l'époque sont relus juste
   avant la signature, et un ticket d'une époque finie n'est pas envoyé.
-- Le mode « Miner tout seul » est un choix explicite du lecteur : tant que la page est
-  ouverte **et à l'écran**, le verrou d'inactivité (5 minutes) est retenu. Le verrou de
-  l'onglet caché (2 minutes) reste, et un portefeuille verrouillé remet ce mode à zéro.
+- Le mode « Miner tout seul » est un choix explicite du lecteur, annoncé sous la case :
+  tant qu'il est coché, ni le verrou d'inactivité (5 minutes) ni celui de l'onglet caché
+  (2 minutes) ne s'appliquent, sinon le minage s'arrêterait dès que la page passe derrière
+  une autre fenêtre. Le portefeuille reste donc déverrouillé : à ne cocher que sur son
+  propre appareil. Sans cette case, les deux verrous sont inchangés.
+- Le choix est retenu dans le navigateur (aucune clé n'y est gardée en clair) : après le
+  mot de passe, le minage reprend seul. « Verrouiller » efface toujours la clé de la mémoire.
 

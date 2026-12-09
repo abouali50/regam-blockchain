@@ -334,6 +334,7 @@ function forget() {
 
 function home() {
   clearInterval(timer);
+  mineBox = mineBox || el('div');
   const addr = el('p', {class: 'mono'}, wallet.address);
   const copy = el('button', {class: 'light', on: {click: async () => {
     try { await navigator.clipboard.writeText(wallet.address); copy.textContent = 'Adresse copiée'; }
@@ -371,6 +372,7 @@ function home() {
   };
   refresh(); timer = setInterval(refresh, 5000);
   armAutoLock();
+  armAutoMine();
 }
 
 // A wallet left open locks itself: after 5 minutes without use, or 2 minutes
@@ -379,6 +381,9 @@ function home() {
 const IDLE_MS = 5 * 60 * 1000, HIDDEN_MS = 2 * 60 * 1000;
 let lastUse = Date.now(), hiddenSince = 0, lockTimer = null;
 function expired() {
+  // Automatic mining is the reader's explicit choice to keep this wallet open:
+  // while it is on, neither the idle lock nor the hidden-tab lock applies.
+  if (autoMine) return false;
   const now = Date.now();
   return now - lastUse > IDLE_MS || (hiddenSince > 0 && now - hiddenSince > HIDDEN_MS);
 }
@@ -405,7 +410,7 @@ for (const ev of ['pointerdown', 'keydown', 'touchstart']) document.addEventList
 }, true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenSince = Date.now();
-  else { if (hiddenSince && Date.now() - hiddenSince > HIDDEN_MS) lockNow(); hiddenSince = 0; }
+  else { if (!autoMine && hiddenSince && Date.now() - hiddenSince > HIDDEN_MS) lockNow(); hiddenSince = 0; }
 });
 
 async function confirmAndSend(box, button, text, kind, to, value) {
@@ -498,7 +503,27 @@ const MINE_WHY = {
   'this identity already has its ticket for the epoch': 'le ticket de cette heure est déjà envoyé',
   'identity barred after a double vote': 'cette identité est écartée',
 };
-let mining = false, autoMine = false, mineTimer = null;
+let mining = false, autoMine = false, mineTimer = null, mineBox = null;
+const AUTO_KEY = 'regam-minage-auto';
+function autoWanted() { try { return localStorage.getItem(AUTO_KEY) === '1'; } catch (e) { return false; } }
+function setAuto(on) {
+  autoMine = on;
+  try { if (on) localStorage.setItem(AUTO_KEY, '1'); else localStorage.removeItem(AUTO_KEY); } catch (e) {}
+}
+// Started at each unlock: while automatic mining is on, the ticket of each epoch
+// leaves by itself, whichever tab of the wallet is shown, visible or not.
+function armAutoMine() {
+  mineBox = el('div');
+  autoMine = autoWanted();
+  clearInterval(mineTimer);
+  const turn = async () => {
+    if (!wallet) { clearInterval(mineTimer); return; }
+    if (!autoMine || mining) return;
+    try { const i = await api('/mining/' + wallet.address); if (i.can_mine) await mineOnce(mineBox); } catch (e) {}
+  };
+  mineTimer = setInterval(turn, 30000);
+  setTimeout(turn, 2000);
+}
 async function solvePuzzle(info, progress) {
   const seed = unhex(info.seed), salt = new TextEncoder().encode('regam/polw/1');
   const bits = info.puzzle.bits;
@@ -540,7 +565,7 @@ async function mineOnce(box) {
   finally { mining = false; }
 }
 function mineView() {
-  const box = el('div'), state = el('p', {class: 'muted'}, '…');
+  const box = mineBox, state = el('p', {class: 'muted'}, '…');
   const go = el('button', {on: {click: async () => { go.disabled = true; await mineOnce(box); go.disabled = false; show(); }}},
                 'Miner le ticket de cette heure');
   const auto = el('input', {type: 'checkbox'});
@@ -553,25 +578,16 @@ function mineView() {
         Math.round(left * 2 / 60) + ' min) · ' + (i.can_mine ? 'ticket à miner' : (MINE_WHY[i.reason] || i.reason));
     } catch (e) { state.textContent = 'réseau injoignable'; }
   };
-  // Automatic mode: while this page stays open AND visible, the ticket of each
-  // epoch is mined by itself. It is the reader's explicit choice to keep the
-  // wallet open meanwhile: the idle lock is held back, the hidden-tab lock is not.
-  clearInterval(mineTimer);
-  mineTimer = setInterval(async () => {
-    if (!wallet) { clearInterval(mineTimer); return; }
-    if (!autoMine || document.hidden || mining) return;
-    lastUse = Date.now();
-    try { const i = await api('/mining/' + wallet.address); if (i.can_mine) { await mineOnce(box); show(); } } catch (e) {}
-  }, 30000);
-  auto.addEventListener('change', () => { autoMine = auto.checked; });
+  auto.addEventListener('change', () => { setAuto(auto.checked); });
   show();
   return el('div', {}, el('h2', {}, 'Miner'),
     el('p', {class: 'muted'}, 'Un ticket par heure et par identité : le puzzle prend quelques secondes à une minute, ' +
        'sur un téléphone comme sur un ordinateur. Il faut un dépôt de 1 000 REGAM (onglet « Dépôt »). ' +
        'Le pool de l’heure est partagé à parts égales entre tous les tickets.'),
     state, box, el('div', {class: 'row'}, go),
-    el('label', {}, auto, ' Miner tout seul à chaque heure tant que cette page reste ouverte et à l’écran ' +
-       '(le portefeuille reste alors déverrouillé)'));
+    el('label', {}, auto, ' Miner tout seul à chaque heure tant que cette page reste ouverte. ' +
+       'Le portefeuille reste alors déverrouillé, même caché : ne coche cette case que sur ton propre appareil. ' +
+       'Ce choix est retenu : après ton mot de passe, le minage reprend tout seul.'));
 }
 
 function keyView() {

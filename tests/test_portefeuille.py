@@ -88,11 +88,14 @@ def test_wallet_in_the_browser(tmp_path, procs):
         # the puzzle solved and the ticket signed in the browser, accepted by the chain;
         # a second ticket in the same epoch is not sent. Epochs are short here, so
         # the ticket is looked for in the blocks, not in the account of the moment.
-        def tickets_of(addr):
+        seen = {"height": 0, "count": 0}       # each block is read once: the gateway
+        def tickets_of(addr):                   # gives local requests one small quota
             top = json.loads(get(rpc, "/status")[2])["height"]
-            return sum(1 for h in range(1, top + 1)
-                       for tx in json.loads(get(rpc, f"/h/{h}")[2])["txs"]
-                       if tx["kind"] == 4 and tx["from"] == addr)
+            for h in range(seen["height"] + 1, top + 1):
+                seen["count"] += sum(1 for tx in json.loads(get(rpc, f"/h/{h}")[2])["txs"]
+                                     if tx["kind"] == 4 and tx["from"] == addr)
+                seen["height"] = h
+            return seen["count"]
         page.click("button:text-is('Miner')")
         page.click("text=Miner le ticket de cette heure")
         page.wait_for_selector("text=Ticket envoyé pour l’époque", timeout=120_000)
@@ -100,6 +103,25 @@ def test_wallet_in_the_browser(tmp_path, procs):
         assert page.evaluate("autoMine") is False
         page.check("input[type=checkbox]")
         assert page.evaluate("autoMine") is True
+        # automatic mining is the reader's choice to keep the wallet open: hidden or
+        # idle past the limits, it does not lock, and the tickets keep leaving
+        page.evaluate("lastUse = Date.now() - 6 * 60 * 1000; hiddenSince = Date.now() - 3 * 60 * 1000")
+        assert page.evaluate("expired()") is False
+        page.keyboard.press("Shift")
+        assert page.evaluate("wallet !== null")
+        page.evaluate("hiddenSince = 0")
+        # the choice is remembered: locked, then opened again, mining resumes by itself
+        page.click("text=Verrouiller")
+        assert page.evaluate("autoMine") is False
+        page.fill("input[type=password]", "mot-de-passe-solide")
+        page.click("button:text-is('Ouvrir')")
+        page.wait_for_selector("text=Mon adresse")
+        assert page.evaluate("autoMine") is True
+        before = tickets_of(address)
+        wait_for(lambda: tickets_of(address) > before, timeout=90)     # sent with no click
+        page.click("button:text-is('Miner')")
+        page.uncheck("input[type=checkbox]")
+        assert page.evaluate("autoMine") is False and page.evaluate("localStorage.getItem('regam-minage-auto')") is None
 
         # a typo in an address is caught before anything is signed
         page.click("button:text-is('Envoyer')")
