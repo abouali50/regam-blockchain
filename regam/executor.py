@@ -14,7 +14,8 @@ from __future__ import annotations
 from .shard import shard_of
 from .state import State, apply_tx
 from . import tokens
-from .transaction import TICKET, TOKEN_CREATE, TOKEN_TRANSFER, TRANSFER, Transaction
+from .transaction import (TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
+                          TRANSFER, Transaction)
 
 
 _TICKETS = b"regam/tickets"   # every mining ticket appends to the epoch's shared list
@@ -34,6 +35,13 @@ def touched(tx: Transaction, shard_count: int = 1, shard_id: int = 0) -> tuple:
                 tokens.balance_key(tx.payload, tx.to))
     if tx.kind == TOKEN_CREATE:
         return (tx.sender, tokens.token_key(tokens.token_id(tx.sender, tx.nonce)))
+    # The three below read and write the record of the token itself (supply, open).
+    if tx.kind == TOKEN_MINT:
+        return (tx.sender, tokens.token_key(tx.payload), tokens.balance_key(tx.payload, tx.to))
+    if tx.kind == TOKEN_BURN:
+        return (tx.sender, tokens.token_key(tx.payload), tokens.balance_key(tx.payload, tx.sender))
+    if tx.kind == TOKEN_CLOSE:
+        return (tx.sender, tokens.token_key(tx.payload))
     return (tx.sender,)
 
 

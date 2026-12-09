@@ -26,7 +26,8 @@ from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
 from .upgrades import MANDATE_LOCK, TOKENS
 from . import tokens
-from .transaction import (STAKE, TICKET, TOKEN_CREATE, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
+from .transaction import (STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_KINDS,
+                          TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
                           Transaction, TxError)
 
 TREE_DEPTH = 16
@@ -651,14 +652,14 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
             raise TxError("insufficient balance for fee")
         if not polw.verify(p, state.epoch_seed, tx.sender_pub, tx.puzzle_nonce):
             raise TxError("the ticket does not solve the puzzle")
-    elif kind in (TOKEN_CREATE, TOKEN_TRANSFER) and state.rule(TOKENS, height):
+    elif kind in TOKEN_KINDS and state.rule(TOKENS, height):
         if shards > 1:
             raise TxError("tokens are not available on a network with several shards")
         if kind == TOKEN_CREATE:
             if spendable < fee + tokens.TOKEN_CREATE_FEE:
                 raise TxError("insufficient balance for the creation fee")
             try:
-                decimals, symbol, name = tokens.parse_create(tx.payload)
+                decimals, is_open, symbol, name = tokens.parse_create(tx.payload)
             except tokens.TokenError as e:
                 raise TxError(str(e)) from e
             tid = tokens.token_id(sender, tx.nonce)
@@ -668,9 +669,17 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
             if spendable < fee:
                 raise TxError("insufficient balance for fee")
             tid = tx.payload
-            if state.record(tokens.token_key(tid)) is None:
+            token = tokens.get_token(state, tid)
+            if token is None:
                 raise TxError("unknown token")
-            if tokens.balance_of(state, tid, sender) < tx.amount:
+            if kind in (TOKEN_MINT, TOKEN_CLOSE):
+                if token.creator != sender:
+                    raise TxError("only the creator of a token may issue it or close its issue")
+                if not token.open:
+                    raise TxError("the issue of this token is closed")
+                if token.supply + tx.amount > tokens.MAX_SUPPLY:
+                    raise TxError("the token would exceed the largest supply")
+            elif tokens.balance_of(state, tid, sender) < tx.amount:
                 raise TxError("insufficient token balance")
     else:
         raise TxError("unknown transaction kind")
@@ -697,13 +706,27 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
         # The creation fee is burned in full; the whole supply goes to the creator.
         a.balance -= fee + tokens.TOKEN_CREATE_FEE
         state.burn(tokens.TOKEN_CREATE_FEE)
-        state.set_record(tokens.token_key(tid), tokens.Token(
-            sender, tx.amount, decimals, symbol, name, height).encode())
+        tokens.put_token(state, tid, tokens.Token(
+            sender, tx.amount, decimals, symbol, name, height, is_open))
         tokens.set_balance(state, tid, sender, tx.amount)
     elif kind == TOKEN_TRANSFER:
         a.balance -= fee
         tokens.set_balance(state, tid, sender, tokens.balance_of(state, tid, sender) - tx.amount)
         tokens.set_balance(state, tid, tx.to, tokens.balance_of(state, tid, tx.to) + tx.amount)
+    elif kind == TOKEN_MINT:
+        a.balance -= fee
+        token.supply += tx.amount
+        tokens.put_token(state, tid, token)
+        tokens.set_balance(state, tid, tx.to, tokens.balance_of(state, tid, tx.to) + tx.amount)
+    elif kind == TOKEN_BURN:
+        a.balance -= fee
+        token.supply -= tx.amount
+        tokens.put_token(state, tid, token)
+        tokens.set_balance(state, tid, sender, tokens.balance_of(state, tid, sender) - tx.amount)
+    elif kind == TOKEN_CLOSE:
+        a.balance -= fee
+        token.open = False
+        tokens.put_token(state, tid, token)
     else:
         a.balance -= fee
         a.ticket_epoch = epoch

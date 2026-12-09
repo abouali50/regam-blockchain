@@ -25,8 +25,8 @@ Rules:
                 a validator never leaves votes without a deposit behind them nor
                 the network without a quorum (decided 8 December 2026).
 
-  TOKENS        Native tokens (tokens.py): the transactions TOKEN_CREATE and
-                TOKEN_TRANSFER exist from this height. Before it they are unknown
+  TOKENS        Native tokens (tokens.py): the transactions TOKEN_CREATE,
+                TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN and TOKEN_CLOSE exist from this height. Before it they are unknown
                 transactions, refused exactly as they were before this rule existed.
 
 A rule that a listed network does not name is NOT active on it (NEVER): a running

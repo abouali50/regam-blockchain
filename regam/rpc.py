@@ -39,7 +39,7 @@ from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from . import tokens
-from .transaction import TICKET, TOKEN_CREATE, TOKEN_TRANSFER, Transaction, TxError
+from .transaction import TICKET, TOKEN_CREATE, TOKEN_KINDS, Transaction, TxError
 from .wallet_page import WALLET_HEADERS, wallet_page
 from .webpage import STATUS_PAGE
 
@@ -62,11 +62,12 @@ CORS = ("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, PO
 
 
 def _token_of(tx: Transaction) -> str | None:
-    """Id of the native token a transaction creates or moves (None: plain REGAM)."""
-    if tx.kind == TOKEN_TRANSFER:
-        return tx.payload.hex()
+    """Id of the native token a transaction creates, moves, issues, destroys or
+    closes (None: plain REGAM)."""
     if tx.kind == TOKEN_CREATE:
         return tokens.token_id(tx.sender, tx.nonce).hex()
+    if tx.kind in TOKEN_KINDS:
+        return tx.payload.hex()
     return None
 
 
@@ -264,7 +265,7 @@ class RpcServer:
             if token is None:
                 return 404, {"error": "no such token"}
             info = {"id": tid.hex(), "symbol": token.symbol, "name": token.name,
-                    "decimals": token.decimals, "supply": str(token.supply),
+                    "decimals": token.decimals, "supply": str(token.supply), "open": token.open,
                     "creator": format_address(token.creator), "created_height": token.created}
             if len(parts) == 2:
                 return 200, info

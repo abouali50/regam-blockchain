@@ -40,7 +40,8 @@ from .multishard import ShardedNetwork, keys_on_shard, run_load, try_submit
 from .service import NodeService, load_or_create_node_key
 from .shard import Inbound
 from .tokens import TOKEN_CREATE_FEE, TokenError, token_id
-from .transaction import Transaction, stake, ticket, token_create, token_transfer, unstake
+from .transaction import (Transaction, stake, ticket, token_burn, token_close, token_create,
+                          token_mint, token_transfer, unstake)
 
 
 DEFAULT_RPC = os.environ.get("REGAM_RPC", "http://127.0.0.1:26601")
@@ -50,6 +51,10 @@ _FR = {
     "unknown token": "jeton inconnu",
     "no such token": "jeton inconnu",
     "insufficient token balance": "quantité de jetons insuffisante",
+    "only the creator of a token may issue it or close its issue":
+        "seul le créateur du jeton peut en émettre ou en fermer l'émission",
+    "the issue of this token is closed": "l'émission de ce jeton est fermée : sa quantité est fixe",
+    "the token would exceed the largest supply": "le jeton dépasserait la quantité la plus grande permise",
     "insufficient balance for the creation fee": "solde insuffisant : créer un jeton coûte 100 REGAM",
     "unknown transaction kind": "ce type de transaction n'existe pas (encore) sur ce réseau",
     "a symbol is 1 to 12 capital letters or digits": "le symbole fait 1 à 12 lettres capitales ou chiffres",
@@ -1114,17 +1119,18 @@ def _token_amount(units: int, decimals: int, symbol: str) -> str:
 
 
 def token_create_cmd(rpc: str, key_path: str, symbol: str, name: str, supply: str,
-                     decimals: int) -> None:
+                     decimals: int, is_open: bool = False) -> None:
     kp = _load_key(key_path)
     units = _token_units(supply, decimals)
     account, fee, chain_id = _account_and_fee(rpc, kp)
     nonce = account["pending_nonce"]
     try:
-        tx = token_create(kp, units, decimals, symbol.upper(), name, nonce, fee, chain_id)
+        tx = token_create(kp, units, decimals, symbol.upper(), name, nonce, fee, chain_id, is_open)
     except (TokenError, ValueError) as e:
         raise SystemExit(f"jeton refusé : {_fr(e)}")
     tx_hash = _submit(rpc, tx)
     print(f"jeton créé : {_token_amount(units, decimals, symbol.upper())} ({name})\n"
+          f"émission : {_issue(is_open)}\n"
           f"frais de création : {_amount(TOKEN_CREATE_FEE)}, détruits\n"
           f"identifiant du jeton : {token_id(kp.address, nonce).hex()}\ntransaction {tx_hash}")
 
@@ -1144,6 +1150,48 @@ def token_send_cmd(rpc: str, key_path: str, token: str, to: str, amount: str) ->
           f"transaction {_submit(rpc, tx)}")
 
 
+def _issue(is_open: bool) -> str:
+    return ("ouverte (le créateur peut en émettre, jusqu'à ce qu'il la ferme)" if is_open
+            else "fermée (quantité fixe)")
+
+
+def token_mint_cmd(rpc: str, key_path: str, token: str, to: str | None, amount: str) -> None:
+    kp = _load_key(key_path)
+    info = _rpc(rpc, f"/token/{token}")
+    try:
+        dest = parse_address(to) if to else kp.address
+    except ValueError as e:
+        raise SystemExit(f"adresse du destinataire refusée : {_fr(e)}")
+    units = _token_units(amount, info["decimals"])
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    tx = token_mint(kp, bytes.fromhex(info["id"]), dest, units, account["pending_nonce"],
+                    fee, chain_id)
+    tx_hash = _submit(rpc, tx)
+    print(f"émis : {_token_amount(units, info['decimals'], info['symbol'])} → "
+          f"{to or format_address(kp.address)}\ntransaction {tx_hash}")
+
+
+def token_burn_cmd(rpc: str, key_path: str, token: str, amount: str) -> None:
+    kp = _load_key(key_path)
+    info = _rpc(rpc, f"/token/{token}")
+    units = _token_units(amount, info["decimals"])
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    tx = token_burn(kp, bytes.fromhex(info["id"]), units, account["pending_nonce"], fee, chain_id)
+    tx_hash = _submit(rpc, tx)
+    print(f"détruit : {_token_amount(units, info['decimals'], info['symbol'])}, pour toujours\n"
+          f"transaction {tx_hash}")
+
+
+def token_close_cmd(rpc: str, key_path: str, token: str) -> None:
+    kp = _load_key(key_path)
+    info = _rpc(rpc, f"/token/{token}")
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    tx = token_close(kp, bytes.fromhex(info["id"]), account["pending_nonce"], fee, chain_id)
+    tx_hash = _submit(rpc, tx)
+    print(f"émission du jeton {info['symbol']} fermée : sa quantité ne pourra plus augmenter. "
+          f"C'est définitif.\ntransaction {tx_hash}")
+
+
 def token_show(rpc: str, token: str, address: str | None) -> None:
     if address:
         r = _rpc(rpc, f"/token/{token}/{address}")
@@ -1153,6 +1201,7 @@ def token_show(rpc: str, token: str, address: str | None) -> None:
         info = _rpc(rpc, f"/token/{token}")
     print(f"jeton {info['symbol']} — {info['name']}\n  identifiant : {info['id']}\n"
           f"  quantité totale : {_token_amount(int(info['supply']), info['decimals'], info['symbol'])}\n"
+          f"  émission : {_issue(info.get('open', False))}\n"
           f"  décimales : {info['decimals']}\n  créé par : {info['creator']} (bloc {info['created_height']})")
 
 
@@ -1433,6 +1482,23 @@ def main() -> None:
     tc.add_argument("--name", required=True, help="nom du jeton, 48 octets au plus")
     tc.add_argument("--supply", required=True, help="quantité totale, créditée au créateur")
     tc.add_argument("--decimals", type=int, default=2, help="décimales du jeton (0 à 18, défaut 2)")
+    tc.add_argument("--open", action="store_true",
+                    help="émission ouverte : le créateur pourra en émettre d'autres (sinon quantité fixe)")
+    tm = sub.add_parser("token-mint", help="émet de nouvelles unités d'un jeton ouvert (créateur seulement)")
+    tm.add_argument("--rpc", default=DEFAULT_RPC)
+    tm.add_argument("--key", required=True)
+    tm.add_argument("--token", required=True, help="identifiant du jeton (64 caractères)")
+    tm.add_argument("--to", help="destinataire (par défaut : le créateur)")
+    tm.add_argument("--amount", required=True)
+    tb = sub.add_parser("token-burn", help="détruit pour toujours des unités d'un jeton que l'on détient")
+    tb.add_argument("--rpc", default=DEFAULT_RPC)
+    tb.add_argument("--key", required=True)
+    tb.add_argument("--token", required=True, help="identifiant du jeton (64 caractères)")
+    tb.add_argument("--amount", required=True)
+    tcl = sub.add_parser("token-close", help="ferme pour toujours l'émission d'un jeton (créateur seulement)")
+    tcl.add_argument("--rpc", default=DEFAULT_RPC)
+    tcl.add_argument("--key", required=True)
+    tcl.add_argument("--token", required=True, help="identifiant du jeton (64 caractères)")
     ts = sub.add_parser("token-send", help="envoie des unités d'un jeton natif")
     ts.add_argument("--rpc", default=DEFAULT_RPC)
     ts.add_argument("--key", required=True)
@@ -1490,7 +1556,14 @@ def main() -> None:
     elif args.cmd in ("stake", "unstake"):
         do_stake(args.rpc, args.key, args.amount, args.cmd == "unstake")
     elif args.cmd == "token-create":
-        token_create_cmd(args.rpc, args.key, args.symbol, args.name, args.supply, args.decimals)
+        token_create_cmd(args.rpc, args.key, args.symbol, args.name, args.supply, args.decimals,
+                         args.open)
+    elif args.cmd == "token-mint":
+        token_mint_cmd(args.rpc, args.key, args.token, args.to, args.amount)
+    elif args.cmd == "token-burn":
+        token_burn_cmd(args.rpc, args.key, args.token, args.amount)
+    elif args.cmd == "token-close":
+        token_close_cmd(args.rpc, args.key, args.token)
     elif args.cmd == "token-send":
         token_send_cmd(args.rpc, args.key, args.token, args.to, args.amount)
     elif args.cmd == "token":

@@ -14,7 +14,8 @@ from .shard import shard_of
 from .state import mandate_backing
 from .upgrades import MANDATE_LOCK
 from . import tokens
-from .transaction import (STAKE, TICKET, TOKEN_CREATE, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
+from .transaction import (STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_KINDS,
+                          TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
                           Transaction, TxError)
 from .upgrades import TOKENS
 
@@ -101,14 +102,29 @@ class Mempool:
         others = [t for n, (_, t) in self.by_sender.get(sender, {}).items() if n != tx.nonce]
         if acc.spendable(height) < _cost(tx) + sum(_cost(t) for t in others):
             raise MempoolError("insufficient balance")
-        if tx.kind == TOKEN_TRANSFER:
-            # Same rule for a token: all that is pending for it must fit in what is held.
-            if chain.state.committed_record(tokens.token_key(tx.payload)) is None:
+        if tx.kind in TOKEN_KINDS and tx.kind != TOKEN_CREATE:
+            token = tokens.get_token(chain.state, tx.payload, committed=True)
+            if token is None:
                 raise MempoolError("unknown token")
-            queued = sum(t.amount for t in others
-                         if t.kind == TOKEN_TRANSFER and t.payload == tx.payload)
-            if tokens.balance_of(chain.state, tx.payload, sender, committed=True) < tx.amount + queued:
-                raise MempoolError("insufficient token balance")
+            if tx.kind in (TOKEN_MINT, TOKEN_CLOSE):
+                if token.creator != sender:
+                    raise MempoolError("only the creator of a token may issue it or close its issue")
+                # A closing that waits counts as done, and the issues that wait count
+                # in the supply: what enters the queue can run, first nonce to last.
+                same = [t for t in others if t.payload == tx.payload]
+                if not token.open or any(t.kind == TOKEN_CLOSE for t in same):
+                    raise MempoolError("the issue of this token is closed")
+                queued = sum(t.amount for t in same if t.kind == TOKEN_MINT)
+                if token.supply + queued + tx.amount > tokens.MAX_SUPPLY:
+                    raise MempoolError("the token would exceed the largest supply")
+            else:
+                # Same rule for a token: all that is pending for it, sent or destroyed,
+                # must fit in what is held.
+                queued = sum(t.amount for t in others
+                             if t.kind in (TOKEN_TRANSFER, TOKEN_BURN) and t.payload == tx.payload)
+                if tokens.balance_of(chain.state, tx.payload, sender,
+                                     committed=True) < tx.amount + queued:
+                    raise MempoolError("insufficient token balance")
         if tx.kind == UNSTAKE and \
                 acc.stake < tx.amount + sum(t.amount for t in others if t.kind == UNSTAKE):
             raise MempoolError("insufficient deposit")

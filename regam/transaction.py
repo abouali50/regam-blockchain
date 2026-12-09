@@ -17,7 +17,10 @@ Kinds:
                   credited to the sender; the payload describes it.
   TOKEN_TRANSFER  moves `amount` units of the token named by the payload (its id)
                   to `to`.
-The two token kinds exist only where the rule TOKENS is active (upgrades.py):
+  TOKEN_MINT      the creator of an open token issues `amount` new units to `to`.
+  TOKEN_BURN      the sender destroys `amount` units it holds of the token.
+  TOKEN_CLOSE     the creator of an open token closes its issue, for good.
+The token kinds exist only where the rule TOKENS is active (upgrades.py):
 elsewhere they are unknown transactions.
 """
 from __future__ import annotations
@@ -26,9 +29,9 @@ from .codec import CodecError, Reader, Writer
 from .crypto import ADDR_LEN, HASH_LEN, PUB_LEN, SIG_LEN, ZERO_ADDR, KeyPair, address_from_pub, h, verify
 
 TRANSFER, STAKE, UNSTAKE, TICKET = 1, 2, 3, 4
-TOKEN_CREATE, TOKEN_TRANSFER = 5, 6
+TOKEN_CREATE, TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN, TOKEN_CLOSE = 5, 6, 7, 8, 9
 KINDS = (TRANSFER, STAKE, UNSTAKE, TICKET)
-TOKEN_KINDS = (TOKEN_CREATE, TOKEN_TRANSFER)
+TOKEN_KINDS = (TOKEN_CREATE, TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN, TOKEN_CLOSE)
 PUBLIC, HIDDEN = 0, 1          # payload_type: readable by all, or encrypted (Hidden Mode)
 U64 = 1 << 64
 
@@ -127,7 +130,12 @@ class Transaction:
             return
         if self.kind in TOKEN_KINDS:
             from .tokens import TokenError, parse_create
-            if not 0 < self.amount < U64 or self.payload_type != PUBLIC:
+            if self.payload_type != PUBLIC:
+                raise TxError("a token transaction is public")
+            if self.kind == TOKEN_CLOSE:
+                if self.amount != 0:
+                    raise TxError("closing the issue of a token carries no amount")
+            elif not 0 < self.amount < U64:
                 raise TxError("token amount out of range")
             if self.kind == TOKEN_CREATE:
                 if self.to != ZERO_ADDR:
@@ -136,8 +144,14 @@ class Transaction:
                     parse_create(self.payload)
                 except TokenError as e:
                     raise TxError(str(e)) from e
-            elif self.to == ZERO_ADDR or len(self.payload) != HASH_LEN:
-                raise TxError("a token transfer names a recipient and a token id")
+                return
+            if len(self.payload) != HASH_LEN:
+                raise TxError("a token transaction names a token id")
+            if self.kind in (TOKEN_TRANSFER, TOKEN_MINT):
+                if self.to == ZERO_ADDR:
+                    raise TxError("a token transfer or issue names a recipient")
+            elif self.to != ZERO_ADDR:
+                raise TxError("destroying units or closing an issue takes no recipient")
             return
         if not 0 < self.amount <= params.max_supply:
             raise TxError("amount out of range")
@@ -185,13 +199,30 @@ def ticket(kp: KeyPair, epoch: int, puzzle_nonce: bytes, nonce: int, fee: int,
 
 
 def token_create(kp: KeyPair, supply: int, decimals: int, symbol: str, name: str, nonce: int,
-                 fee: int, chain_id: int) -> Transaction:
+                 fee: int, chain_id: int, is_open: bool = False) -> Transaction:
     from .tokens import create_payload
     return Transaction(chain_id, TOKEN_CREATE, kp.public, nonce, ZERO_ADDR, supply, fee, PUBLIC,
-                       create_payload(decimals, symbol, name)).sign(kp)
+                       create_payload(decimals, symbol, name, is_open)).sign(kp)
 
 
 def token_transfer(kp: KeyPair, token: bytes, to: bytes, amount: int, nonce: int, fee: int,
                    chain_id: int) -> Transaction:
     return Transaction(chain_id, TOKEN_TRANSFER, kp.public, nonce, to, amount, fee, PUBLIC,
+                       token).sign(kp)
+
+
+def token_mint(kp: KeyPair, token: bytes, to: bytes, amount: int, nonce: int, fee: int,
+               chain_id: int) -> Transaction:
+    return Transaction(chain_id, TOKEN_MINT, kp.public, nonce, to, amount, fee, PUBLIC,
+                       token).sign(kp)
+
+
+def token_burn(kp: KeyPair, token: bytes, amount: int, nonce: int, fee: int,
+               chain_id: int) -> Transaction:
+    return Transaction(chain_id, TOKEN_BURN, kp.public, nonce, ZERO_ADDR, amount, fee, PUBLIC,
+                       token).sign(kp)
+
+
+def token_close(kp: KeyPair, token: bytes, nonce: int, fee: int, chain_id: int) -> Transaction:
+    return Transaction(chain_id, TOKEN_CLOSE, kp.public, nonce, ZERO_ADDR, 0, fee, PUBLIC,
                        token).sign(kp)
