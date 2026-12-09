@@ -111,7 +111,7 @@ def test_2_avant_la_hauteur_d_activation_l_ancienne_regle_s_applique():
     st.revert()
     with pytest.raises(TxError):
         apply_tx(st, tx, P.base_fee, 100)     # à partir du bloc 100 : refusé
-    assert activation_heights(b"\x00" * 32) == {MANDATE_LOCK: 0}   # réseau non listé
+    assert activation_heights(b"\x00" * 32)[MANDATE_LOCK] == 0    # réseau non listé
 
 
 # ------------------------------- 5b. preuve de double vote à la dernière hauteur
@@ -344,7 +344,7 @@ def test_le_mainnet_active_la_regle_a_une_hauteur_future_debut_d_epoque():
     h = ACTIVATIONS[MAINNET][MANDATE_LOCK]
     assert h > 118_451 + 43_200              # au moins un jour après le rejeu réussi
     assert (h - 1) % 1800 == 0               # premier bloc d'une époque
-    assert activation_heights(bytes.fromhex(MAINNET)) == {MANDATE_LOCK: h}
+    assert activation_heights(bytes.fromhex(MAINNET))[MANDATE_LOCK] == h
 
 
 def _set_rules(nodes, height):

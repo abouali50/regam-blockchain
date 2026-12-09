@@ -24,12 +24,21 @@ Rules:
                 one, and may then withdraw. While too few others stand, it stays:
                 a validator never leaves votes without a deposit behind them nor
                 the network without a quorum (decided 8 December 2026).
+
+  TOKENS        Native tokens (tokens.py): the transactions TOKEN_CREATE and
+                TOKEN_TRANSFER exist from this height. Before it they are unknown
+                transactions, refused exactly as they were before this rule existed.
+
+A rule that a listed network does not name is NOT active on it (NEVER): a running
+network takes a new rule only at a height written here, never by default.
 """
 from __future__ import annotations
 
 MANDATE_LOCK = "mandate_lock"
+TOKENS = "tokens"
 
-RULES = (MANDATE_LOCK,)
+RULES = (MANDATE_LOCK, TOKENS)
+NEVER = 1 << 62
 
 # "<genesis hash, hex>": {rule: first height where it applies}
 # A height is always the first block of an epoch: the committee drawn there
@@ -45,6 +54,9 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
 
 
 def activation_heights(genesis_hash: bytes) -> dict[str, int]:
-    """First height of each rule on the network of this genesis (0: from the start)."""
-    listed = ACTIVATIONS.get(genesis_hash.hex(), {})
-    return {rule: int(listed.get(rule, 0)) for rule in RULES}
+    """First height of each rule on the network of this genesis (0: from the start;
+    NEVER: a running network that has not scheduled the rule)."""
+    listed = ACTIVATIONS.get(genesis_hash.hex())
+    if listed is None:
+        return {rule: 0 for rule in RULES}            # a new chain: every rule from the start
+    return {rule: int(listed.get(rule, NEVER)) for rule in RULES}

@@ -38,7 +38,8 @@ from .crypto import ZERO_ADDR, format_address, parse_address
 from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
-from .transaction import TICKET, Transaction, TxError
+from . import tokens
+from .transaction import TICKET, TOKEN_CREATE, TOKEN_TRANSFER, Transaction, TxError
 from .wallet_page import WALLET_HEADERS, wallet_page
 from .webpage import STATUS_PAGE
 
@@ -58,6 +59,15 @@ PUBLIC_MAX_BODY = 64 << 10            # a post-quantum transaction is about 11 K
 FAULT_FORGED_TX = 34                  # three forged signatures and the client is banned
 CORS = ("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS"
         "\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Max-Age: 600\r\n")
+
+
+def _token_of(tx: Transaction) -> str | None:
+    """Id of the native token a transaction creates or moves (None: plain REGAM)."""
+    if tx.kind == TOKEN_TRANSFER:
+        return tx.payload.hex()
+    if tx.kind == TOKEN_CREATE:
+        return tokens.token_id(tx.sender, tx.nonce).hex()
+    return None
 
 
 class _Limited(Exception):
@@ -244,6 +254,23 @@ class RpcServer:
                 "exclusions": acc.strikes,
                 "has_ticket": acc.ticket_epoch == epoch and acc.ticket_epoch >= 0,
             }
+        if method == "GET" and len(parts) in (2, 3) and parts[0] == "token":
+            # /token/<id>: a native token; /token/<id>/<address>: what that address holds.
+            try:
+                tid = bytes.fromhex(parts[1])
+            except ValueError:
+                tid = b""
+            token = tokens.get_token(chain.state, tid, committed=True) if len(tid) == 32 else None
+            if token is None:
+                return 404, {"error": "no such token"}
+            info = {"id": tid.hex(), "symbol": token.symbol, "name": token.name,
+                    "decimals": token.decimals, "supply": str(token.supply),
+                    "creator": format_address(token.creator), "created_height": token.created}
+            if len(parts) == 2:
+                return 200, info
+            holder = parse_address(parts[2])
+            return 200, {"token": info, "address": parts[2],
+                         "balance": str(tokens.balance_of(chain.state, tid, holder, committed=True))}
         if method == "GET" and parts == ["validators"]:
             return 200, {"validators": [
                 {"address": format_address(a), "deposit": str(chain.state.committed(a).stake),
@@ -317,7 +344,7 @@ class RpcServer:
                             "hash": tx.hash.hex(), "kind": tx.kind,
                             "from": format_address(tx.sender),
                             "to": format_address(tx.to) if tx.to != ZERO_ADDR else None,
-                            "amount": str(tx.amount),
+                            "amount": str(tx.amount), "token": _token_of(tx),
                             "outgoing": tx.sender == addr})
             return 200, {"address": parts[1], "txs": out,
                          "next": f"{rows[-1][0]}.{rows[-1][1]}" if len(rows) == HISTORY_PAGE
@@ -343,7 +370,8 @@ class RpcServer:
                 "base_fee": str(hdr.base_fee),
                 "txs": [{"hash": tx.hash.hex(), "kind": tx.kind,
                          "from": format_address(tx.sender), "to": format_address(tx.to),
-                         "amount": str(tx.amount), "nonce": tx.nonce} for tx in block.txs],
+                         "amount": str(tx.amount), "nonce": tx.nonce,
+                         "token": _token_of(tx)} for tx in block.txs],
                 "tickets": sum(1 for tx in block.txs if tx.kind == TICKET),
                 "evidence": len(block.evidence),
                 "shard": hdr.shard_id,

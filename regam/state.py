@@ -24,8 +24,10 @@ from .codec import Writer
 from .config import block_reward, epoch_of, fee_burn, is_epoch_start
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
-from .upgrades import MANDATE_LOCK
-from .transaction import STAKE, TICKET, TRANSFER, UNSTAKE, Transaction, TxError
+from .upgrades import MANDATE_LOCK, TOKENS
+from . import tokens
+from .transaction import (STAKE, TICKET, TOKEN_CREATE, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
+                          Transaction, TxError)
 
 TREE_DEPTH = 16
 BUCKETS = 1 << TREE_DEPTH
@@ -189,6 +191,9 @@ class State:
         self.shard_id = shard_id
         self.accounts: dict[bytes, Account] = {}
         self.queue: dict[int, tuple] = {}     # release height -> addresses unbonding
+        # Records other than accounts (native tokens and their balances, tokens.py):
+        # key (32 bytes, derived by hash) -> bytes. Same Merkle tree as the accounts.
+        self.records: dict[bytes, bytes] = {}
         # --- scalars (all committed in the state root)
         self.total_supply = 0                 # coins on this shard (accounts + ticket pool)
         self.burned = 0
@@ -211,6 +216,8 @@ class State:
         self._tree = StateTree()
         self._buckets: dict[int, dict[bytes, bytes]] = {}
         self._dirty: set[bytes] = set()
+        self._dirty_records: set[bytes] = set()
+        self._jrecords: dict[bytes, bytes | None] | None = None
         self._journal: dict[bytes, Account | None] | None = None
         self._jqueue: dict[int, tuple | None] | None = None
         self._jscalars: tuple | None = None
@@ -242,6 +249,25 @@ class State:
         self._dirty.add(addr)
         return acc
 
+    def record(self, key: bytes) -> bytes | None:
+        return self.records.get(key)
+
+    def committed_record(self, key: bytes) -> bytes | None:
+        """The record in the last committed state, ignoring an open snapshot."""
+        if self._jrecords is not None and key in self._jrecords:
+            return self._jrecords[key]
+        return self.records.get(key)
+
+    def set_record(self, key: bytes, value: bytes | None) -> None:
+        """Write a record, or remove it (None). Rolled back with the open snapshot."""
+        if self._jrecords is not None and key not in self._jrecords:
+            self._jrecords[key] = self.records.get(key)
+        if value is None:
+            self.records.pop(key, None)
+        else:
+            self.records[key] = value
+        self._dirty_records.add(key)
+
     def _scalars(self) -> tuple:
         return (self.total_supply, self.burned, self.minted, self.ticket_pool,
                 self.epoch_seed, self.committee, self.tickets, self.candidates,
@@ -261,11 +287,11 @@ class State:
     def snapshot(self) -> None:
         if self._journal is not None:
             raise RuntimeError("snapshot already open")
-        self._journal, self._jqueue = {}, {}
+        self._journal, self._jqueue, self._jrecords = {}, {}, {}
         self._jscalars = self._scalars()
 
     def commit(self) -> None:
-        self._journal = self._jqueue = self._jscalars = None
+        self._journal = self._jqueue = self._jscalars = self._jrecords = None
 
     def revert(self) -> None:
         if self._journal is None:
@@ -276,6 +302,12 @@ class State:
             else:
                 self.accounts[addr] = original
             self._dirty.add(addr)
+        for key, original in self._jrecords.items():
+            if original is None:
+                self.records.pop(key, None)
+            else:
+                self.records[key] = original
+            self._dirty_records.add(key)
         for height, original in self._jqueue.items():
             if original is None:
                 self.queue.pop(height, None)
@@ -295,9 +327,22 @@ class State:
 
     # --------------------------------------------------------------- commitment
     def _flush(self) -> None:
-        if not self._dirty:
+        if not self._dirty and not self._dirty_records:
             return
         changed: dict[int, bytes] = {}
+        for key in self._dirty_records:
+            value = self.records.get(key)
+            idx = bucket_of(key)
+            bucket = self._buckets.get(idx)
+            if value is None:
+                if bucket is not None:
+                    bucket.pop(key, None)
+            else:
+                if bucket is None:
+                    bucket = self._buckets[idx] = {}
+                bucket[key] = leaf_hash(b"regam/record" + value)
+            changed[idx] = b""
+        self._dirty_records.clear()
         for addr in self._dirty:
             acc = self.accounts.get(addr)
             idx = bucket_of(addr)
@@ -606,6 +651,27 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
             raise TxError("insufficient balance for fee")
         if not polw.verify(p, state.epoch_seed, tx.sender_pub, tx.puzzle_nonce):
             raise TxError("the ticket does not solve the puzzle")
+    elif kind in (TOKEN_CREATE, TOKEN_TRANSFER) and state.rule(TOKENS, height):
+        if shards > 1:
+            raise TxError("tokens are not available on a network with several shards")
+        if kind == TOKEN_CREATE:
+            if spendable < fee + tokens.TOKEN_CREATE_FEE:
+                raise TxError("insufficient balance for the creation fee")
+            try:
+                decimals, symbol, name = tokens.parse_create(tx.payload)
+            except tokens.TokenError as e:
+                raise TxError(str(e)) from e
+            tid = tokens.token_id(sender, tx.nonce)
+            if state.record(tokens.token_key(tid)) is not None:
+                raise TxError("this token already exists")
+        else:
+            if spendable < fee:
+                raise TxError("insufficient balance for fee")
+            tid = tx.payload
+            if state.record(tokens.token_key(tid)) is None:
+                raise TxError("unknown token")
+            if tokens.balance_of(state, tid, sender) < tx.amount:
+                raise TxError("insufficient token balance")
     else:
         raise TxError("unknown transaction kind")
 
@@ -627,6 +693,17 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
         release = height + p.unbonding_blocks
         a.unbonding += ((tx.amount, release),)
         state.queue_add(release, sender)
+    elif kind == TOKEN_CREATE:
+        # The creation fee is burned in full; the whole supply goes to the creator.
+        a.balance -= fee + tokens.TOKEN_CREATE_FEE
+        state.burn(tokens.TOKEN_CREATE_FEE)
+        state.set_record(tokens.token_key(tid), tokens.Token(
+            sender, tx.amount, decimals, symbol, name, height).encode())
+        tokens.set_balance(state, tid, sender, tx.amount)
+    elif kind == TOKEN_TRANSFER:
+        a.balance -= fee
+        tokens.set_balance(state, tid, sender, tokens.balance_of(state, tid, sender) - tx.amount)
+        tokens.set_balance(state, tid, tx.to, tokens.balance_of(state, tid, tx.to) + tx.amount)
     else:
         a.balance -= fee
         a.ticket_epoch = epoch

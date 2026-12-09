@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from .shard import shard_of
 from .state import State, apply_tx
-from .transaction import TICKET, TRANSFER, Transaction
+from . import tokens
+from .transaction import TICKET, TOKEN_CREATE, TOKEN_TRANSFER, TRANSFER, Transaction
 
 
 _TICKETS = b"regam/tickets"   # every mining ticket appends to the epoch's shared list
@@ -28,6 +29,11 @@ def touched(tx: Transaction, shard_count: int = 1, shard_id: int = 0) -> tuple:
         return (tx.sender, tx.to)
     if tx.kind == TICKET:
         return (tx.sender, _TICKETS)
+    if tx.kind == TOKEN_TRANSFER:      # the two balances of that token, and the fee payer
+        return (tx.sender, tokens.balance_key(tx.payload, tx.sender),
+                tokens.balance_key(tx.payload, tx.to))
+    if tx.kind == TOKEN_CREATE:
+        return (tx.sender, tokens.token_key(tokens.token_id(tx.sender, tx.nonce)))
     return (tx.sender,)
 
 

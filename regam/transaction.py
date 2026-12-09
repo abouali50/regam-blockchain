@@ -13,14 +13,22 @@ Kinds:
             sender may declare itself a candidate for the validator committee:
             only identities that run a validating node should, because a member
             that never votes weakens the committee.
+  TOKEN_CREATE    creates a native token (tokens.py): `amount` is its whole supply,
+                  credited to the sender; the payload describes it.
+  TOKEN_TRANSFER  moves `amount` units of the token named by the payload (its id)
+                  to `to`.
+The two token kinds exist only where the rule TOKENS is active (upgrades.py):
+elsewhere they are unknown transactions.
 """
 from __future__ import annotations
 
 from .codec import CodecError, Reader, Writer
-from .crypto import ADDR_LEN, PUB_LEN, SIG_LEN, ZERO_ADDR, KeyPair, address_from_pub, h, verify
+from .crypto import ADDR_LEN, HASH_LEN, PUB_LEN, SIG_LEN, ZERO_ADDR, KeyPair, address_from_pub, h, verify
 
 TRANSFER, STAKE, UNSTAKE, TICKET = 1, 2, 3, 4
+TOKEN_CREATE, TOKEN_TRANSFER = 5, 6
 KINDS = (TRANSFER, STAKE, UNSTAKE, TICKET)
+TOKEN_KINDS = (TOKEN_CREATE, TOKEN_TRANSFER)
 PUBLIC, HIDDEN = 0, 1          # payload_type: readable by all, or encrypted (Hidden Mode)
 U64 = 1 << 64
 
@@ -93,9 +101,11 @@ class Transaction:
         return len(self.signature) == SIG_LEN and verify(self.sender_pub, self.hash, self.signature)
 
     # ---------------------------------------------------------------- validation
-    def check_static(self, params) -> None:
-        """Checks that need no chain state. Raises TxError."""
-        if self.kind not in KINDS:
+    def check_static(self, params, tokens: bool = False) -> None:
+        """Checks that need no chain state. Raises TxError. `tokens` says whether the
+        rule TOKENS applies at the height the transaction is checked for: without it
+        the token kinds are unknown, as they were before the rule existed."""
+        if self.kind not in KINDS and not (tokens and self.kind in TOKEN_KINDS):
             raise TxError("unknown transaction kind")
         if len(self.sender_pub) != PUB_LEN or len(self.to) != ADDR_LEN:
             raise TxError("malformed key or address")
@@ -114,6 +124,20 @@ class Transaction:
                 raise TxError("a ticket carries no recipient and no amount")
             if self.payload_type != PUBLIC or len(self.payload) != 17 or self.payload[16] > 1:
                 raise TxError("malformed ticket")
+            return
+        if self.kind in TOKEN_KINDS:
+            from .tokens import TokenError, parse_create
+            if not 0 < self.amount < U64 or self.payload_type != PUBLIC:
+                raise TxError("token amount out of range")
+            if self.kind == TOKEN_CREATE:
+                if self.to != ZERO_ADDR:
+                    raise TxError("a token creation takes no recipient")
+                try:
+                    parse_create(self.payload)
+                except TokenError as e:
+                    raise TxError(str(e)) from e
+            elif self.to == ZERO_ADDR or len(self.payload) != HASH_LEN:
+                raise TxError("a token transfer names a recipient and a token id")
             return
         if not 0 < self.amount <= params.max_supply:
             raise TxError("amount out of range")
@@ -158,3 +182,16 @@ def ticket(kp: KeyPair, epoch: int, puzzle_nonce: bytes, nonce: int, fee: int,
     payload = epoch.to_bytes(8, "big") + puzzle_nonce + bytes([1 if candidate else 0])
     return Transaction(chain_id, TICKET, kp.public, nonce, ZERO_ADDR, 0, fee, PUBLIC,
                        payload).sign(kp)
+
+
+def token_create(kp: KeyPair, supply: int, decimals: int, symbol: str, name: str, nonce: int,
+                 fee: int, chain_id: int) -> Transaction:
+    from .tokens import create_payload
+    return Transaction(chain_id, TOKEN_CREATE, kp.public, nonce, ZERO_ADDR, supply, fee, PUBLIC,
+                       create_payload(decimals, symbol, name)).sign(kp)
+
+
+def token_transfer(kp: KeyPair, token: bytes, to: bytes, amount: int, nonce: int, fee: int,
+                   chain_id: int) -> Transaction:
+    return Transaction(chain_id, TOKEN_TRANSFER, kp.public, nonce, to, amount, fee, PUBLIC,
+                       token).sign(kp)

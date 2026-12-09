@@ -39,13 +39,22 @@ from .executor import parallelism
 from .multishard import ShardedNetwork, keys_on_shard, run_load, try_submit
 from .service import NodeService, load_or_create_node_key
 from .shard import Inbound
-from .transaction import Transaction, stake, ticket, unstake
+from .tokens import TOKEN_CREATE_FEE, TokenError, token_id
+from .transaction import Transaction, stake, ticket, token_create, token_transfer, unstake
 
 
 DEFAULT_RPC = os.environ.get("REGAM_RPC", "http://127.0.0.1:26601")
 
 # What a node answers, in the operator's language.
 _FR = {
+    "unknown token": "jeton inconnu",
+    "no such token": "jeton inconnu",
+    "insufficient token balance": "quantité de jetons insuffisante",
+    "insufficient balance for the creation fee": "solde insuffisant : créer un jeton coûte 100 REGAM",
+    "unknown transaction kind": "ce type de transaction n'existe pas (encore) sur ce réseau",
+    "a symbol is 1 to 12 capital letters or digits": "le symbole fait 1 à 12 lettres capitales ou chiffres",
+    "a name is 1 to 48 bytes": "le nom fait 1 à 48 octets",
+    "too many decimals": "18 décimales au plus",
     "insufficient balance": "solde insuffisant",
     "insufficient balance for fee": "solde insuffisant pour payer les frais",
     "insufficient deposit": "dépôt insuffisant",
@@ -1085,6 +1094,68 @@ def send(rpc: str, key_path: str, to: str, amount: str) -> None:
     print(f"envoyé : {_amount(value)} → {to}\ntransaction {_submit(rpc, tx)}")
 
 
+def _token_units(text: str, decimals: int) -> int:
+    """"1 000" or "12,5" of a token with `decimals` decimals -> its smallest units."""
+    try:
+        value = Decimal(text.replace(" ", "").replace(",", ".")) * 10 ** decimals
+    except InvalidOperation:
+        raise SystemExit(f"quantité illisible : {text!r} (exemples : 1000 ou 12,5)")
+    if value <= 0 or value != value.to_integral_value() or value >= 1 << 64:
+        raise SystemExit(f"quantité refusée : {text!r} (positive, {decimals} décimales au plus)")
+    return int(value)
+
+
+def _token_amount(units: int, decimals: int, symbol: str) -> str:
+    whole, frac = divmod(units, 10 ** decimals)
+    text = f"{whole:,}".replace(",", " ")
+    if frac:
+        text += "," + f"{frac:0{decimals}d}".rstrip("0")
+    return f"{text} {symbol}"
+
+
+def token_create_cmd(rpc: str, key_path: str, symbol: str, name: str, supply: str,
+                     decimals: int) -> None:
+    kp = _load_key(key_path)
+    units = _token_units(supply, decimals)
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    nonce = account["pending_nonce"]
+    try:
+        tx = token_create(kp, units, decimals, symbol.upper(), name, nonce, fee, chain_id)
+    except (TokenError, ValueError) as e:
+        raise SystemExit(f"jeton refusé : {_fr(e)}")
+    tx_hash = _submit(rpc, tx)
+    print(f"jeton créé : {_token_amount(units, decimals, symbol.upper())} ({name})\n"
+          f"frais de création : {_amount(TOKEN_CREATE_FEE)}, détruits\n"
+          f"identifiant du jeton : {token_id(kp.address, nonce).hex()}\ntransaction {tx_hash}")
+
+
+def token_send_cmd(rpc: str, key_path: str, token: str, to: str, amount: str) -> None:
+    kp = _load_key(key_path)
+    info = _rpc(rpc, f"/token/{token}")
+    try:
+        dest = parse_address(to)
+    except ValueError as e:
+        raise SystemExit(f"adresse du destinataire refusée : {_fr(e)}")
+    units = _token_units(amount, info["decimals"])
+    account, fee, chain_id = _account_and_fee(rpc, kp)
+    tx = token_transfer(kp, bytes.fromhex(info["id"]), dest, units, account["pending_nonce"],
+                        fee, chain_id)
+    print(f"envoyé : {_token_amount(units, info['decimals'], info['symbol'])} → {to}\n"
+          f"transaction {_submit(rpc, tx)}")
+
+
+def token_show(rpc: str, token: str, address: str | None) -> None:
+    if address:
+        r = _rpc(rpc, f"/token/{token}/{address}")
+        info = r["token"]
+        print(f"{address}\n  détient : {_token_amount(int(r['balance']), info['decimals'], info['symbol'])}")
+    else:
+        info = _rpc(rpc, f"/token/{token}")
+    print(f"jeton {info['symbol']} — {info['name']}\n  identifiant : {info['id']}\n"
+          f"  quantité totale : {_token_amount(int(info['supply']), info['decimals'], info['symbol'])}\n"
+          f"  décimales : {info['decimals']}\n  créé par : {info['creator']} (bloc {info['created_height']})")
+
+
 def do_stake(rpc: str, key_path: str, amount: str, withdraw: bool) -> None:
     kp = _load_key(key_path)
     value = _parse_amount(amount)
@@ -1355,6 +1426,23 @@ def main() -> None:
         d.add_argument("--rpc", default=DEFAULT_RPC)
         d.add_argument("--key", required=True)
         d.add_argument("--amount", required=True, help="en REGAM")
+    tc = sub.add_parser("token-create", help="crée un jeton natif (100 REGAM de frais, détruits)")
+    tc.add_argument("--rpc", default=DEFAULT_RPC)
+    tc.add_argument("--key", required=True)
+    tc.add_argument("--symbol", required=True, help="1 à 12 lettres capitales ou chiffres, ex. TEST")
+    tc.add_argument("--name", required=True, help="nom du jeton, 48 octets au plus")
+    tc.add_argument("--supply", required=True, help="quantité totale, créditée au créateur")
+    tc.add_argument("--decimals", type=int, default=2, help="décimales du jeton (0 à 18, défaut 2)")
+    ts = sub.add_parser("token-send", help="envoie des unités d'un jeton natif")
+    ts.add_argument("--rpc", default=DEFAULT_RPC)
+    ts.add_argument("--key", required=True)
+    ts.add_argument("--token", required=True, help="identifiant du jeton (64 caractères)")
+    ts.add_argument("--to", required=True)
+    ts.add_argument("--amount", required=True)
+    tk = sub.add_parser("token", help="un jeton natif, ou ce qu'une adresse en détient")
+    tk.add_argument("--rpc", default=DEFAULT_RPC)
+    tk.add_argument("--token", required=True)
+    tk.add_argument("--address")
     m = sub.add_parser("mine", help="mineur léger : résout le puzzle de l'époque et envoie le ticket")
     m.add_argument("--rpc", default=DEFAULT_RPC)
     m.add_argument("--key", required=True)
@@ -1401,6 +1489,12 @@ def main() -> None:
         send(args.rpc, args.key, args.to, args.amount)
     elif args.cmd in ("stake", "unstake"):
         do_stake(args.rpc, args.key, args.amount, args.cmd == "unstake")
+    elif args.cmd == "token-create":
+        token_create_cmd(args.rpc, args.key, args.symbol, args.name, args.supply, args.decimals)
+    elif args.cmd == "token-send":
+        token_send_cmd(args.rpc, args.key, args.token, args.to, args.amount)
+    elif args.cmd == "token":
+        token_show(args.rpc, args.token, args.address)
     elif args.cmd == "mine":
         mine(args.rpc, args.key, args.loop)
     elif args.cmd == "passerelle":

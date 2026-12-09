@@ -14,7 +14,7 @@ from .crypto import (ALGORITHMS, EMPTY_ROOT, PUB_LEN, ZERO_ADDR, address_from_pu
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
-from .upgrades import MANDATE_LOCK, activation_heights
+from .upgrades import MANDATE_LOCK, TOKENS, activation_heights
 from .transaction import TICKET, Transaction, TxError
 
 
@@ -392,9 +392,10 @@ class Blockchain:
         for inb in block.inbound:
             self.check_inbound(inb)
         self.warm_sig_cache(block.txs)
+        with_tokens = self.state.rule(TOKENS, hdr.height)
         for tx in block.txs:
             try:
-                tx.check_static(p)
+                tx.check_static(p, with_tokens)
             except TxError as e:
                 raise BlockError(f"invalid transaction: {e}") from e
             if not self.verify_tx_sig(tx):

@@ -13,7 +13,10 @@ from . import polw
 from .shard import shard_of
 from .state import mandate_backing
 from .upgrades import MANDATE_LOCK
-from .transaction import STAKE, TICKET, TRANSFER, UNSTAKE, Transaction, TxError
+from . import tokens
+from .transaction import (STAKE, TICKET, TOKEN_CREATE, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
+                          Transaction, TxError)
+from .upgrades import TOKENS
 
 
 class MempoolError(Exception):
@@ -75,7 +78,7 @@ class Mempool:
         chain = self.chain
         p = chain.params
         try:
-            tx.check_static(p)
+            tx.check_static(p, chain.state.rule(TOKENS, chain.height + 1))
         except TxError as e:
             raise MempoolError(str(e)) from e
         if tx.chain_id != p.chain_id:
@@ -98,6 +101,14 @@ class Mempool:
         others = [t for n, (_, t) in self.by_sender.get(sender, {}).items() if n != tx.nonce]
         if acc.spendable(height) < _cost(tx) + sum(_cost(t) for t in others):
             raise MempoolError("insufficient balance")
+        if tx.kind == TOKEN_TRANSFER:
+            # Same rule for a token: all that is pending for it must fit in what is held.
+            if chain.state.committed_record(tokens.token_key(tx.payload)) is None:
+                raise MempoolError("unknown token")
+            queued = sum(t.amount for t in others
+                         if t.kind == TOKEN_TRANSFER and t.payload == tx.payload)
+            if tokens.balance_of(chain.state, tx.payload, sender, committed=True) < tx.amount + queued:
+                raise MempoolError("insufficient token balance")
         if tx.kind == UNSTAKE and \
                 acc.stake < tx.amount + sum(t.amount for t in others if t.kind == UNSTAKE):
             raise MempoolError("insufficient deposit")
@@ -224,4 +235,6 @@ class Mempool:
 
 def _cost(tx: Transaction) -> int:
     """The most a transaction can take from the spendable balance."""
+    if tx.kind == TOKEN_CREATE:
+        return tx.fee + tokens.TOKEN_CREATE_FEE
     return tx.fee + (tx.amount if tx.kind in (TRANSFER, STAKE) else 0)
