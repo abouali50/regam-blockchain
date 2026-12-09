@@ -125,13 +125,34 @@ function setPill(text, ok) {
 }
 async function getJSON(path) {
   const r = await fetch(path, {cache: 'no-store'});
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.error || ('erreur ' + r.status));
+  const body = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((body && body.error) || ('erreur ' + r.status));
+  // An empty answer (204) is not the node's: a filter between the reader and the
+  // node answered in its place. It is a failure, never an empty object.
+  if (body === null || typeof body !== 'object') throw new Error('réponse vide');
   return body;
 }
-// '/h/' and not '/block/': some ad and threat filters block every address holding the
-// word "block", and the page would lose its blocks.
-const getBlock = h => getJSON('/h/' + h);
+// Some ad and threat filters block an address by its shape: every address holding
+// the word "block", or a letter followed by a number. The node answers the same
+// block under three names; the page keeps the first one that gets through.
+const BLOCK_PATHS = ['/h/', '/bloc/', '/block/'];
+let blockPath = 0;
+async function getBlock(h) {
+  let last;
+  for (let i = 0; i < BLOCK_PATHS.length; i++) {
+    const k = (blockPath + i) % BLOCK_PATHS.length;
+    try {
+      const b = await getJSON(BLOCK_PATHS[k] + h);
+      if (typeof b.height !== 'number') throw new Error('réponse vide');
+      blockPath = k;
+      return b;
+    } catch (e) {
+      last = e;
+      if (/no such block/.test(e.message)) throw e;   // the node did answer
+    }
+  }
+  throw last;
+}
 
 // ------------------------------------------------------------------ home page
 function homeView() {
@@ -326,7 +347,8 @@ async function tick() {
       validators = await getJSON('/validators').catch(() => validators);
     }
     const age = lastStamp ? Math.max(0, Math.round((Date.now() - lastStamp) / 1000)) : null;
-    if (age !== null && age > 15) setPill('aucun nouveau bloc', false);
+    if (status.height > 0 && blocks.size === 0) setPill('blocs arrêtés par un filtre du navigateur', false);
+    else if (age !== null && age > 15) setPill('aucun nouveau bloc', false);
     else setPill('en marche', true);
     drawHome();
   } catch (e) {

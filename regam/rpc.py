@@ -322,7 +322,7 @@ class RpcServer:
             return 200, {"address": parts[1], "txs": out,
                          "next": f"{rows[-1][0]}.{rows[-1][1]}" if len(rows) == HISTORY_PAGE
                          else None}
-        if method == "GET" and len(parts) == 2 and parts[0] in ("block", "h"):
+        if method == "GET" and len(parts) == 2 and parts[0] in ("block", "h", "bloc"):
             height = int(parts[1])
             if not 1 <= height <= chain.height:
                 return 404, {"error": "no such block"}
