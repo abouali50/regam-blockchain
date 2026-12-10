@@ -85,7 +85,7 @@ Si tu perds à la fois ce navigateur et ta copie papier de la clé, tes REGAM so
 <script>
 "use strict";
 const UNIT = 1000000000n, ALG = 0x01, STORE = 'regam-portefeuille-v1', ITER = 600000;
-const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3, TICKET: 4};
+const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3, TICKET: 4, TOKEN_TRANSFER: 6, NFT_TRANSFER: 12};
 const enc = new TextEncoder();
 const $ = id => document.getElementById(id);
 let wallet = null;        // {seed, pub, sk, address} once unlocked; only in memory
@@ -197,13 +197,32 @@ const CHAIN_ID = __CHAIN_ID__;
 // never signed in another, nor after the wallet locked (second review, point 15).
 let session = 0;
 
-async function prepareTx(kind, to, value) {
+// Amounts of a native token, which has its own number of decimals (0 to 18).
+function tokenAmount(v, decimals) {
+  const n = BigInt(v), unit = 10n ** BigInt(decimals);
+  const t = (n / unit).toLocaleString('fr-FR');
+  const f = decimals ? (n % unit).toString().padStart(decimals, '0').replace(/0+$/, '') : '';
+  return f ? t + ',' + f : t;
+}
+function parseTokenAmount(text, decimals) {
+  const t = text.trim().replace(/\s/g, '').replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(t)) throw new Error('montant invalide');
+  const [i, f = ''] = t.split('.');
+  if (f.length > decimals) throw new Error(decimals ? 'ce jeton a ' + decimals + ' décimales au plus' : 'ce jeton ne se divise pas');
+  const v = BigInt(i) * 10n ** BigInt(decimals) + BigInt(f.padEnd(decimals, '0') || '0');
+  if (v <= 0n) throw new Error('le montant doit être positif');
+  if (v >= 1n << 64n) throw new Error('montant trop grand pour un seul envoi');
+  return v;
+}
+
+async function prepareTx(kind, to, value, payload) {
   if (!wallet || expired()) { lockNow(); throw new Error('portefeuille verrouillé, rien n’est signé'); }
   const opened = session;
   const info = await api('/mining/' + wallet.address);
   if (info.chain_id !== CHAIN_ID) throw new Error('la passerelle répond pour un autre réseau (' + info.chain_id + '), rien n’est signé');
   const signing = concat(be(CHAIN_ID, 4), be(kind, 1), wallet.pub, be(info.pending_nonce, 8),
-                         to, be(value, 8), be(info.fee, 8), be(0, 1), be(0, 4));
+                         to, be(value, 8), be(info.fee, 8), be(0, 1),
+                         be(payload ? payload.length : 0, 4), payload || new Uint8Array(0));
   return {signing, fee: info.fee, nonce: info.pending_nonce, session: opened};
 }
 
@@ -345,6 +364,13 @@ function home() {
   const panel = el('div');
   const tabs = el('div', {class: 'tabs'});
   const views = {'Envoyer': sendView, 'Historique': historyView, 'Dépôt': stakeView, 'Miner': mineView, 'Ma clé': keyView};
+  // Native tokens and unique pieces: the tab appears once the network has them.
+  api('/status').then(s => {
+    if (!s.tokens || views['Jetons']) return;
+    views['Jetons'] = assetsView;
+    const b = el('button', {on: {click: () => show('Jetons')}}, 'Jetons');
+    tabs.insertBefore(b, tabs.children[2]);
+  }).catch(() => {});
   const show = name => {
     for (const b of tabs.children) b.className = b.textContent === name ? 'on' : '';
     panel.textContent = ''; panel.append(views[name]());
@@ -413,11 +439,11 @@ document.addEventListener('visibilitychange', () => {
   else { if (!autoMine && hiddenSince && Date.now() - hiddenSince > HIDDEN_MS) lockNow(); hiddenSince = 0; }
 });
 
-async function confirmAndSend(box, button, text, kind, to, value) {
+async function confirmAndSend(box, button, text, kind, to, value, payload) {
   button.disabled = true;
   try {
     // Everything that is signed is shown first: network, operation, maximum fee.
-    const tx = await prepareTx(kind, to, value);
+    const tx = await prepareTx(kind, to, value, payload);
     if (!confirm(text + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee) +
                  ' REGAM (le réseau prélève le tarif du bloc, souvent moins).')) return;
     say(box, 'signature et envoi…', true);
@@ -448,19 +474,26 @@ function sendView() {
 
 function historyView() {
   const list = el('div', {}, el('p', {class: 'muted'}, 'chargement…'));
-  const LABELS = {1: 'Envoi', 2: 'Dépôt', 3: 'Retrait de dépôt', 4: 'Ticket de minage'};
+  const LABELS = {1: 'Envoi', 2: 'Dépôt', 3: 'Retrait de dépôt', 4: 'Ticket de minage',
+                  5: 'Création de jeton', 6: 'Envoi de jeton', 7: 'Émission de jeton', 8: 'Destruction de jeton',
+                  9: 'Fermeture d’émission', 10: 'Création de collection', 11: 'Nouvelle pièce',
+                  12: 'Don d’une pièce', 13: 'Destruction d’une pièce', 14: 'Fermeture de collection'};
   const load = async before => {
     const r = await api('/history/' + wallet.address + (before ? '/' + before : ''));
     if (!before) list.textContent = '';
     if (!r.txs.length && !before) list.append(el('p', {class: 'muted'}, 'Aucune transaction pour l\u2019instant.'));
     for (const t of r.txs) {
-      const incoming = t.kind === 1 && !t.outgoing;
-      const label = incoming ? 'Reçu' : LABELS[t.kind] || 'Transaction';
-      const sign = t.kind === 4 ? '' : (incoming || t.kind === 3 ? '+' : '−');
-      const other = t.kind === 1 ? (incoming ? t.from : t.to) : null;
+      // From kind 5 on, the amount counts units of a token, not REGAM: it is not shown
+      // here, where the decimals of that token are not known (see the tab "Jetons").
+      const asset = t.kind >= 5;
+      const incoming = [1, 6, 7, 11, 12].includes(t.kind) && !t.outgoing;
+      const label = !incoming ? LABELS[t.kind] || 'Transaction'
+        : t.kind === 1 ? 'Reçu' : t.kind >= 11 ? 'Pièce reçue' : 'Jeton reçu';
+      const sign = incoming || t.kind === 3 ? '+' : '−';
+      const other = [1, 6, 7, 11, 12].includes(t.kind) ? (incoming ? t.from : t.to) : null;
       list.append(el('div', {style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
         el('div', {class: 'row', style: 'justify-content:space-between'},
-          el('b', {}, label), el('b', {}, t.kind === 4 ? '' : sign + ' ' + amount(t.amount, 4) + ' REGAM')),
+          el('b', {}, label), el('b', {}, t.kind === 4 || asset ? '' : sign + ' ' + amount(t.amount, 4) + ' REGAM')),
         el('div', {class: 'muted'}, new Date(t.timestamp_ms).toLocaleString('fr-FR') + ' · bloc ' +
            t.height.toLocaleString('fr-FR')),
         other ? el('div', {class: 'mono muted'}, (incoming ? 'de ' : 'à ') + other.slice(0, 14) + '…' + other.slice(-6)) : ''));
@@ -473,6 +506,76 @@ function historyView() {
   load().catch(e => { list.textContent = 'Historique indisponible : ' + e.message; });
   return el('div', {}, el('h2', {}, 'Historique'), list,
     el('p', {class: 'muted'}, 'Les parts de minage et les récompenses de bloc arrivent directement sur le solde, sans transaction.'));
+}
+
+// Native tokens and unique pieces held by this address. What is shown comes from the
+// state of the network; the id of a token or of a collection is what tells two apart,
+// never its name or symbol, which anyone may choose.
+function assetsView() {
+  const list = el('div', {}, el('p', {class: 'muted'}, 'chargement…'));
+  const short = id => id.slice(0, 10) + '…' + id.slice(-6);
+  const form = (title, withAmount, go) => {
+    const to = el('input', {placeholder: 'RG…', autocomplete: 'off', spellcheck: 'false'});
+    const val = withAmount ? el('input', {placeholder: '0', inputmode: 'decimal'}) : null;
+    const box = el('div');
+    const btn = el('button', {on: {click: () => {
+      try {
+        if (to.value.trim() === wallet.address) throw new Error('c’est ta propre adresse');
+        go(parseAddress(to.value), to.value.trim(), val ? val.value : '', box, btn);
+      } catch (e) { say(box, e.message, false); }
+    }}}, title);
+    return el('div', {style: 'margin-top:8px'}, el('label', {}, 'Adresse du destinataire'), to,
+              val ? el('label', {}, 'Quantité') : '', val || '', box, btn);
+  };
+  const load = async () => {
+    const r = await api('/assets/' + wallet.address);
+    list.textContent = '';
+    list.append(el('h3', {}, 'Jetons'));
+    if (!r.tokens.length) list.append(el('p', {class: 'muted'}, 'Aucun jeton pour l’instant.'));
+    for (const t of r.tokens) {
+      const slot = el('div');
+      const open = el('button', {class: 'light', on: {click: () => {
+        slot.textContent = '';
+        slot.append(form('Envoyer ' + t.symbol, true, (dest, text, raw, box, btn) => {
+          const v = parseTokenAmount(raw, t.decimals);
+          if (v > BigInt(t.balance)) throw new Error('quantité supérieure à ce que tu détiens');
+          confirmAndSend(box, btn, 'Envoyer ' + tokenAmount(v, t.decimals) + ' ' + t.symbol + ' (jeton ' + short(t.id) + ') à\n' +
+                         text + ' ?\n\nUn envoi est définitif.', KINDS.TOKEN_TRANSFER, dest, v, unhex(t.id));
+        }));
+      }}}, 'Envoyer');
+      list.append(el('div', {class: 'asset', style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
+        el('div', {class: 'row', style: 'justify-content:space-between'},
+          el('b', {}, t.symbol + ' — ' + t.name), el('b', {}, tokenAmount(t.balance, t.decimals) + ' ' + t.symbol)),
+        el('div', {class: 'mono muted'}, 'jeton ' + short(t.id) + (t.open ? ' · émission ouverte' : ' · quantité fixe')),
+        open, slot));
+    }
+    list.append(el('h3', {style: 'margin-top:18px'}, 'Pièces uniques (NFT)'));
+    if (!r.pieces.length) list.append(el('p', {class: 'muted'}, 'Aucune pièce pour l’instant.'));
+    for (const q of r.pieces) {
+      const slot = el('div');
+      const title = q.symbol + ' n° ' + q.number;
+      const open = el('button', {class: 'light', on: {click: () => {
+        slot.textContent = '';
+        slot.append(form('Donner ' + title, false, (dest, text, raw, box, btn) => {
+          confirmAndSend(box, btn, 'Donner la pièce ' + title + ' (collection ' + short(q.collection) + ') à\n' +
+                         text + ' ?\n\nUn don est définitif : la pièce ne t’appartiendra plus.',
+                         KINDS.NFT_TRANSFER, dest, 0n, concat(unhex(q.collection), be(q.number, 8)));
+        }));
+      }}}, 'Donner');
+      list.append(el('div', {class: 'asset', style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
+        el('b', {}, title + (q.label ? ' — ' + q.label : '')),
+        el('div', {class: 'muted'}, q.name),
+        el('div', {class: 'mono muted'}, 'collection ' + short(q.collection) +
+           (/^0+$/.test(q.digest) ? '' : ' · empreinte ' + short(q.digest))),
+        open, slot));
+    }
+    if (r.more) list.append(el('p', {class: 'muted'}, 'Liste limitée aux cent premiers.'));
+  };
+  load().catch(e => { list.textContent = 'Jetons indisponibles : ' + e.message; });
+  return el('div', {}, el('h2', {}, 'Jetons et pièces'), list,
+    el('button', {class: 'light', on: {click: () => load().catch(() => {})}}, 'Actualiser'),
+    el('p', {class: 'muted'}, 'N’importe qui peut créer un jeton et lui donner le nom qu’il veut. ' +
+       'Seul son identifiant le distingue d’un autre : vérifie-le avant d’accepter un jeton en paiement.'));
 }
 
 function stakeView() {

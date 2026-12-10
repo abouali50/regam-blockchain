@@ -3,7 +3,11 @@ restarting (or a new node syncing) re-verifies everything from genesis.
 
 The store also keeps an index address -> (height, position of the transaction), so
 a wallet or the explorer can show the history of an address. It is rebuilt by the
-replay at start-up when it lags behind the blocks."""
+replay at start-up when it lags behind the blocks.
+
+A second index keeps, for each address, the native tokens and the unique pieces it
+has ever received (tokens.py, nfts.py). It only says where to look: what an address
+holds now is always read from the state, never from this index."""
 from __future__ import annotations
 
 import sqlite3
@@ -13,6 +17,7 @@ class MemoryStore:
     def __init__(self) -> None:
         self._blocks: list[tuple[bytes, bytes]] = []
         self._index: dict[bytes, list[tuple[int, int]]] = {}
+        self._assets: dict[bytes, dict[tuple[int, bytes], None]] = {}
         self._indexed = 0
 
     def height(self) -> int:
@@ -26,12 +31,18 @@ class MemoryStore:
     def get(self, height: int) -> tuple[bytes, bytes]:
         return self._blocks[height - 1]
 
-    def index(self, height: int, entries) -> None:
+    def index(self, height: int, entries, assets=()) -> None:
         if height != self._indexed + 1:
             return   # already indexed, or a hole before it: the next start fills it in order
         for addr, idx in entries:
             self._index.setdefault(bytes(addr), []).append((height, idx))
+        for addr, kind, ident in assets:
+            self._assets.setdefault(bytes(addr), {})[(kind, bytes(ident))] = None
         self._indexed = height
+
+    def assets(self, addr: bytes, kind: int, limit: int) -> list[bytes]:
+        """Ids of the tokens (kind 0) or pieces (kind 1) `addr` ever received, oldest first."""
+        return [i for k, i in self._assets.get(bytes(addr), {}) if k == kind][:limit]
 
     def history(self, addr: bytes, limit: int, before: int,
                 before_idx: int | None = None) -> list[tuple[int, int]]:
@@ -59,6 +70,9 @@ class SqliteStore:
             "CREATE TABLE IF NOT EXISTS addr_tx (addr BLOB NOT NULL, height INTEGER NOT NULL, "
             "idx INTEGER NOT NULL, PRIMARY KEY (addr, height, idx)) WITHOUT ROWID"
         )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS addr_asset (addr BLOB NOT NULL, kind INTEGER NOT NULL, "
+            "id BLOB NOT NULL, PRIMARY KEY (addr, kind, id)) WITHOUT ROWID")
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER)")
         self.db.commit()
         row = self.db.execute("SELECT value FROM meta WHERE key = 'indexed_to'").fetchone()
@@ -81,8 +95,9 @@ class SqliteStore:
             raise KeyError(height)
         return bytes(row[0]), bytes(row[1])
 
-    def index(self, height: int, entries) -> None:
-        """Record the addresses touched by the block at `height`, once and in order.
+    def index(self, height: int, entries, assets=()) -> None:
+        """Record the addresses touched by the block at `height`, once and in order,
+        and the tokens and pieces each address received in it.
 
         The mark `indexed_to` only moves one height at a time: if indexing a block
         failed, the following ones wait, and the replay at the next start indexes
@@ -93,8 +108,17 @@ class SqliteStore:
         with self.db:
             self.db.executemany("INSERT OR IGNORE INTO addr_tx VALUES (?, ?, ?)",
                                 [(bytes(a), height, i) for a, i in entries])
+            self.db.executemany("INSERT OR IGNORE INTO addr_asset VALUES (?, ?, ?)",
+                                [(bytes(a), k, bytes(i)) for a, k, i in assets])
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_to', ?)", (height,))
         self._indexed = height
+
+    def assets(self, addr: bytes, kind: int, limit: int) -> list[bytes]:
+        """Ids of the tokens (kind 0) or pieces (kind 1) `addr` ever received, in the
+        order of the ids."""
+        return [bytes(r[0]) for r in self.db.execute(
+            "SELECT id FROM addr_asset WHERE addr = ? AND kind = ? ORDER BY id LIMIT ?",
+            (bytes(addr), kind, limit))]
 
     def history(self, addr: bytes, limit: int, before: int,
                 before_idx: int | None = None) -> list[tuple[int, int]]:

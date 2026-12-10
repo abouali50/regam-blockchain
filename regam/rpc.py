@@ -7,6 +7,7 @@
   GET  /invite                 the invitation another server needs to join (if one was saved)
   GET  /mining/<address>       the puzzle a light miner must solve this epoch
   GET  /history/<address>[/<h>] latest transactions of an address (before height h)
+  GET  /assets/<address>        native tokens and unique pieces the address holds now
   GET  /portefeuille           the wallet page (keys made and kept in the browser)
   GET  /block/<height>         block header, transaction ids, finality signatures
   GET  /peers                  connected peers, known addresses, banned addresses (counts)
@@ -39,6 +40,7 @@ from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from . import nfts, tokens
+from .upgrades import TOKENS
 from .transaction import (COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_TRANSFER, TICKET, TOKEN_CREATE,
                           TOKEN_KINDS, Transaction, TxError)
 from .wallet_page import WALLET_HEADERS, wallet_page
@@ -53,6 +55,7 @@ TX_RATE, TX_BURST = 10, 50          # transactions per second and per client
 # A public gateway: one transaction per second and per client, small bodies only.
 PUBLIC_TX_RATE, PUBLIC_TX_BURST = 1, 5
 HISTORY_PAGE = 50
+ASSETS_PAGE = 100                     # tokens, and pieces, listed for one address
 HISTORY_CACHE_BYTES = 32 << 20        # blocks kept decoded for the history pages, in bytes
 WRITE_TIMEOUT = 10.0                  # a client that does not read its answer is dropped
 UNKNOWN_CLIENT = "client-sans-adresse"
@@ -235,6 +238,8 @@ class RpcServer:
         if method == "GET" and parts == ["status"]:
             return 200, {
                 "chain_id": p.chain_id,
+                # Do native tokens and collections exist in the next block? (upgrades.py)
+                "tokens": chain.state.rule(TOKENS, chain.height + 1),
                 "shard": chain.shard_id,
                 "shards": p.shard_count,
                 "genesis_hash": chain.genesis_hash.hex(),
@@ -297,6 +302,37 @@ class RpcServer:
             holder = parse_address(parts[2])
             return 200, {"token": info, "address": parts[2],
                          "balance": str(tokens.balance_of(chain.state, tid, holder, committed=True))}
+        if method == "GET" and len(parts) == 2 and parts[0] == "assets":
+            # What the address holds now. The index only says where to look (what it
+            # ever received); balances and owners are read from the state.
+            addr = parse_address(parts[1])
+            st = chain.state
+            held, pieces = [], []
+            token_ids = chain.store.assets(addr, 0, ASSETS_PAGE + 1)
+            piece_ids = chain.store.assets(addr, 1, ASSETS_PAGE + 1)
+            for tid in token_ids[:ASSETS_PAGE]:
+                token = tokens.get_token(st, tid, committed=True)
+                balance = tokens.balance_of(st, tid, addr, committed=True)
+                if token is not None and balance > 0:
+                    held.append({"id": tid.hex(), "symbol": token.symbol, "name": token.name,
+                                 "decimals": token.decimals, "open": token.open,
+                                 "balance": str(balance)})
+            names: dict[bytes, object] = {}
+            for pid in piece_ids[:ASSETS_PAGE]:
+                cid, number = pid[:32], int.from_bytes(pid[32:], "big")
+                piece = nfts.get_piece(st, cid, number, committed=True)
+                if piece is None or piece.owner != addr:
+                    continue          # given away or destroyed since
+                if cid not in names:
+                    names[cid] = nfts.get_collection(st, cid, committed=True)
+                c = names[cid]
+                pieces.append({"collection": cid.hex(), "symbol": c.symbol if c else "",
+                               "name": c.name if c else "", "number": number,
+                               "label": piece.label, "digest": piece.digest.hex()})
+            held.sort(key=lambda t: (t["symbol"], t["id"]))
+            pieces.sort(key=lambda q: (q["symbol"], q["collection"], q["number"]))
+            return 200, {"address": parts[1], "tokens": held, "pieces": pieces,
+                         "more": len(token_ids) > ASSETS_PAGE or len(piece_ids) > ASSETS_PAGE}
         if method == "GET" and len(parts) in (2, 3) and parts[0] == "collection":
             # /collection/<id>: a collection; /collection/<id>/<number>: one of its pieces.
             try:

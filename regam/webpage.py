@@ -76,7 +76,20 @@ footer { margin-top:24px; font-size:13px; color:var(--muted); overflow-wrap:anyw
 <script>
 const $ = id => document.getElementById(id);
 const UNIT = 1000000000n;   // 9 decimals
-const KINDS = {1: 'Transfert', 2: 'Dépôt', 3: 'Retrait de dépôt', 4: 'Ticket de minage'};
+const KINDS = {1: 'Transfert', 2: 'Dépôt', 3: 'Retrait de dépôt', 4: 'Ticket de minage',
+  5: 'Création de jeton', 6: 'Envoi de jeton', 7: 'Émission de jeton', 8: 'Destruction de jeton',
+  9: 'Fermeture d\u2019émission', 10: 'Création de collection', 11: 'Nouvelle pièce',
+  12: 'Don d\u2019une pièce', 13: 'Destruction d\u2019une pièce', 14: 'Fermeture de collection'};
+// Kinds that name a recipient, and kinds whose amount counts REGAM.
+const TO_KINDS = [1, 6, 7, 11, 12], REGAM_KINDS = [1, 2, 3];
+// What a transaction moves, in words: REGAM, units of a token (its own decimals are
+// on its record, not here), or a piece of a collection.
+function moved(tx) {
+  if (REGAM_KINDS.includes(tx.kind)) return amount(tx.amount) + ' REGAM';
+  if (tx.token) return (tx.kind === 9 ? '' : BigInt(tx.amount).toLocaleString('fr-FR') + ' unités · ') + 'jeton ' + short(tx.token, 6);
+  if (tx.collection) return 'collection ' + short(tx.collection, 6) + (tx.piece ? ' · n° ' + tx.piece : '');
+  return '—';
+}
 const KEEP = 10;
 const blocks = new Map();
 let status = null, lastStamp = 0, route = '', validators = null, validatorsAt = 0;
@@ -247,13 +260,13 @@ async function blockView(h) {
   v.appendChild(el('h2', 'Transactions (' + b.txs.length + ')'));
   if (!b.txs.length) v.appendChild(el('div', 'Aucune transaction dans ce bloc.', 'msg'));
   else {
-    const [wrap, body] = table(['Type', 'De', 'Vers', 'Montant (REGAM)', 'Hash']);
+    const [wrap, body] = table(['Type', 'De', 'Vers', 'Montant', 'Hash']);
     for (const tx of b.txs) {
       const row = el('tr');
       td(row, KINDS[tx.kind] || ('type ' + tx.kind));
       td(row, addrLink(tx.from));
-      td(row, tx.kind === 1 ? addrLink(tx.to) : '—');
-      td(row, tx.kind === 4 ? '—' : amount(tx.amount));
+      td(row, TO_KINDS.includes(tx.kind) ? addrLink(tx.to) : '—');
+      td(row, moved(tx));
       td(row, short(tx.hash, 8), 'mono muted');
       body.appendChild(row);
     }
@@ -296,7 +309,7 @@ async function addressView(addr) {
   if (route !== 'adresse/' + addr) return;
   v.appendChild(el('h2', 'Dernières transactions'));
   if (!hist.txs.length) { v.appendChild(el('div', 'Aucune transaction.', 'msg')); return; }
-  const [wrap, body] = table(['Bloc', 'Heure', 'Type', 'De', 'Vers', 'Montant (REGAM)']);
+  const [wrap, body] = table(['Bloc', 'Heure', 'Type', 'De', 'Vers', 'Montant']);
   for (const t of hist.txs) {
     const row = el('tr');
     td(row, link('#/bloc/' + t.height, '#' + t.height.toLocaleString('fr-FR')));
@@ -304,7 +317,7 @@ async function addressView(addr) {
     td(row, KINDS[t.kind] || ('type ' + t.kind));
     td(row, t.from === addr ? 'cette adresse' : addrLink(t.from));
     td(row, !t.to ? '—' : t.to === addr ? 'cette adresse' : addrLink(t.to));
-    td(row, t.kind === 4 ? '—' : amount(t.amount));
+    td(row, moved(t));
     body.appendChild(row);
   }
   v.appendChild(wrap);

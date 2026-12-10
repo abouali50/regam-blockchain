@@ -15,7 +15,9 @@ from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
 from .upgrades import MANDATE_LOCK, TOKENS, activation_heights
-from .transaction import TICKET, Transaction, TxError
+from . import nfts, tokens
+from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
+                          Transaction, TxError)
 
 
 class BlockError(Exception):
@@ -361,6 +363,28 @@ class Blockchain:
         if sum(self.tip_validators[a] for a in seen) < quorum(sum(self.tip_validators.values())):
             raise BlockError("the block does not carry the votes that finalized its parent")
 
+    def _assets_received(self, block: Block) -> list[tuple[bytes, int, bytes]]:
+        """(address, 0, token id) and (address, 1, piece id) for what each address
+        receives in a block that has just been applied. Every transaction of a final
+        block ran, so the pieces added to a collection in it are its last numbers."""
+        out, mints = [], {}
+        for tx in block.txs:
+            if tx.kind == TOKEN_CREATE:
+                out.append((tx.sender, 0, tokens.token_id(tx.sender, tx.nonce)))
+            elif tx.kind in (TOKEN_TRANSFER, TOKEN_MINT):
+                out.append((tx.to, 0, tx.payload))
+            elif tx.kind == NFT_TRANSFER:
+                out.append((tx.to, 1, tx.payload))
+            elif tx.kind == NFT_MINT:
+                mints.setdefault(tx.payload[:32], []).append(tx.to)
+        for cid, owners in mints.items():
+            collection = nfts.get_collection(self.state, cid, committed=True)
+            if collection is None:
+                continue
+            first = collection.minted - len(owners) + 1
+            out += [(to, 1, nfts.piece_id(cid, first + k)) for k, to in enumerate(owners)]
+        return out
+
     def _check_static(self, block: Block) -> None:
         hdr, p = block.header, self.params
         if hdr.chain_id != p.chain_id or hdr.shard_id != self.shard_id:
@@ -528,6 +552,7 @@ class Blockchain:
         self._refresh_validators()
         try:
             self.store.index(height, [(a, i) for i, tx in enumerate(block.txs)
-                                      for a in {tx.sender, tx.to} if a != ZERO_ADDR])
+                                      for a in {tx.sender, tx.to} if a != ZERO_ADDR],
+                             self._assets_received(block))
         except Exception:
             pass   # the history index is only a convenience; the next start rebuilds it

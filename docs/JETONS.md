@@ -97,8 +97,30 @@ regam collection        --collection <identifiant> [--number 1]
 
 RPC : `GET /collection/<identifiant>` et `GET /collection/<identifiant>/<numéro>`.
 
-Limite connue, pour l'étape 4 : la chaîne ne tient pas la liste des pièces d'une adresse.
-Le portefeuille la construira à partir de l'historique.
+
+## Étape 4 (faite, sur la branche `fonction/jetons-natifs`)
+
+Le portefeuille et l'explorateur montrent les jetons et les pièces.
+
+- **Portefeuille** (`/portefeuille`) : un onglet « Jetons » apparaît dès que le réseau a les
+  jetons (jamais avant l'activation). Il liste les jetons détenus avec leur solde, et les
+  pièces avec leur numéro, leur libellé et leur empreinte. On peut y envoyer un jeton et
+  donner une pièce ; chaque opération est montrée en entier avant d'être signée.
+  Créer un jeton, en émettre, détruire, fermer : par la ligne de commande pour l'instant.
+- **Explorateur** : les transactions de jetons et de pièces sont nommées (création, envoi,
+  émission, destruction, don…), avec le jeton ou la collection concernés.
+- **Historique du portefeuille** : un jeton reçu ou une pièce reçue y figure ; aucun montant
+  en REGAM n'est affiché pour une opération qui ne déplace pas de REGAM.
+
+Pour savoir ce qu'une adresse détient, le nœud tient un index de ce qu'elle a reçu
+(`GET /assets/<adresse>`). Cet index dit seulement où chercher : les soldes et les
+propriétaires sont toujours lus dans l'état du réseau. Il est reconstruit par le rejeu,
+comme l'index de l'historique, et la liste est limitée à cent jetons et cent pièces.
+
+`GET /status` indique `"tokens": true` quand la règle est en vigueur.
+
+N'importe qui peut créer un jeton et lui donner n'importe quel nom : le portefeuille affiche
+donc toujours l'identifiant du jeton, seul moyen de distinguer un vrai d'une imitation.
 
 ## Activation
 
@@ -109,5 +131,4 @@ premier bloc.
 
 ## Suite
 
-4. Portefeuille et explorateur : voir, envoyer, créer.
 5. Relecture de sécurité, rejeu complet du mainnet, puis choix de la hauteur d'activation.

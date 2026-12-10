@@ -49,6 +49,16 @@ def test_creer_et_envoyer_un_jeton_en_ligne_de_commande(tmp_path, procs):
     assert get(rpc, "/token/" + "00" * 32)[0] == 404 and get(rpc, "/token/xyz")[0] == 404
     assert info["open"] is False and "fermée (quantité fixe)" in out_show(regam, url, tid)
 
+    # what each address holds, as a wallet asks for it
+    me = json.load(open(faucet))["address"]
+    mine = json.loads(get(rpc, f"/assets/{me}")[2])
+    assert [(t["id"], t["symbol"], t["decimals"], t["open"]) for t in mine["tokens"]] == [(tid, "TEST", 2, False)]
+    assert mine["pieces"] == [] and mine["more"] is False
+    theirs = json.loads(get(rpc, f"/assets/{friend}")[2])
+    assert [(t["id"], t["balance"]) for t in theirs["tokens"]] == [(tid, "25050")]
+    assert json.loads(get(rpc, f"/assets/{format_address(KeyPair.generate().address)}")[2])["tokens"] == []
+    assert json.loads(get(rpc, "/status")[2])["tokens"] is True
+
     # a closed token cannot be issued; destroying what one holds lowers the supply
     refused = regam("token-mint", "--rpc", url, "--key", faucet, "--token", tid, "--amount", "1",
                     check=False)
@@ -56,6 +66,8 @@ def test_creer_et_envoyer_un_jeton_en_ligne_de_commande(tmp_path, procs):
     out = regam("token-burn", "--rpc", url, "--key", faucet, "--token", tid, "--amount", "999 749,5").stdout
     assert "détruit : 999 749,5 TEST" in out
     wait_for(lambda: json.loads(get(rpc, f"/token/{tid}")[2])["supply"] == "25050", timeout=60)
+    # everything destroyed: the token leaves the list of its former holder
+    wait_for(lambda: json.loads(get(rpc, f"/assets/{me}")[2])["tokens"] == [], timeout=60)
 
 
 def out_show(regam_cmd, url, tid):
@@ -138,6 +150,18 @@ def test_une_collection_et_ses_pieces_en_ligne_de_commande(tmp_path, procs):
     hist = json.loads(get(rpc, f"/history/{friend}")[2])["txs"]
     assert hist and (hist[0]["kind"], hist[0]["collection"], hist[0]["piece"]) == (12, cid, 1)
 
+    # the list of pieces follows the owner, with what the piece carries
+    theirs = json.loads(get(rpc, f"/assets/{friend}")[2])
+    assert theirs["pieces"] == [{"collection": cid, "symbol": "ACTES", "name": "Actes de test", "number": 1,
+                                 "label": "Acte n° 1", "digest": mark}]
+    assert json.loads(get(rpc, f"/assets/{me}")[2])["pieces"] == []
+    # two more pieces in a row: each takes its own number in the list of its owner
+    for label in ("Acte n° 2", "Acte n° 3"):
+        regam("nft-mint", "--rpc", url, "--key", faucet, "--collection", cid, "--label", label)
+    wait_for(lambda: len(json.loads(get(rpc, f"/assets/{me}")[2])["pieces"]) == 2, timeout=60)
+    assert [(q["number"], q["label"]) for q in json.loads(get(rpc, f"/assets/{me}")[2])["pieces"]] == \
+        [(2, "Acte n° 2"), (3, "Acte n° 3")]
+
     # the piece now belongs to the friend: its former owner can no longer destroy it
     refused = regam("nft-burn", "--rpc", url, "--key", faucet, "--collection", cid, "--number", "1",
                     check=False)
@@ -149,4 +173,4 @@ def test_une_collection_et_ses_pieces_en_ligne_de_commande(tmp_path, procs):
     refused = regam("nft-mint", "--rpc", url, "--key", faucet, "--collection", cid, check=False)
     assert refused.returncode != 0 and "collection est fermée" in refused.stdout + refused.stderr
     assert "fermée" in regam("collection", "--rpc", url, "--collection", cid).stdout
-    assert get(rpc, f"/collection/{cid}/2")[0] == 404 and get(rpc, "/collection/xyz")[0] == 404
+    assert get(rpc, f"/collection/{cid}/4")[0] == 404 and get(rpc, "/collection/xyz")[0] == 404
