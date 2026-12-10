@@ -142,10 +142,14 @@ Les frais ordinaires d'un bloc (0,0001 REGAM au minimum) ne changent pas.
 
 ## Activation
 
-La règle `TOKENS` (`regam/upgrades.py`) n'est **pas** active sur le mainnet : tant qu'une
-hauteur n'y est pas écrite, ces transactions y sont refusées exactement comme avant, et la
-racine d'état d'une chaîne sans jeton est inchangée. Un réseau neuf (test) l'a dès le
-premier bloc.
+Décidé le 10 décembre 2026 : la règle `TOKENS` (`regam/upgrades.py`) commence sur le
+mainnet au **bloc 300 601**, premier bloc de l'époque 167. Avant ce bloc, ces
+transactions y sont refusées exactement comme avant, et la racine d'état est inchangée :
+le rejeu des blocs 1 à 208 251 avec ce code (`deploy/verifier-rejeu.sh`, serveur de
+Paris, 10 décembre) retrouve la même pointe et la même racine.
+
+Les quatre validateurs doivent tourner avec cette version **avant** le bloc 300 601.
+Un réseau neuf (test) a la règle dès le premier bloc.
 
 ## Suite
 

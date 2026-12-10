@@ -36,9 +36,10 @@ def _create(st, kp, supply=1_000_00, height=1, nonce=0, symbol="TEST", name="Jet
 
 
 # ------------------------------------------------------------------ the mainnet
-def test_le_mainnet_ne_prend_pas_la_regle_tant_qu_elle_n_est_pas_programmee():
+def test_le_mainnet_prend_la_regle_au_bloc_programme():
     heights = activation_heights(bytes.fromhex(MAINNET))
-    assert heights[TOKENS] == NEVER and TOKENS not in ACTIVATIONS[MAINNET]
+    assert heights[TOKENS] == ACTIVATIONS[MAINNET][TOKENS] == 300_601
+    assert (heights[TOKENS] - 1) % 1800 == 0               # the first block of an epoch
     assert heights[MANDATE_LOCK] == 205_201                 # the scheduled rule is untouched
     assert activation_heights(b"\x01" * 32)[TOKENS] == 0   # a new chain has it from the start
 

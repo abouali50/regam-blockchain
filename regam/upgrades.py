@@ -57,6 +57,10 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
     # before then (second security review, 8 December 2026).
     "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd": {
         MANDATE_LOCK: 205_201,
+        # Native tokens and unique pieces (docs/JETONS.md). Block 300 601 opens epoch
+        # 167: all four validators must run this version before then. Decided by
+        # Aziz Mernissi on 10 December 2026, after the replay of blocks 1 to 208 251.
+        TOKENS: 300_601,
     },
 }
 
