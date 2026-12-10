@@ -1,5 +1,6 @@
 """Native tokens, first stage: creating a token and moving it (tokens.py).
-Decided 9 December 2026: creation costs 100 REGAM, burned; anyone may create.
+Decided 10 December 2026: creation costs 0.1 REGAM, burned, and the fee may be changed
+from a given height; anyone may create.
 Author: Aziz Mernissi"""
 import pytest
 
@@ -96,11 +97,51 @@ def test_creer_un_jeton_coute_cent_regam_detruits_et_credite_le_createur():
 
 def test_il_faut_avoir_les_frais_de_creation():
     poor = KeyPair.generate()
-    st = funded_state((poor, 99 * UNIT))
+    st = funded_state((poor, UNIT // 20))        # 0.05 REGAM: under the 0.1 of creation
     root = st.root()
     with pytest.raises(TxError, match="creation fee"):
         _create(st, poor)
     assert st.root() == root and st.get(poor.address).nonce == 0
+
+
+def test_les_frais_de_creation_changent_a_la_hauteur_programmee():
+    """The fee is 0.1 REGAM, and a change written for a height applies from that block
+    on, to tokens and to collections; the blocks before it keep the fee of their time."""
+    from regam import upgrades
+    from regam.transaction import collection_create
+    assert upgrades.CREATE_FEE == TOKEN_CREATE_FEE == UNIT // 10
+    alice = KeyPair.generate()
+    st = funded_state((alice, 500 * UNIT))
+    low = UNIT // 100
+    st.create_fees = ((0, UNIT // 10), (50, low))
+    assert [st.create_fee(h) for h in (1, 49, 50, 51)] == [UNIT // 10, UNIT // 10, low, low]
+
+    def paid(tx, height):
+        before = st.get(alice.address).balance
+        _apply(st, tx, height)
+        return before - st.get(alice.address).balance - P.base_fee
+
+    assert paid(token_create(alice, 1, 0, "AAA", "a", 0, FEE, CID), 49) == UNIT // 10
+    assert paid(token_create(alice, 1, 0, "BBB", "b", 1, FEE, CID), 50) == low
+    assert paid(collection_create(alice, "CCC", "c", 2, FEE, CID), 50) == low
+
+
+def test_le_calendrier_des_frais_est_verifie(monkeypatch):
+    from regam import upgrades
+    g = bytes(32)
+    assert upgrades.create_fees(g) == ((0, upgrades.CREATE_FEE),)
+    monkeypatch.setitem(upgrades.CREATE_FEE_CHANGES, g.hex(), ((300, 5), (200, 7)))
+    with pytest.raises(ValueError):
+        upgrades.create_fees(g)                      # heights must rise
+    monkeypatch.setitem(upgrades.CREATE_FEE_CHANGES, g.hex(), ((200, 7), (300, 5)))
+    assert upgrades.create_fees(g) == ((0, upgrades.CREATE_FEE), (200, 7), (300, 5))
+    assert upgrades.fee_at(upgrades.create_fees(g), 299) == 7
+
+
+def test_le_mainnet_demarre_avec_les_frais_de_base():
+    from regam import upgrades
+    mainnet = bytes.fromhex("0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd")
+    assert upgrades.create_fees(mainnet) == ((0, UNIT // 10),)
 
 
 def test_deux_jetons_du_meme_createur_ont_deux_identifiants():

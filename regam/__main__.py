@@ -39,8 +39,8 @@ from .executor import parallelism
 from .multishard import ShardedNetwork, keys_on_shard, run_load, try_submit
 from .service import NodeService, load_or_create_node_key
 from .shard import Inbound
-from .tokens import TOKEN_CREATE_FEE, TokenError, token_id
-from .nfts import COLLECTION_CREATE_FEE, NftError, collection_id
+from .tokens import TokenError, token_id
+from .nfts import NftError, collection_id
 from .transaction import (collection_close, collection_create, nft_burn, nft_mint, nft_transfer)
 from .transaction import (Transaction, stake, ticket, token_burn, token_close, token_create,
                           token_mint, token_transfer, unstake)
@@ -69,7 +69,7 @@ _FR = {
         "seul le créateur du jeton peut en émettre ou en fermer l'émission",
     "the issue of this token is closed": "l'émission de ce jeton est fermée : sa quantité est fixe",
     "the token would exceed the largest supply": "le jeton dépasserait la quantité la plus grande permise",
-    "insufficient balance for the creation fee": "solde insuffisant : créer un jeton coûte 100 REGAM",
+    "insufficient balance for the creation fee": "solde insuffisant : les frais de création (0,1 REGAM) ne sont pas couverts",
     "unknown transaction kind": "ce type de transaction n'existe pas (encore) sur ce réseau",
     "a symbol is 1 to 12 capital letters or digits": "le symbole fait 1 à 12 lettres capitales ou chiffres",
     "a name is 1 to 48 bytes": "le nom fait 1 à 48 octets",
@@ -1094,6 +1094,11 @@ def _submit(rpc: str, tx: Transaction) -> str:
     return _rpc(rpc, "/tx", {"tx": tx.encode().hex()})["hash"]
 
 
+def _create_fee(rpc: str) -> int:
+    """The creation fee the network applies to its next block."""
+    return int(_rpc(rpc, "/status")["create_fee"])
+
+
 def _account_and_fee(rpc: str, kp: KeyPair) -> tuple[dict, int, int]:
     status = _rpc(rpc, "/status")
     account = _rpc(rpc, f"/account/{format_address(kp.address)}")
@@ -1137,6 +1142,7 @@ def token_create_cmd(rpc: str, key_path: str, symbol: str, name: str, supply: st
     kp = _load_key(key_path)
     units = _token_units(supply, decimals)
     account, fee, chain_id = _account_and_fee(rpc, kp)
+    created = _create_fee(rpc)
     nonce = account["pending_nonce"]
     try:
         tx = token_create(kp, units, decimals, symbol.upper(), name, nonce, fee, chain_id, is_open)
@@ -1145,7 +1151,7 @@ def token_create_cmd(rpc: str, key_path: str, symbol: str, name: str, supply: st
     tx_hash = _submit(rpc, tx)
     print(f"jeton créé : {_token_amount(units, decimals, symbol.upper())} ({name})\n"
           f"émission : {_issue(is_open)}\n"
-          f"frais de création : {_amount(TOKEN_CREATE_FEE)}, détruits\n"
+          f"frais de création : {_amount(created)}, détruits\n"
           f"identifiant du jeton : {token_id(kp.address, nonce).hex()}\ntransaction {tx_hash}")
 
 
@@ -1228,6 +1234,7 @@ def _digest(text: str | None, file: str | None) -> bytes:
 def collection_create_cmd(rpc: str, key_path: str, symbol: str, name: str) -> None:
     kp = _load_key(key_path)
     account, fee, chain_id = _account_and_fee(rpc, kp)
+    created = _create_fee(rpc)
     nonce = account["pending_nonce"]
     try:
         tx = collection_create(kp, symbol.upper(), name, nonce, fee, chain_id)
@@ -1235,7 +1242,7 @@ def collection_create_cmd(rpc: str, key_path: str, symbol: str, name: str) -> No
         raise SystemExit(f"collection refusée : {_fr(e)}")
     tx_hash = _submit(rpc, tx)
     print(f"collection créée : {symbol.upper()} ({name})\n"
-          f"frais de création : {_amount(COLLECTION_CREATE_FEE)}, détruits\n"
+          f"frais de création : {_amount(created)}, détruits\n"
           f"identifiant de la collection : {collection_id(kp.address, nonce).hex()}\n"
           f"transaction {tx_hash}")
 
@@ -1590,7 +1597,7 @@ def main() -> None:
         d.add_argument("--rpc", default=DEFAULT_RPC)
         d.add_argument("--key", required=True)
         d.add_argument("--amount", required=True, help="en REGAM")
-    tc = sub.add_parser("token-create", help="crée un jeton natif (100 REGAM de frais, détruits)")
+    tc = sub.add_parser("token-create", help="crée un jeton natif (0,1 REGAM de frais, détruits)")
     tc.add_argument("--rpc", default=DEFAULT_RPC)
     tc.add_argument("--key", required=True)
     tc.add_argument("--symbol", required=True, help="1 à 12 lettres capitales ou chiffres, ex. TEST")
@@ -1620,7 +1627,7 @@ def main() -> None:
     ts.add_argument("--token", required=True, help="identifiant du jeton (64 caractères)")
     ts.add_argument("--to", required=True)
     ts.add_argument("--amount", required=True)
-    cc = sub.add_parser("collection-create", help="crée une collection de pièces uniques (NFT) ; 100 REGAM détruits")
+    cc = sub.add_parser("collection-create", help="crée une collection de pièces uniques (NFT) ; 0,1 REGAM détruits")
     cc.add_argument("--rpc", default=DEFAULT_RPC)
     cc.add_argument("--key", required=True)
     cc.add_argument("--symbol", required=True, help="1 à 12 lettres capitales ou chiffres")

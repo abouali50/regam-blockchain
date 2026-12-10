@@ -101,7 +101,8 @@ class Mempool:
         # what it holds: the queue stays executable from the first nonce to the last
         # (reviews of 8 December 2026, point 7). A replacement takes its old place.
         others = [t for n, (_, t) in self.by_sender.get(sender, {}).items() if n != tx.nonce]
-        if acc.spendable(height) < _cost(tx) + sum(_cost(t) for t in others):
+        created = chain.state.create_fee(height)
+        if acc.spendable(height) < _cost(tx, created) + sum(_cost(t, created) for t in others):
             raise MempoolError("insufficient balance")
         if tx.kind in TOKEN_KINDS and tx.kind != TOKEN_CREATE:
             token = tokens.get_token(chain.state, tx.payload, committed=True)
@@ -276,10 +277,9 @@ class Mempool:
         self._roll_epoch(self.chain.mining_info()[0])
 
 
-def _cost(tx: Transaction) -> int:
-    """The most a transaction can take from the spendable balance."""
-    if tx.kind == TOKEN_CREATE:
-        return tx.fee + tokens.TOKEN_CREATE_FEE
-    if tx.kind == COLLECTION_CREATE:
-        return tx.fee + nfts.COLLECTION_CREATE_FEE
+def _cost(tx: Transaction, created: int) -> int:
+    """The most a transaction can take from the spendable balance; `created` is the
+    creation fee of the next block (State.create_fee)."""
+    if tx.kind in (TOKEN_CREATE, COLLECTION_CREATE):
+        return tx.fee + created
     return tx.fee + (tx.amount if tx.kind in (TRANSFER, STAKE) else 0)

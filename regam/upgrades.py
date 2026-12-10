@@ -32,6 +32,13 @@ Rules:
 
 A rule that a listed network does not name is NOT active on it (NEVER): a running
 network takes a new rule only at a height written here, never by default.
+
+The fee burned to create a token or a collection is counted in REGAM, and the chain
+does not know what a REGAM is worth: a fee that is right today is too high once the
+coin is worth more. It starts very low (CREATE_FEE, decided 10 December 2026) and
+may be changed from a given height, the same way a rule starts (CREATE_FEE_CHANGES):
+every validator then applies the new fee at the same block, and the blocks before
+it replay with the fee of their time.
 """
 from __future__ import annotations
 
@@ -52,6 +59,36 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         MANDATE_LOCK: 205_201,
     },
 }
+
+
+# Burned to create a token or a collection, in the smallest unit: 0.1 REGAM.
+CREATE_FEE = 100_000_000
+
+# "<genesis hash, hex>": ((first height, fee), ...) in rising heights. Each entry
+# replaces the fee from its height on. A fee is never changed for past blocks.
+CREATE_FEE_CHANGES: dict[str, tuple[tuple[int, int], ...]] = {
+    # REGAM mainnet: no change yet. To lower the fee to 0.01 REGAM from block N:
+    # "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd": ((N, 10_000_000),),
+}
+
+
+def create_fees(genesis_hash: bytes) -> tuple[tuple[int, int], ...]:
+    """The creation fee over time on the network of this genesis: (first height, fee),
+    in rising heights, starting with CREATE_FEE at height 0."""
+    changes = tuple((int(h), int(f)) for h, f in CREATE_FEE_CHANGES.get(genesis_hash.hex(), ()))
+    if any(h <= 0 or f < 0 for h, f in changes) or list(changes) != sorted(set(changes)) \
+            or len({h for h, _ in changes}) != len(changes):
+        raise ValueError("creation fee changes must be in rising heights, each height once")
+    return ((0, CREATE_FEE),) + changes
+
+
+def fee_at(schedule: tuple[tuple[int, int], ...], height: int) -> int:
+    """The creation fee that applies to the block at `height`."""
+    fee = schedule[0][1]
+    for first, value in schedule:
+        if height >= first:
+            fee = value
+    return fee
 
 
 def activation_heights(genesis_hash: bytes) -> dict[str, int]:

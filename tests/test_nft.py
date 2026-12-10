@@ -55,14 +55,14 @@ def test_creer_une_collection_coute_100_regam_detruits():
     c = get_collection(st, cid)
     assert (c.creator, c.symbol, c.name, c.minted, c.live, c.open, c.created) == \
         (alice.address, "ART", "Collection de test", 0, 0, True, 7)
-    assert COLLECTION_CREATE_FEE == 100 * UNIT
-    assert st.get(alice.address).balance == before - P.base_fee - 100 * UNIT
-    assert st.burned - burned == 100 * UNIT + (P.base_fee - owed)
+    assert COLLECTION_CREATE_FEE == UNIT // 10
+    assert st.get(alice.address).balance == before - P.base_fee - COLLECTION_CREATE_FEE
+    assert st.burned - burned == COLLECTION_CREATE_FEE + (P.base_fee - owed)
 
 
-def test_sans_les_100_regam_pas_de_collection():
+def test_sans_les_frais_de_creation_pas_de_collection():
     poor = KeyPair.generate()
-    st = funded_state((poor, 99 * UNIT))
+    st = funded_state((poor, UNIT // 20))        # 0.05 REGAM: under the 0.1 of creation
     _refused(st, collection_create(poor, "ART", "x", 0, FEE, CID), "creation fee")
 
 

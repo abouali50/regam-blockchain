@@ -12,9 +12,11 @@ The id of a token is the hash of its creator and of the nonce of the transaction
 that created it: it is unique, and nobody can choose it or take one already used.
 Two tokens may carry the same symbol; only the id tells them apart.
 
-Creating a token costs TOKEN_CREATE_FEE on top of the fee of the block, burned in
-full: the state is paid for, and the network is not flooded with empty tokens
-(decided 9 December 2026). Anyone may create one.
+Creating a token costs a creation fee on top of the fee of the block, burned in
+full: the state is paid for, and the network is not flooded with empty tokens.
+The fee is small, 0.1 REGAM, and may be changed from a given height (upgrades.py;
+decided 10 December 2026, in place of the 100 REGAM of the day before): the state
+gives the fee of a block with State.create_fee(height). Anyone may create a token.
 
 Supply. A token is created either closed or open, and says so in its record:
   closed  the quantity given at creation is all there will ever be;
@@ -28,10 +30,10 @@ Author: Aziz Mernissi
 from __future__ import annotations
 
 from .codec import CodecError, Reader, Writer
-from .config import UNIT
+from .upgrades import CREATE_FEE
 from .crypto import ADDR_LEN, HASH_LEN, h
 
-TOKEN_CREATE_FEE = 100 * UNIT
+TOKEN_CREATE_FEE = CREATE_FEE          # where no change is scheduled (upgrades.py)
 MAX_DECIMALS = 18
 MAX_SYMBOL = 12
 MAX_NAME = 48

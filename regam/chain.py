@@ -14,7 +14,7 @@ from .crypto import (ALGORITHMS, EMPTY_ROOT, PUB_LEN, ZERO_ADDR, address_from_pu
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
-from .upgrades import MANDATE_LOCK, TOKENS, activation_heights
+from .upgrades import MANDATE_LOCK, TOKENS, activation_heights, create_fees
 from . import nfts, tokens
 from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
                           Transaction, TxError)
@@ -205,6 +205,7 @@ class Blockchain:
         self.tip: Header = genesis.header(self.state)
         self.genesis_hash = self.tip.hash
         self.state.activations = activation_heights(self.genesis_hash)
+        self.state.create_fees = create_fees(self.genesis_hash)
         self.store = store if store is not None else MemoryStore()
         self.sig_cache: set[bytes] = set()
         self.outgoing: dict[int, tuple] = {}  # height -> receipts that block sent to other shards

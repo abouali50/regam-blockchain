@@ -240,6 +240,7 @@ class RpcServer:
                 "chain_id": p.chain_id,
                 # Do native tokens and collections exist in the next block? (upgrades.py)
                 "tokens": chain.state.rule(TOKENS, chain.height + 1),
+                "create_fee": chain.state.create_fee(chain.height + 1),
                 "shard": chain.shard_id,
                 "shards": p.shard_count,
                 "genesis_hash": chain.genesis_hash.hex(),

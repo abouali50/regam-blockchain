@@ -20,7 +20,7 @@ Records, in the same Merkle tree as the accounts:
 The id of a collection is the hash of its creator and of the nonce of the transaction
 that created it. Pieces are numbered 1, 2, 3… in the order they are added; the number
 of a destroyed piece is never given again. Creating a collection costs the same burned
-fee as creating a token (tokens.TOKEN_CREATE_FEE).
+fee as creating a token (State.create_fee, see upgrades.py).
 
 Author: Aziz Mernissi
 """

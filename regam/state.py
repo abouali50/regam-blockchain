@@ -24,7 +24,7 @@ from .codec import Writer
 from .config import block_reward, epoch_of, fee_burn, is_epoch_start
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
-from .upgrades import MANDATE_LOCK, TOKENS
+from .upgrades import CREATE_FEE, MANDATE_LOCK, TOKENS, fee_at
 from . import nfts, tokens
 from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_MINT,
                           NFT_TRANSFER, STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE,
@@ -226,10 +226,16 @@ class State:
         # First height of each rule added after the network started (upgrades.py).
         # Not part of the state root: it is fixed by the code and the genesis.
         self.activations: dict[str, int] = {}
+        # The fee burned to create a token or a collection, over time (upgrades.py).
+        self.create_fees: tuple[tuple[int, int], ...] = ((0, CREATE_FEE),)
 
     def rule(self, name: str, height: int) -> bool:
         """Does the rule `name` (see upgrades.py) apply to the block at `height`?"""
         return height >= self.activations.get(name, 0)
+
+    def create_fee(self, height: int) -> int:
+        """The fee burned to create a token or a collection in the block at `height`."""
+        return fee_at(self.create_fees, height)
 
     # ------------------------------------------------------------------- access
     def get(self, addr: bytes) -> Account:
@@ -657,7 +663,7 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
         if shards > 1:
             raise TxError("tokens are not available on a network with several shards")
         if kind == TOKEN_CREATE:
-            if spendable < fee + tokens.TOKEN_CREATE_FEE:
+            if spendable < fee + state.create_fee(height):
                 raise TxError("insufficient balance for the creation fee")
             try:
                 decimals, is_open, symbol, name = tokens.parse_create(tx.payload)
@@ -687,7 +693,7 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
             raise TxError("collections are not available on a network with several shards")
         try:
             if kind == COLLECTION_CREATE:
-                if spendable < fee + nfts.COLLECTION_CREATE_FEE:
+                if spendable < fee + state.create_fee(height):
                     raise TxError("insufficient balance for the creation fee")
                 symbol, name = nfts.parse_collection(tx.payload)
                 cid = nfts.collection_id(sender, tx.nonce)
@@ -743,8 +749,9 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
         state.queue_add(release, sender)
     elif kind == TOKEN_CREATE:
         # The creation fee is burned in full; the whole supply goes to the creator.
-        a.balance -= fee + tokens.TOKEN_CREATE_FEE
-        state.burn(tokens.TOKEN_CREATE_FEE)
+        created = state.create_fee(height)
+        a.balance -= fee + created
+        state.burn(created)
         tokens.put_token(state, tid, tokens.Token(
             sender, tx.amount, decimals, symbol, name, height, is_open))
         tokens.set_balance(state, tid, sender, tx.amount)
@@ -768,8 +775,9 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
         tokens.put_token(state, tid, token)
     elif kind == COLLECTION_CREATE:
         # Same burned fee as a token; the collection starts open and empty.
-        a.balance -= fee + nfts.COLLECTION_CREATE_FEE
-        state.burn(nfts.COLLECTION_CREATE_FEE)
+        created = state.create_fee(height)
+        a.balance -= fee + created
+        state.burn(created)
         nfts.put_collection(state, cid, nfts.Collection(sender, symbol, name, height))
     elif kind == NFT_MINT:
         a.balance -= fee

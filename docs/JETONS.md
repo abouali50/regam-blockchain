@@ -10,7 +10,7 @@ chaque nœud, et les jetons sont inscrits dans la racine d'état comme les compt
 
 | Point | Décision |
 |---|---|
-| Frais de création | 100 REGAM par jeton, détruits en totalité, en plus des frais du bloc |
+| Frais de création | 0,1 REGAM par jeton, détruits en totalité, en plus des frais du bloc. Montant modifiable plus tard, à partir d'un bloc choisi (voir « Frais de création ») |
 | Qui peut créer | tout le monde, sans autorisation |
 | Premier jeton | un jeton de test, sur un réseau de test |
 | Destruction des NFT | autorisée, par leur propriétaire seulement |
@@ -23,7 +23,7 @@ chaque nœud, et les jetons sont inscrits dans la racine d'état comme les compt
 | Qui peut émettre | le créateur du jeton, lui seul, et seulement si le jeton est ouvert |
 | Fermer l'émission | possible à tout moment par le créateur ; définitif, sans retour |
 | Destruction d'un jeton | chaque détenteur peut détruire ce qu'il détient, jamais ce que détient un autre |
-| Frais d'une collection | 100 REGAM détruits à la création, comme pour un jeton ; ajouter une pièce ne coûte que les frais du bloc |
+| Frais d'une collection | 0,1 REGAM détruits à la création, comme pour un jeton ; ajouter une pièce ne coûte que les frais du bloc |
 | Qui ajoute des pièces | le créateur de la collection, lui seul, tant qu'il ne l'a pas fermée (fermeture définitive) |
 | Contenu d'une pièce | une empreinte de document (32 octets) et un libellé (96 octets), écrits une fois, jamais modifiés |
 | Reprise d'une pièce | impossible : une fois donnée, le créateur n'a plus aucun droit sur elle |
@@ -74,7 +74,7 @@ regam token-close  --key ma-cle.json --token <identifiant>
 Une **collection** est une série numérotée de **pièces uniques** (NFT). Chaque pièce a un
 seul propriétaire à la fois.
 
-- `COLLECTION_CREATE` : crée une collection (symbole, nom). 100 REGAM détruits.
+- `COLLECTION_CREATE` : crée une collection (symbole, nom). 0,1 REGAM détruits.
 - `NFT_MINT` : le créateur ajoute une pièce et désigne son propriétaire. Les pièces sont
   numérotées 1, 2, 3… dans l'ordre ; le numéro d'une pièce détruite n'est jamais redonné.
 - `NFT_TRANSFER` : le propriétaire donne sa pièce à une autre adresse.
@@ -121,6 +121,24 @@ comme l'index de l'historique, et la liste est limitée à cent jetons et cent p
 
 N'importe qui peut créer un jeton et lui donner n'importe quel nom : le portefeuille affiche
 donc toujours l'identifiant du jeton, seul moyen de distinguer un vrai d'une imitation.
+
+## Frais de création (décidé le 10 décembre 2026)
+
+Créer un jeton ou une collection détruit **0,1 REGAM**, en plus des frais du bloc.
+Le montant de la veille (100 REGAM) est abandonné : la chaîne compte en REGAM et ne
+connaît pas le prix du REGAM, donc un montant élevé deviendrait un obstacle si la
+monnaie prend de la valeur.
+
+Le montant peut être changé plus tard, sans toucher aux blocs déjà produits :
+
+- le changement s'écrit dans `regam/upgrades.py` (`CREATE_FEE_CHANGES`), pour un réseau
+  donné, sous la forme « à partir du bloc N, les frais valent X » ;
+- tous les validateurs doivent avoir la nouvelle version **avant** le bloc N ;
+- les blocs d'avant N se relisent avec les frais de leur époque ;
+- `GET /status` donne `create_fee`, les frais appliqués au prochain bloc ; les
+  commandes `token-create` et `collection-create` affichent ce montant réel.
+
+Les frais ordinaires d'un bloc (0,0001 REGAM au minimum) ne changent pas.
 
 ## Activation
 
