@@ -15,9 +15,9 @@ chaque nœud, et les jetons sont inscrits dans la racine d'état comme les compt
 | Premier jeton | un jeton de test, sur un réseau de test |
 | Destruction des NFT | autorisée, par leur propriétaire seulement |
 
-À confirmer par Aziz Mernissi (choix pris à l'étape 2, modifiables avant l'activation) :
+Confirmé par Aziz Mernissi le 10 décembre 2026 :
 
-| Point | Choix proposé |
+| Point | Décision |
 |---|---|
 | Quantité d'un jeton | fixe par défaut ; « ouverte » seulement si le créateur le demande à la création |
 | Qui peut émettre | le créateur du jeton, lui seul, et seulement si le jeton est ouvert |
@@ -150,3 +150,8 @@ premier bloc.
 ## Suite
 
 5. Relecture de sécurité, rejeu complet du mainnet, puis choix de la hauteur d'activation.
+
+Relecture du 10 décembre 2026 (code de consensus : `state.py`, `transaction.py`,
+`tokens.py`, `nfts.py`, `executor.py`) : un constat mineur corrigé (une collection
+pleine restait impossible à fermer). Reste à faire : le rejeu du mainnet sur un
+serveur (`deploy/verifier-rejeu.sh`), puis le choix de la hauteur par Aziz Mernissi.

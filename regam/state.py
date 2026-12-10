@@ -716,7 +716,7 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
                         raise TxError("only the creator of a collection may add a piece or close it")
                     if not collection.open:
                         raise TxError("this collection is closed")
-                    if collection.minted >= nfts.MAX_PIECES:
+                    if kind == NFT_MINT and collection.minted >= nfts.MAX_PIECES:
                         raise TxError("this collection is full")
                 else:
                     piece = nfts.get_piece(state, cid, number)
