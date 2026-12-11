@@ -38,9 +38,9 @@ from .transaction import Transaction, TxError, ticket
 class Node:
     def __init__(self, genesis: Genesis, keypair: KeyPair | None = None, store=None,
                  name: str = "", sign_state_path: str | None = None, shard_id: int = 0,
-                 cross=None) -> None:
+                 cross=None, checkpoint_every: int = 0) -> None:
         self.name = name
-        self.chain = Blockchain(genesis, store, shard_id, cross)
+        self.chain = Blockchain(genesis, store, shard_id, cross, checkpoint_every)
         self.mempool = Mempool(self.chain)
         self.inbound: dict[int, dict[int, Inbound]] = {}   # source shard -> number -> receipt
         self.kp = keypair

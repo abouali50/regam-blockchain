@@ -11,7 +11,7 @@ from .chain import BlockError, Genesis
 from .codec import CodecError, Reader, Writer
 from .consensus import ConsensusError
 from .crypto import KeyPair, h, verify
-from . import noise, polw
+from . import checkpoint, noise, polw
 from .driver import ConsensusDriver, Timing
 from .mempool import MempoolError
 from .node import Node
@@ -59,7 +59,10 @@ class NodeService:
             store = SqliteStore(os.path.join(home, "chain.db"))
             sign_path = os.path.join(home, "sign_state.json")
             node_key = load_or_create_node_key(os.path.join(home, "node_key.json"))
-        self.node = Node(genesis, keypair, store, name, sign_path)
+        # A node with a home starts from its latest checkpoint and writes one about
+        # every hour. REGAM_REPLAY_ALL=1 replays and re-verifies every block instead.
+        every = checkpoint.EVERY if store is not None and not os.environ.get("REGAM_REPLAY_ALL") else 0
+        self.node = Node(genesis, keypair, store, name, sign_path, checkpoint_every=every)
         block_time = self.node.chain.params.block_time_ms / 1000
         self.timing = timing or Timing(block_interval=block_time)
         self.mine = mine and keypair is not None   # a node with an identity mines its ticket
@@ -78,6 +81,15 @@ class NodeService:
         self.driver = ConsensusDriver(self.node, self.broadcast, self.timing, self._committed)
         self.initial_peers = list(peers)
         self.log = log
+        chain = self.node.chain
+        if log is not None and chain.height:
+            for why in chain.checkpoint_refused:
+                log(f"point de reprise écarté (bloc {why})")
+            if chain.resumed_from:
+                log(f"reprise au bloc #{chain.resumed_from} : "
+                    f"{chain.height - chain.resumed_from} blocs relus au lieu de {chain.height}")
+            else:
+                log(f"toute la chaîne relue : {chain.height} blocs")
         self._seen: set[bytes] = set()
         self._sync_until = 0.0
         self._ticker: asyncio.Task | None = None

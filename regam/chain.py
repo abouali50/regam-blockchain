@@ -15,7 +15,7 @@ from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
 from .upgrades import MANDATE_LOCK, TOKENS, activation_heights, create_fees
-from . import nfts, tokens
+from . import checkpoint, nfts, tokens
 from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
                           Transaction, TxError)
 
@@ -197,7 +197,10 @@ class Blockchain:
     their blocks are final); a network with a single shard needs none."""
 
     def __init__(self, genesis: Genesis, store=None, shard_id: int = 0,
-                 cross: CrossShard | None = None) -> None:
+                 cross: CrossShard | None = None, checkpoint_every: int = 0) -> None:
+        """`checkpoint_every` > 0: start from the latest checkpoint of the store when
+        one holds (checkpoint.py), and write one every that many blocks. 0, the
+        default: replay and re-verify every block from the first, write none."""
         self.params = genesis.params
         self.shard_id = shard_id
         self.cross = cross
@@ -219,9 +222,62 @@ class Blockchain:
         self.tip_votes: dict[bytes, Vote] = {}
         self.tip_round = 0
         self._refresh_validators()
-        for height in range(1, self.store.height() + 1):   # replay and re-verify
+        # Receipts between shards are kept in memory by the replay: a network with
+        # several shards always replays everything.
+        self.checkpoint_every = checkpoint_every if self.params.shard_count == 1 else 0
+        self.resumed_from = 0             # height of the checkpoint this start used, or 0
+        self.checkpoint_refused: list[str] = []      # why older ones were set aside
+        top = self.store.height()
+        if self.checkpoint_every:
+            self._resume(genesis, top)
+        for height in range(self.height + 1, top + 1):     # replay and re-verify
             raw_block, raw_commit = self.store.get(height)
             self.commit_block(Block.decode(raw_block), Commit.decode(raw_commit), persist=False)
+        if self.checkpoint_every and top - self.resumed_from >= self.checkpoint_every:
+            self.save_checkpoint()        # the next start will not replay this again
+
+    # --------------------------------------------------------------- checkpoints
+    def _resume(self, genesis: Genesis, top: int) -> None:
+        """Start from the latest checkpoint that passes every check; from none if
+        none does (the caller then replays from the first block)."""
+        for height, data in self.store.checkpoints():
+            try:
+                if not 0 < height <= top:
+                    raise checkpoint.CheckpointError("no block at the height of the checkpoint")
+                if self.store.indexed_to() < height:
+                    # The history index is filled by the replay: start before its hole.
+                    raise checkpoint.CheckpointError("the history index is behind the checkpoint")
+                at, block_hash, state, validators, pubkeys = checkpoint.restore(
+                    data, self.params, self.genesis_hash, self.shard_id)
+                raw_block, raw_commit = self.store.get(height)
+                block = Block.decode(raw_block)
+                if at != height or block.header.height != height or block.hash != block_hash:
+                    raise checkpoint.CheckpointError("the checkpoint is not for the block of the store")
+                if state.root() != block.header.state_root:
+                    raise checkpoint.CheckpointError("the state of the checkpoint is not the one the block commits to")
+                votes = verify_commit(Commit.decode(raw_commit), block.hash, height,
+                                      self.params.chain_id, self.shard_id, validators, pubkeys)
+            except (checkpoint.CheckpointError, ConsensusError, ValueError, KeyError) as e:
+                self.checkpoint_refused.append(f"{height}: {e}")
+                continue
+            state.activations, state.create_fees = self.state.activations, self.state.create_fees
+            self.state, self.tip = state, block.header
+            self.tip_validators, self.tip_pubkeys = validators, pubkeys
+            self.tip_votes, self.tip_round = votes, Commit.decode(raw_commit).round
+            self._refresh_validators()
+            self.resumed_from = height
+            return
+
+    def save_checkpoint(self) -> bool:
+        """Write the committed state at the tip into the store. Never fatal: a node
+        that cannot write one only starts slower next time."""
+        if self.height == 0 or self._pending is not None:
+            return False
+        try:
+            self.store.save_checkpoint(self.height, checkpoint.encode(self), checkpoint.KEEP)
+        except Exception:
+            return False
+        return True
 
     # --------------------------------------------------------------------- views
     @property
@@ -557,3 +613,5 @@ class Blockchain:
                              self._assets_received(block))
         except Exception:
             pass   # the history index is only a convenience; the next start rebuilds it
+        if persist and self.checkpoint_every and height % self.checkpoint_every == 0:
+            self.save_checkpoint()
