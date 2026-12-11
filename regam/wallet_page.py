@@ -12,6 +12,8 @@ Auteur : Aziz Mernissi
 import functools
 import os
 
+from .logo import LOGO_DATA_URI
+
 WALLET_HEADERS = (
     "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; "
     "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; "
@@ -25,6 +27,7 @@ _PAGE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Portefeuille REGAM</title>
+<link rel="icon" href="__LOGO__">
 <style>
 :root { --bg:#f5f6f8; --card:#fff; --text:#14171c; --muted:#5d6878; --line:#e3e6eb;
         --ok:#0a7d5a; --okbg:#e3f5ee; --bad:#b42318; --badbg:#fde8e6; --accent:#14171c; }
@@ -37,6 +40,7 @@ body { margin:0; background:var(--bg); color:var(--text);
 main { max-width:560px; margin:0 auto; padding:24px 16px 48px; }
 header { display:flex; justify-content:space-between; align-items:center; gap:8px; }
 h1 { font-size:20px; margin:0; } h1 span { color:var(--muted); font-weight:400; }
+h1 img { width:34px; height:34px; border-radius:50%; vertical-align:middle; margin-right:8px; }
 h2 { font-size:16px; margin:0 0 12px; }
 a { color:inherit; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px;
@@ -73,7 +77,7 @@ input[type=checkbox] { width:auto; margin-right:8px; vertical-align:middle; }
 <body>
 <main>
 <header>
-  <h1>REGAM <span>— Portefeuille</span></h1>
+  <h1><img src="__LOGO__" alt="">REGAM <span>— Portefeuille</span></h1>
   <a href="/" class="muted">Explorateur</a>
 </header>
 <div id="app"></div>
@@ -727,4 +731,5 @@ def wallet_page(chain_id: int = 7342) -> str:
     library file."""
     with open(os.path.join(os.path.dirname(__file__), "vendor", "regam_pq.js"),
               encoding="utf-8") as f:
-        return _PAGE.replace("__CHAIN_ID__", str(int(chain_id))).replace("__PQ__", f.read())
+        return (_PAGE.replace("__LOGO__", LOGO_DATA_URI)
+                .replace("__CHAIN_ID__", str(int(chain_id))).replace("__PQ__", f.read()))
