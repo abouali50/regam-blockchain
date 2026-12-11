@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo/regam-logo-256.png" alt="Logo officiel de REGAM Blockchain" width="160"></p>
+
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le

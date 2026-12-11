@@ -6,12 +6,15 @@ HTML. Pages are chosen by the part after "#": #/bloc/<n>, #/adresse/<RG...>.
 Author: Aziz Mernissi.
 """
 
+from .logo import LOGO_DATA_URI
+
 STATUS_PAGE = """<!doctype html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>REGAM Blockchain — Explorateur</title>
+<link rel="icon" href="__LOGO__">
 <style>
 :root { --bg:#f5f6f8; --card:#ffffff; --text:#14171c; --muted:#5d6878; --line:#e3e6eb;
         --ok:#0a7d5a; --okbg:#e3f5ee; --bad:#b42318; --badbg:#fde8e6; --link:#1f5fbf; }
@@ -25,6 +28,7 @@ main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
 header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
 h1 { font-size:20px; margin:0; letter-spacing:.02em; }
 h1 a { color:inherit; text-decoration:none; }
+h1 img { width:34px; height:34px; border-radius:50%; vertical-align:middle; margin-right:8px; }
 h1 span { color:var(--muted); font-weight:400; }
 a { color:var(--link); text-decoration:none; }
 a:hover { text-decoration:underline; }
@@ -63,7 +67,7 @@ footer { margin-top:24px; font-size:13px; color:var(--muted); overflow-wrap:anyw
 <body>
 <main>
   <header>
-    <h1><a href="#/">REGAM Blockchain</a> <span id="net">— Explorateur</span></h1>
+    <h1><a href="#/"><img src="__LOGO__" alt="">REGAM Blockchain</a> <span id="net">— Explorateur</span></h1>
     <span><a href="/portefeuille">Portefeuille</a> &nbsp; <span id="pill" class="pill bad">connexion…</span></span>
   </header>
   <form id="search">
@@ -374,4 +378,4 @@ setInterval(tick, 1000);
 </script>
 </body>
 </html>
-"""
+""".replace("__LOGO__", LOGO_DATA_URI)
