@@ -71,13 +71,13 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page.wait_for_selector("text=Transmise au réseau")
         wait_for(lambda: int(account(other)["balance"]) == 12_500_000_000, timeout=60)
         page.click("button:text-is('Historique')")
-        page.wait_for_selector("text=− 12,5 REGAM")
-        page.wait_for_selector("text=Reçu")                  # the 2 000 REGAM of the faucet
+        page.wait_for_selector("text=− 12,5 RGC")
+        page.wait_for_selector("text=Reçu")                  # the 2 000 RGC of the faucet
 
         # mining needs the deposit first, and says so (the miner in the page, 9 December)
         page.click("button:text-is('Miner')")
         page.click("text=Miner le ticket de cette heure")
-        page.wait_for_selector("text=il faut d’abord bloquer 1 000 REGAM")
+        page.wait_for_selector("text=il faut d’abord bloquer 1 000 RGC")
 
         page.click("button:text-is('Dépôt')")
         page.fill("input[placeholder='1 000']", "1000")

@@ -56,7 +56,7 @@ def test_public_gateway_and_miner_for_everyone(tmp_path, procs):
     gw_url = f"http://127.0.0.1:{rpc}"
     out = regam("mineur", "--rpc", gw_url, "--key", key, "--une-fois", check=False)
     assert out.returncode != 0 and "Nouvelle clé de mineur créée" in out.stdout
-    assert "il faut 1 000 REGAM en dépôt" in out.stdout
+    assert "il faut 1 000 RGC en dépôt" in out.stdout
     assert oct(os.stat(key).st_mode & 0o777) == "0o600"
     address = re.search(r"Adresse du mineur : (\S+)", out.stdout).group(1)
     assert address == format_address(_load_key(key).address)
@@ -66,7 +66,7 @@ def test_public_gateway_and_miner_for_everyone(tmp_path, procs):
     wait_for(lambda: int(json.loads(get(rpc, f"/account/{address}")[2])["balance"]) > 0,
              timeout=60)
     out = regam("mineur", "--rpc", gw_url, "--key", key, "--depot-auto", "--une-fois").stdout
-    assert "dépôt de 1 000 REGAM envoyé" in out and "ticket envoyé" in out
+    assert "dépôt de 1 000 RGC envoyé" in out and "ticket envoyé" in out
     acc = lambda: json.loads(get(rpc, f"/account/{address}")[2])
     wait_for(lambda: acc()["has_ticket"] and int(acc()["deposit"]) == 1000 * 10**9, timeout=60)
     hist = json.loads(get(rpc, f"/history/{address}")[2])["txs"]

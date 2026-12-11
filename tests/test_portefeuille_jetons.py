@@ -114,7 +114,7 @@ def test_tokens_and_pieces_in_the_browser(tmp_path, procs):
         page.wait_for_selector("text=Pièce reçue")
         page.wait_for_selector("text=Don d’une pièce")
         shown = page.inner_text("body").replace("\u202f", " ").replace("\xa0", " ")
-        assert "25 050" not in shown and "10 025" not in shown and "− 0 REGAM" not in shown
+        assert "25 050" not in shown and "10 025" not in shown and "− 0 RGC" not in shown
 
         # the explorer names the same transactions
         page.goto(url + "/#/adresse/" + other)

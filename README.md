@@ -1,7 +1,7 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin (symbole REGAM)**. Version 0.9.0, **post-quantique** — le code applique les
+**REGAM Coin** : une pièce s'appelle un REGAM, les montants s'écrivent en **RGC**. Version 0.9.0, **post-quantique** — le code applique les
 règles du [white paper v0.4](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
@@ -14,16 +14,16 @@ Auteur : Aziz Mernissi
 
 | Paramètre | Valeur |
 |---|---|
-| Monnaie | REGAM Coin (symbole REGAM), 9 décimales |
-| Offre maximale | 1 000 000 000 REGAM, plafond dans le code |
+| Monnaie | REGAM Coin — unité : le REGAM, symbole : RGC, 9 décimales |
+| Offre maximale | 1 000 000 000 RGC, plafond dans le code |
 | Temps de bloc | 2 secondes, finalité immédiate à 2/3 des votes du comité |
 | Époque | 1 800 blocs, soit 1 heure |
-| Récompense de bloc | 9,5129 REGAM au départ, divisée par 2 tous les 2 ans (31 536 000 blocs) |
+| Récompense de bloc | 9,5129 RGC au départ, divisée par 2 tous les 2 ans (31 536 000 blocs) |
 | Partage de la récompense | 50 % au validateur qui propose le bloc, 50 % au pool des mineurs légers |
-| Frais | 0,0001 REGAM fixes, surtaxe de congestion plafonnée à ×10 |
+| Frais | 0,0001 RGC fixes, surtaxe de congestion plafonnée à ×10 |
 | Frais brûlés | 50 % jusqu'à l'année 10, puis tout va aux validateurs |
-| Dépôt minimum | 1 000 REGAM pour miner et entrer au comité, rendus 21 jours après le retrait |
-| Comité | une voix par tranche de 1 000 REGAM bloquée ; jusqu'à 201 validateurs tous siègent, au-delà 201 voix sont tirées au sort |
+| Dépôt minimum | 1 000 RGC pour miner et entrer au comité, rendus 21 jours après le retrait |
+| Comité | une voix par tranche de 1 000 RGC bloquée ; jusqu'à 201 validateurs tous siègent, au-delà 201 voix sont tirées au sort |
 | Double vote | dépôt confisqué (brûlé) et identité exclue |
 | Membre du comité qui ne vote plus | écarté du comité après 300 blocs manqués d'affilée (10 minutes), pour un jour, sans amende ; la durée double à chaque récidive, jusqu'à 30 jours |
 | Signatures, comptes | ML-DSA-65 (NIST FIPS 204, post-quantique), modèle à comptes, adresses de 32 octets |
@@ -45,7 +45,7 @@ ne peuvent ni être envoyés ni être déposés avant leur date.
 
 ### Calendrier d'émission
 
-| Ère | Années | Récompense par bloc (REGAM) | Émis (millions) | Cumul (millions) |
+| Ère | Années | Récompense par bloc (RGC) | Émis (millions) | Cumul (millions) |
 |---|---|---|---|---|
 | 1 | 0 à 2 | 9,5129 | 300 | 300 |
 | 2 | 2 à 4 | 4,7565 | 150 | 450 |
@@ -86,7 +86,7 @@ fonds (`fonds/`) et un dossier par nœud : `key.json` (identité du validateur),
 (identité réseau), `config.json`. Chaque nœud y ajoute `chain.db` (blocs) et
 `sign_state.json` (ce qu'il a déjà signé). Sans `key.json`, un nœud est un observateur.
 
-Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 REGAM`.
+Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 RGC`.
 
 ## Minage léger
 
@@ -104,7 +104,7 @@ regam mineur
 ```
 
 La première fois, il crée la clé du mineur sur l'ordinateur (`~/.regam/mineur.json`, elle
-n'en sort jamais) et affiche l'adresse où recevoir des REGAM. Dès que 1 000 REGAM sont
+n'en sort jamais) et affiche l'adresse où recevoir des REGAM. Dès que 1 000 RGC sont
 arrivés, il propose de les bloquer en dépôt, puis résout le puzzle de chaque époque et envoie
 le ticket, sans fin. Une coupure réseau ne l'arrête pas : il attend et réessaie. Il passe par
 la passerelle publique (`https://blockchain.pay212.online`, voir plus bas).
@@ -127,7 +127,7 @@ regam unstake --key mineur.json --amount 1000       # retrait, rendu après 21 j
   ticket tout seul et se déclare candidat au comité. S'il est tiré au sort, il vote les blocs
   de l'époque suivante et reçoit la part des validateurs quand il propose un bloc.
 
-Au comité, chaque tranche de 1 000 REGAM bloquée donne une voix (100 au plus par identité) :
+Au comité, chaque tranche de 1 000 RGC bloquée donne une voix (100 au plus par identité) :
 c'est le dépôt qui pèse, pas le nombre d'identités. Tant qu'il y a 201 candidats ou moins,
 tous siègent avec toutes leurs voix, sans tirage. Au-delà, 201 voix sont tirées au sort parmi
 les leurs. Si trop peu de candidats se présentent, le comité précédent reste en place.
@@ -363,7 +363,7 @@ bash deploy/validator.sh rejoindre <invitation ou http://…/invite>
 
 Le nœud rattrape la chaîne. Il reçoit ensuite des REGAM, bloque un dépôt
 (`regam stake --key /var/lib/regam-validator/key.json --amount 10000` : une voix par tranche
-de 1 000 REGAM, 10 voix comme un validateur fondateur) et envoie lui-même son ticket de
+de 1 000 RGC, 10 voix comme un validateur fondateur) et envoie lui-même son ticket de
 minage ; il siège au comité à la fin de l'époque (une heure).
 
 ### Passerelle publique des transactions

@@ -69,7 +69,7 @@ _FR = {
         "seul le créateur du jeton peut en émettre ou en fermer l'émission",
     "the issue of this token is closed": "l'émission de ce jeton est fermée : sa quantité est fixe",
     "the token would exceed the largest supply": "le jeton dépasserait la quantité la plus grande permise",
-    "insufficient balance for the creation fee": "solde insuffisant : les frais de création (0,1 REGAM) ne sont pas couverts",
+    "insufficient balance for the creation fee": "solde insuffisant : les frais de création (0,1 RGC) ne sont pas couverts",
     "unknown transaction kind": "ce type de transaction n'existe pas (encore) sur ce réseau",
     "a symbol is 1 to 12 capital letters or digits": "le symbole fait 1 à 12 lettres capitales ou chiffres",
     "a name is 1 to 48 bytes": "le nom fait 1 à 48 octets",
@@ -116,7 +116,7 @@ def _fr(message) -> str:
 
 def _amount(v: int) -> str:
     """French notation: spaces between thousands, comma before the decimals,
-    and no trailing zeros ("1 040 030 REGAM", "12,5 REGAM")."""
+    and no trailing zeros ("1 040 030 RGC", "12,5 RGC")."""
     whole, frac = divmod(abs(v), UNIT)
     text = f"{whole:,}".replace(",", " ")
     if frac:
@@ -208,7 +208,7 @@ def demo() -> None:
               f"hash={block.hash.hex()[:16]}…")
 
     print(f"REGAM Blockchain — chain_id {chain_id}, genesis {chain.genesis_hash.hex()[:16]}…")
-    print("4 validateurs (dépôt de 10 000 REGAM chacun) + 1 nœud observateur")
+    print("4 validateurs (dépôt de 10 000 RGC chacun) + 1 nœud observateur")
     print(f"Démo accélérée : époque de {params.epoch_blocks} blocs, division par 2 tous les "
           f"{params.halving_blocks} blocs\n")
 
@@ -234,7 +234,7 @@ def demo() -> None:
     print("\n3) Minage léger — un ticket par identité et par époque")
     net.submit(stake(carol, 1_000 * UNIT, 0, fee, chain_id))
     net.step()
-    print(f"   carol dépose 1 000 REGAM : dépôt {_amount(st.get(carol.address).stake)}")
+    print(f"   carol dépose 1 000 RGC : dépôt {_amount(st.get(carol.address).stake)}")
     t = time.perf_counter()
     sent = net.mine([carol])
     print(f"   {sent} tickets résolus (4 validateurs + carol) en {time.perf_counter() - t:.2f} s")
@@ -1590,14 +1590,14 @@ def main() -> None:
     s.add_argument("--rpc", default=DEFAULT_RPC)
     s.add_argument("--key", required=True, help="fichier de clé (ex. testnet/faucet.json)")
     s.add_argument("--to", required=True)
-    s.add_argument("--amount", required=True, help="en REGAM, ex. 100 ou 12,5")
+    s.add_argument("--amount", required=True, help="en RGC, ex. 100 ou 12,5")
     for name, text in (("stake", "bloque un dépôt (pour miner et entrer au comité)"),
                        ("unstake", "retire un dépôt (rendu après le délai de retrait)")):
         d = sub.add_parser(name, help=text)
         d.add_argument("--rpc", default=DEFAULT_RPC)
         d.add_argument("--key", required=True)
-        d.add_argument("--amount", required=True, help="en REGAM")
-    tc = sub.add_parser("token-create", help="crée un jeton natif (0,1 REGAM de frais, détruits)")
+        d.add_argument("--amount", required=True, help="en RGC")
+    tc = sub.add_parser("token-create", help="crée un jeton natif (0,1 RGC de frais, détruits)")
     tc.add_argument("--rpc", default=DEFAULT_RPC)
     tc.add_argument("--key", required=True)
     tc.add_argument("--symbol", required=True, help="1 à 12 lettres capitales ou chiffres, ex. TEST")
@@ -1627,7 +1627,7 @@ def main() -> None:
     ts.add_argument("--token", required=True, help="identifiant du jeton (64 caractères)")
     ts.add_argument("--to", required=True)
     ts.add_argument("--amount", required=True)
-    cc = sub.add_parser("collection-create", help="crée une collection de pièces uniques (NFT) ; 0,1 REGAM détruits")
+    cc = sub.add_parser("collection-create", help="crée une collection de pièces uniques (NFT) ; 0,1 RGC détruits")
     cc.add_argument("--rpc", default=DEFAULT_RPC)
     cc.add_argument("--key", required=True)
     cc.add_argument("--symbol", required=True, help="1 à 12 lettres capitales ou chiffres")

@@ -138,8 +138,8 @@ def test_attack_cost_table_of_chapter_14():
                "--whale-trials", "3"]
     out = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
-    assert "25,6370 %" in out.stdout and "138,9" in out.stdout and "50 000 000 REGAM" in out.stdout
-    assert "1 050 000 REGAM" in out.stdout and "2 bis" not in out.stdout
+    assert "25,6370 %" in out.stdout and "138,9" in out.stdout and "50 000 000 RGC" in out.stdout
+    assert "1 050 000 RGC" in out.stdout and "2 bis" not in out.stdout
     old = subprocess.run(command + ["--v02"], cwd=ROOT, capture_output=True, text=True,
                          timeout=120)
     assert old.returncode == 0, old.stderr

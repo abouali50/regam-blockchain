@@ -9,7 +9,7 @@ from dataclasses import dataclass, fields
 
 from .codec import Writer
 
-SYMBOL = "REGAM"   # REGAM Coin
+SYMBOL = "RGC"     # REGAM Coin : un REGAM, symbole RGC (decide le 11 decembre 2026)
 DECIMALS = 9
 UNIT = 10 ** DECIMALS          # all amounts are integers in the smallest unit; no floats anywhere
 YEAR_BLOCKS = 15_768_000       # one year of 2-second blocks
@@ -24,10 +24,10 @@ class Params:
     # --- money (white paper, chapter 6)
     max_supply: int = 1_000_000_000 * UNIT         # hard cap
     mining_reserve: int = 600_000_000 * UNIT       # 60 %: only ever created by block rewards
-    initial_block_reward: int = 9_512_937_595      # 9.5129 REGAM: 300 million over the first 2 years
+    initial_block_reward: int = 9_512_937_595      # 9.5129 RGC: 300 million over the first 2 years
     halving_blocks: int = 2 * YEAR_BLOCKS          # the reward is halved every 2 years
     miner_share_bps: int = 5000                    # half of each reward goes to the light miners
-    base_fee: int = 100_000                        # 0.0001 REGAM, fixed
+    base_fee: int = 100_000                        # 0.0001 RGC, fixed
     max_fee_multiplier: int = 10                   # congestion surcharge capped at x10
     fee_burn_bps: int = 5000                       # half of the fees is burned ...
     fee_burn_until: int = 10 * YEAR_BLOCKS         # ... until year 10; then all go to validators

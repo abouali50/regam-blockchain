@@ -11,7 +11,7 @@ que plus des deux tiers des voix sont en ligne.
 - **Un serveur** (VPS) toujours allumé : 2 processeurs, 4 Go de mémoire au moins,
   Ubuntu 24.04, le port **26600/tcp** ouvert. Un hébergeur et un pays différents de ceux des
   validateurs existants rendent la chaîne plus robuste.
-- **10 000 REGAM** pour avoir 10 voix (une voix par tranche de 1 000 REGAM, 1 000 au minimum).
+- **10 000 RGC** pour avoir 10 voix (une voix par tranche de 1 000 RGC, 1 000 au minimum).
 - **L'accès au code** et **l'invitation du réseau**, donnés par l'équipe REGAM.
 
 ## Installation (une commande à la fois, en root)

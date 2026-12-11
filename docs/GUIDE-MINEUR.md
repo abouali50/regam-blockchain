@@ -11,7 +11,7 @@ des mineurs, partagé à parts égales entre tous les tickets de l'heure.
 
 1. **Un portefeuille** : `https://blockchain.pay212.online/portefeuille`, pour avoir une
    adresse et recevoir des REGAM.
-2. **1 000 REGAM** pour le dépôt. Ils restent à toi : le dépôt se retire quand tu arrêtes de
+2. **1 000 RGC** pour le dépôt. Ils restent à toi : le dépôt se retire quand tu arrêtes de
    miner (ils reviennent après le délai de retrait).
 3. **Le mineur** : le fichier de ton système, à télécharger ici :
    `https://github.com/abouali50/regam-blockchain/releases/latest`
@@ -36,9 +36,9 @@ Double-clique sur `regam-mineur` (ou tape `regam mineur`). La première fois il 
 
 1. crée **sa propre clé** sur ton ordinateur (`.regam/mineur.json` dans ton dossier
    personnel) et affiche l'**adresse du mineur** ;
-2. attend que des REGAM arrivent sur cette adresse : envoie-lui **1 000 REGAM et un peu
+2. attend que des REGAM arrivent sur cette adresse : envoie-lui **1 000 RGC et un peu
    plus** (quelques REGAM pour les frais) depuis ton portefeuille ;
-3. te demande s'il peut **bloquer les 1 000 REGAM en dépôt** : réponds `o` ;
+3. te demande s'il peut **bloquer les 1 000 RGC en dépôt** : réponds `o` ;
 4. puis, à chaque heure, résout le puzzle (quelques secondes) et envoie son ticket. La part
    du pool arrive à la fin de l'heure sur l'adresse du mineur.
 
@@ -51,7 +51,7 @@ Le portefeuille en ligne sait miner : `https://blockchain.pay212.online/portefeu
 onglet **Miner**. Il marche sur iPhone, Android et tout ordinateur, sans logiciel.
 
 1. Crée ton portefeuille dans la page (ou ouvre-le) et note ta clé sur papier.
-2. Reçois **1 000 REGAM et un peu plus** sur ton adresse, puis onglet **Dépôt** : bloque 1 000.
+2. Reçois **1 000 RGC et un peu plus** sur ton adresse, puis onglet **Dépôt** : bloque 1 000.
 3. Onglet **Miner** : appuie sur **Miner le ticket de cette heure**. Le puzzle prend de
    quelques secondes à une minute ; le ticket part tout seul.
 4. Reviens une fois par heure, ou coche « Miner tout seul » et laisse la page ouverte :
@@ -70,10 +70,10 @@ La part du pool est la même qu'avec le logiciel : un ticket par heure et par id
 
 ## Questions
 
-- **Combien je gagne ?** Le pool de chaque heure (environ 4,76 REGAM par bloc de 2 secondes,
-  soit près de 8 500 REGAM par heure aujourd'hui) divisé par le nombre de tickets de l'heure.
+- **Combien je gagne ?** Le pool de chaque heure (environ 4,76 RGC par bloc de 2 secondes,
+  soit près de 8 500 RGC par heure aujourd'hui) divisé par le nombre de tickets de l'heure.
   La récompense est divisée par deux tous les deux ans.
 - **Plusieurs ordinateurs ?** Chaque identité a un ticket par heure ; une deuxième identité
-  demande un deuxième dépôt de 1 000 REGAM.
+  demande un deuxième dépôt de 1 000 RGC.
 - **Arrêter ?** Ferme la fenêtre. Pour récupérer le dépôt : onglet « Dépôt » du portefeuille
   (si la clé du mineur y est ouverte) ou `regam unstake`.

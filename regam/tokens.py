@@ -14,8 +14,8 @@ Two tokens may carry the same symbol; only the id tells them apart.
 
 Creating a token costs a creation fee on top of the fee of the block, burned in
 full: the state is paid for, and the network is not flooded with empty tokens.
-The fee is small, 0.1 REGAM, and may be changed from a given height (upgrades.py;
-decided 10 December 2026, in place of the 100 REGAM of the day before): the state
+The fee is small, 0.1 RGC, and may be changed from a given height (upgrades.py;
+decided 10 December 2026, in place of the 100 RGC of the day before): the state
 gives the fee of a block with State.create_fee(height). Anyone may create a token.
 
 Supply. A token is created either closed or open, and says so in its record:

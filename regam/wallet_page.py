@@ -388,7 +388,7 @@ function home() {
   const refresh = async () => {
     try {
       const a = await api('/account/' + wallet.address);
-      bal.textContent = amount(a.balance, 4) + ' REGAM';
+      bal.textContent = amount(a.balance, 4) + ' RGC';
       facts.textContent = '';
       for (const [k, v] of [['Disponible', amount(a.spendable, 4)], ['Dépôt', amount(a.deposit, 4)],
                             ['Minage cette époque', a.has_ticket ? 'ticket envoyé' : 'pas de ticket'],
@@ -445,7 +445,7 @@ async function confirmAndSend(box, button, text, kind, to, value, payload) {
     // Everything that is signed is shown first: network, operation, maximum fee.
     const tx = await prepareTx(kind, to, value, payload);
     if (!confirm(text + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee) +
-                 ' REGAM (le réseau prélève le tarif du bloc, souvent moins).')) return;
+                 ' RGC (le réseau prélève le tarif du bloc, souvent moins).')) return;
     say(box, 'signature et envoi…', true);
     const r = await sendTx(tx);
     say(box, (r.known ? 'Déjà connue du réseau (envoyée plus tôt), en attente. Transaction ' : 'Transmise au réseau. Transaction ') +
@@ -462,12 +462,12 @@ function sendView() {
     try {
       const dest = parseAddress(to.value), v = parseAmount(val.value);
       if (to.value.trim() === wallet.address) throw new Error('c’est ta propre adresse');
-      confirmAndSend(box, btn, 'Envoyer ' + amount(v) + ' REGAM à\n' + to.value.trim() + ' ?\n\nUn envoi est définitif.',
+      confirmAndSend(box, btn, 'Envoyer ' + amount(v) + ' RGC à\n' + to.value.trim() + ' ?\n\nUn envoi est définitif.',
                      KINDS.TRANSFER, dest, v);
     } catch (e) { say(box, e.message, false); }
   }}}, 'Envoyer');
   return el('div', {}, el('h2', {}, 'Envoyer des REGAM'),
-    el('label', {}, 'Adresse du destinataire'), to, el('label', {}, 'Montant (REGAM)'), val, box, btn,
+    el('label', {}, 'Adresse du destinataire'), to, el('label', {}, 'Montant (RGC)'), val, box, btn,
     el('p', {class: 'muted'}, 'Les frais du réseau sont minimes (quelques dix-millièmes de REGAM). ' +
        'Une adresse mal tapée est refusée grâce à sa somme de contrôle.'));
 }
@@ -493,7 +493,7 @@ function historyView() {
       const other = [1, 6, 7, 11, 12].includes(t.kind) ? (incoming ? t.from : t.to) : null;
       list.append(el('div', {style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
         el('div', {class: 'row', style: 'justify-content:space-between'},
-          el('b', {}, label), el('b', {}, t.kind === 4 || asset ? '' : sign + ' ' + amount(t.amount, 4) + ' REGAM')),
+          el('b', {}, label), el('b', {}, t.kind === 4 || asset ? '' : sign + ' ' + amount(t.amount, 4) + ' RGC')),
         el('div', {class: 'muted'}, new Date(t.timestamp_ms).toLocaleString('fr-FR') + ' · bloc ' +
            t.height.toLocaleString('fr-FR')),
         other ? el('div', {class: 'mono muted'}, (incoming ? 'de ' : 'à ') + other.slice(0, 14) + '…' + other.slice(-6)) : ''));
@@ -584,17 +584,17 @@ function stakeView() {
   const zero = new Uint8Array(32);
   const lock = el('button', {on: {click: () => {
     try { const v = parseAmount(val.value);
-      confirmAndSend(box, lock, 'Bloquer ' + amount(v) + ' REGAM en dépôt ?', KINDS.STAKE, zero, v);
+      confirmAndSend(box, lock, 'Bloquer ' + amount(v) + ' RGC en dépôt ?', KINDS.STAKE, zero, v);
     } catch (e) { say(box, e.message, false); } }}}, 'Bloquer');
   const free = el('button', {class: 'light', on: {click: () => {
     try { const v = parseAmount(val.value);
-      confirmAndSend(box, free, 'Retirer ' + amount(v) + ' REGAM du dépôt ? Ils reviennent après le délai de retrait.',
+      confirmAndSend(box, free, 'Retirer ' + amount(v) + ' RGC du dépôt ? Ils reviennent après le délai de retrait.',
                      KINDS.UNSTAKE, zero, v);
     } catch (e) { say(box, e.message, false); } }}}, 'Retirer');
   return el('div', {}, el('h2', {}, 'Dépôt (mise en jeu)'),
-    el('p', {class: 'muted'}, 'Un dépôt d’au moins 1 000 REGAM permet de miner (logiciel « regam mineur ») ' +
+    el('p', {class: 'muted'}, 'Un dépôt d’au moins 1 000 RGC permet de miner (logiciel « regam mineur ») ' +
        'et, pour un validateur, de siéger au comité. Les REGAM restent à toi.'),
-    el('label', {}, 'Montant (REGAM)'), val, box, el('div', {class: 'row'}, lock, free));
+    el('label', {}, 'Montant (RGC)'), val, box, el('div', {class: 'row'}, lock, free));
 }
 
 // ------------------------------------------------------------------- mining
@@ -602,7 +602,7 @@ function stakeView() {
 // (regam/polw.py), one ticket per identity and per epoch. A phone can do it: the
 // puzzle is fixed and small, a faster machine earns nothing more.
 const MINE_WHY = {
-  'a deposit of at least the minimum is required': 'il faut d’abord bloquer 1 000 REGAM (onglet « Dépôt »)',
+  'a deposit of at least the minimum is required': 'il faut d’abord bloquer 1 000 RGC (onglet « Dépôt »)',
   'this identity already has its ticket for the epoch': 'le ticket de cette heure est déjà envoyé',
   'identity barred after a double vote': 'cette identité est écartée',
 };
@@ -685,7 +685,7 @@ function mineView() {
   show();
   return el('div', {}, el('h2', {}, 'Miner'),
     el('p', {class: 'muted'}, 'Un ticket par heure et par identité : le puzzle prend quelques secondes à une minute, ' +
-       'sur un téléphone comme sur un ordinateur. Il faut un dépôt de 1 000 REGAM (onglet « Dépôt »). ' +
+       'sur un téléphone comme sur un ordinateur. Il faut un dépôt de 1 000 RGC (onglet « Dépôt »). ' +
        'Le pool de l’heure est partagé à parts égales entre tous les tickets.'),
     state, box, el('div', {class: 'row'}, go),
     el('label', {}, auto, ' Miner tout seul à chaque heure tant que cette page reste ouverte. ' +

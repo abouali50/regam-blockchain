@@ -65,13 +65,13 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
 }
 
 
-# Burned to create a token or a collection, in the smallest unit: 0.1 REGAM.
+# Burned to create a token or a collection, in the smallest unit: 0.1 RGC.
 CREATE_FEE = 100_000_000
 
 # "<genesis hash, hex>": ((first height, fee), ...) in rising heights. Each entry
 # replaces the fee from its height on. A fee is never changed for past blocks.
 CREATE_FEE_CHANGES: dict[str, tuple[tuple[int, int], ...]] = {
-    # REGAM mainnet: no change yet. To lower the fee to 0.01 REGAM from block N:
+    # REGAM mainnet: no change yet. To lower the fee to 0.01 RGC from block N:
     # "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd": ((N, 10_000_000),),
 }
 

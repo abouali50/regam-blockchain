@@ -4,7 +4,7 @@ Brouillon du 5 décembre 2026 · Projet REGAM Blockchain
 
 Auteur : Aziz Mernissi
 
-REGAM est une blockchain indépendante de couche 1, avec sa propre monnaie, le REGAM Coin (symbole REGAM), plafonnée à 1 000 000 000 d'unités. Elle garde les idées de Bitcoin (un registre public inaltérable, une monnaie distribuée par minage) mais remplace la course à la puissance de calcul par un minage léger, un comité de validateurs qui finalise un bloc toutes les 2 secondes, et des frais fixes quasi nuls. Les chiffres de ce document sont des objectifs de conception, à valider par des tests.
+REGAM est une blockchain indépendante de couche 1, avec sa propre monnaie, le REGAM Coin (une pièce est un REGAM ; symbole des montants : RGC), plafonnée à 1 000 000 000 d'unités. Elle garde les idées de Bitcoin (un registre public inaltérable, une monnaie distribuée par minage) mais remplace la course à la puissance de calcul par un minage léger, un comité de validateurs qui finalise un bloc toutes les 2 secondes, et des frais fixes quasi nuls. Les chiffres de ce document sont des objectifs de conception, à valider par des tests.
 
 ## 1. Résumé
 
@@ -12,13 +12,13 @@ REGAM vise une chaîne rapide, peu énergivore et peu chère, qui ne dépend d'a
 
 | Paramètre | Valeur visée |
 | --- | --- |
-| Monnaie | REGAM Coin (symbole REGAM), 9 décimales |
-| Supply total | 1 000 000 000 REGAM, plafond fixé dans le code |
+| Monnaie | REGAM Coin — unité : le REGAM, symbole : RGC, 9 décimales |
+| Supply total | 1 000 000 000 RGC, plafond fixé dans le code |
 | Consensus | Comité de validateurs BFT + minage léger (PoLW) |
 | Temps de bloc | 2 secondes |
 | Finalité | 2 à 4 secondes, sans réorganisation |
 | Débit visé | 1 000+ transactions/s sur le testnet v1 |
-| Frais | 0,0001 REGAM fixes, plafonnés en cas de congestion |
+| Frais | 0,0001 RGC fixes, plafonnés en cas de congestion |
 | Signatures | ML-DSA-65 (NIST FIPS 204), post-quantique (chapitre 17) |
 | Chiffrement entre nœuds | hybride X25519 + ML-KEM-768 (NIST FIPS 203) |
 | Modèle | Comptes (et non UTXO) |
@@ -78,7 +78,7 @@ Bitcoin fait deux choses en même temps : distribuer la monnaie et décider quel
 
 - Une époque dure 1 800 blocs, soit 1 heure.
 - Les candidats au comité sont les porteurs de ticket qui se déclarent candidats : seules les identités qui font tourner un nœud validateur le font. Un mineur léger sans nœud ne siège pas, et garde sa part égale du pool de tickets.
-- Chaque tranche de 1 000 REGAM bloquée par un candidat lui donne une voix, jusqu'à 100 voix par identité. C'est le dépôt qui pèse, pas le nombre d'identités.
+- Chaque tranche de 1 000 RGC bloquée par un candidat lui donne une voix, jusqu'à 100 voix par identité. C'est le dépôt qui pèse, pas le nombre d'identités.
 - Tant qu'il y a 201 candidats ou moins, tous siègent avec toutes leurs voix : il n'y a pas de tirage, donc aucune part de hasard. Au-delà, 201 voix sont tirées au sort parmi toutes les voix des candidats.
 - À chaque bloc, un proposeur propose et le comité vote en deux tours. Le bloc est final avec plus de 2/3 des voix (135 sur 201), donc sans fourche tant que moins de 1/3 des voix sont malhonnêtes.
 - Le réseau tolère moins de 1/3 de voix en panne ou malhonnêtes. Dès que 1/3 des voix ne votent plus, la chaîne s'arrête plutôt que de se diviser. Elle ne repart qu'au retour de ces voix : une époque se compte en blocs, donc un comité bloqué n'est pas remplacé au bout d'une heure.
@@ -97,7 +97,7 @@ Sans tirage, ces seuils ne dépendent d'aucun hasard : un attaquant qui détient
 
 ### Le minage léger (Proof of Light Work, PoLW)
 
-1. **Dépôt** : bloquer au moins 1 000 REGAM (paramètre à ajuster), rendus 21 jours après la sortie.
+1. **Dépôt** : bloquer au moins 1 000 RGC (paramètre à ajuster), rendus 21 jours après la sortie.
 2. **Travail** : résoudre un puzzle à mémoire intensive (type Argon2id, 256 Mo), à difficulté fixe : environ 10 secondes sur un PC ordinaire.
 3. **Ticket** : un seul ticket par identité et par époque. Plus de matériel ne donne pas plus de tickets, donc pas de course aux ASIC.
 4. **Récompense** : une part égale du pool de l'époque pour chaque ticket valide.
@@ -162,7 +162,7 @@ Pour la vitesse, les transactions qui touchent des comptes différents s'exécut
 
 ## 6. La monnaie REGAM
 
-Le supply total est de 1 000 000 000 REGAM, fixé dans le code du bloc genesis : aucune fonction ne permet d'en créer davantage. Avec 9 décimales, le total tient dans un entier 64 bits. La répartition ci-dessous est une proposition à ajuster.
+Le supply total est de 1 000 000 000 RGC, fixé dans le code du bloc genesis : aucune fonction ne permet d'en créer davantage. Avec 9 décimales, le total tient dans un entier 64 bits. La répartition ci-dessous est une proposition à ajuster.
 
 ### Répartition
 
@@ -176,9 +176,9 @@ Le supply total est de 1 000 000 000 REGAM, fixé dans le code du bloc genesis :
 
 ### Émission
 
-Un bloc dure 2 secondes, soit 31 536 000 blocs tous les 2 ans. La récompense de départ est d'environ 9,51 REGAM par bloc, divisée par 2 tous les 2 ans.
+Un bloc dure 2 secondes, soit 31 536 000 blocs tous les 2 ans. La récompense de départ est d'environ 9,51 RGC par bloc, divisée par 2 tous les 2 ans.
 
-| Ère | Années | Récompense par bloc (REGAM) | Émis (millions de REGAM) | Cumul (millions de REGAM) |
+| Ère | Années | Récompense par bloc (RGC) | Émis (millions de RGC) | Cumul (millions de RGC) |
 | --- | --- | --- | --- | --- |
 | 1 | 0 à 2 | 9,5129 | 300 | 300 |
 | 2 | 2 à 4 | 4,7565 | 150 | 450 |
@@ -190,7 +190,7 @@ Après 10 ans, 581,25 millions de REGAM sont émis, soit 96,9 % de la réserve d
 
 ### Frais
 
-- Frais de base fixes : 0,0001 REGAM par transfert, avec une surtaxe de congestion plafonnée à ×10.
+- Frais de base fixes : 0,0001 RGC par transfert, avec une surtaxe de congestion plafonnée à ×10.
 - Jusqu'à l'année 10, 50 % des frais sont brûlés et 50 % vont aux validateurs ; à partir de l'année 10, tous les frais vont aux validateurs, pour compenser la baisse des récompenses sans toucher au plafond de 1 milliard. Le supply de 1 milliard est donc un plafond qui peut baisser.
 - Des frais strictement nuls ne sont pas viables : sans coût, un attaquant remplit les blocs de transactions inutiles. Des frais minuscules et fixes bloquent le spam sans pénaliser les vrais utilisateurs.
 
@@ -250,7 +250,7 @@ Ces points sont les plus importants du document : ils disent ce que ce brouillon
 - **Vitesse réelle.** Un bloc de 2 secondes dépend de la latence entre validateurs répartis sur plusieurs continents. Le débit annoncé est un objectif, pas une mesure.
 - **Aucune garantie de zéro faille.** On réduit le risque par audit, tests et bug bounty, sans pouvoir l'annuler.
 - **Cadre juridique.** Créer, distribuer ou vendre un token peut être réglementé selon les pays. Un réseau décentralisé n'exonère pas ses fondateurs (chapitre 12). Un avocat spécialisé doit valider ce point avant toute vente publique ou cotation.
-- **Nom du ticker.** Vérifié le 13 novembre 2026 : « RGC », le symbole de la v0.2, est déjà utilisé par d'autres projets, dont Ringcold et RGCoin (sources en fin de chapitre 11). Décision du 1er décembre 2026 : le symbole devient « REGAM », comme le nom du réseau ; le nom « REGAM Coin » ne change pas. Les recherches faites ce jour-là n'ont trouvé aucune cryptomonnaie portant ce symbole. Cela reste à confirmer sur CoinMarketCap et CoinGecko et, pour la marque, auprès d'un avocat, avant tout lancement public.
+- **Nom du ticker.** Vérifié le 13 novembre 2026 : « RGC », le symbole de la v0.2, est déjà utilisé par d'autres projets, dont Ringcold et RGCoin (sources en fin de chapitre 11). Le 1er décembre 2026, le symbole était devenu « REGAM ». Décision du 11 décembre 2026, prise en connaissance de ces homonymes : la monnaie suit le modèle de Bitcoin (nom Bitcoin, unité « un bitcoin », symbole BTC). Le nom est **REGAM Coin**, chaque pièce minée s'appelle **un REGAM**, et le symbole des montants est **RGC** (R et G de REGAM, C de Coin). Un symbole de trois lettres n'est jamais unique ; ce qui identifie la monnaie, c'est le nom de la chaîne, REGAM, et son identifiant de réseau (7342). Le dépôt de la marque reste à voir avec un avocat avant tout lancement public.
 - **Coût de vérification des tickets.** Avec un puzzle à mémoire intensive, vérifier un ticket coûte autant qu'un essai du mineur (chapitre 4). Il faut choisir : une preuve coûteuse à produire mais rapide à vérifier, ou un plafond de tickets par époque. Le nombre d'identités que le réseau peut accueillir en dépend. Décision du 1er décembre 2026 : on suit la feuille de route. Le testnet garde son puzzle léger et son plafond pendant les phases fermées ; le puzzle définitif se choisit avant le testnet public (phase 4).
 - **Taille du comité.** Décidée le 1er décembre 2026 : une voix par part de dépôt, tous les candidats siègent jusqu'à 201, puis 201 voix sont tirées au sort (chapitre 4). Le chiffre de 201 reste à confirmer par mesure de vitesse sur le testnet ; 301 serait plus sûr si le réseau le supporte (chapitre 11).
 - **Sièges muets.** Un membre du comité qui ne vote pas restait sans pénalité jusqu'à la version 0.7 du code. Décision du 1er décembre 2026 : exclusion sans amende. Un membre qui manque 300 blocs de suite (dix minutes) sort aussitôt du comité et n'y revient pas pendant un jour (24 époques), le double à chaque récidive, jusqu'à 30 jours ; son dépôt n'est pas touché. Le code applique la règle depuis la version 0.8 (chapitre 4). Le seuil de 300 blocs et la durée d'un jour restent à confirmer sur le testnet.
@@ -341,7 +341,7 @@ Peu de règles sont gravées pour toujours ; le reste se modifie par un vote ave
 
 - Les REGAM encore bloqués par le calendrier de déblocage (équipe, fonds) ne votent pas.
 - Un changement ne peut déplacer un paramètre que de 25 % au plus par proposition, et 30 jours minimum séparent deux changements du même paramètre.
-- Déposer une proposition coûte 1 000 REGAM, rendus si la participation atteint 10 % (contre le spam).
+- Déposer une proposition coûte 1 000 RGC, rendus si la participation atteint 10 % (contre le spam).
 - Les nœuds annoncent la version qu'ils appliquent. Le dernier mot reste aux opérateurs de nœuds, qui peuvent refuser une mise à jour.
 - La gouvernance on-chain ne remplace pas une structure juridique : l'entité qui détient la marque, le code et les contrats est à choisir avec l'avocat (chapitre 12).
 
@@ -358,14 +358,14 @@ Le script `simulations/committee_sim.py` du dépôt de code recalcule ces résul
 
 ### Règle retenue : une voix par part de dépôt
 
-La v0.2 donnait un siège par identité, pour qu'un gros détenteur ne puisse pas occuper plusieurs sièges. Mais un siège coûtait alors le dépôt minimum, 1 000 REGAM, quel que soit le dépôt des autres. Exemple calculé avec le code du testnet : face à 21 validateurs honnêtes qui ont bloqué 100 000 REGAM chacun, 11 fausses identités suffisaient à arrêter la chaîne, et 43 à finaliser seules un bloc.
+La v0.2 donnait un siège par identité, pour qu'un gros détenteur ne puisse pas occuper plusieurs sièges. Mais un siège coûtait alors le dépôt minimum, 1 000 RGC, quel que soit le dépôt des autres. Exemple calculé avec le code du testnet : face à 21 validateurs honnêtes qui ont bloqué 100 000 RGC chacun, 11 fausses identités suffisaient à arrêter la chaîne, et 43 à finaliser seules un bloc.
 
 | Règle de vote | Pour arrêter la chaîne | Pour finaliser seul un faux bloc |
 | --- | --- | --- |
-| Un siège par identité (v0.2) | 11 000 REGAM | 43 000 REGAM |
-| Une voix par part de dépôt (retenue) | 1 050 000 REGAM | 4 201 000 REGAM |
+| Un siège par identité (v0.2) | 11 000 RGC | 43 000 RGC |
+| Une voix par part de dépôt (retenue) | 1 050 000 RGC | 4 201 000 RGC |
 
-Dépôt que l'attaquant doit bloquer, face à 2 100 000 REGAM de dépôts honnêtes, quand tous les candidats siègent. Avec une voix par tranche de 1 000 REGAM, diviser son dépôt entre plusieurs identités ne change rien : seule compte la part des dépôts.
+Dépôt que l'attaquant doit bloquer, face à 2 100 000 RGC de dépôts honnêtes, quand tous les candidats siègent. Avec une voix par tranche de 1 000 RGC, diviser son dépôt entre plusieurs identités ne change rien : seule compte la part des dépôts.
 
 ### Coût d'une attaque par fausses identités
 
@@ -373,11 +373,11 @@ Pour détenir 1/3 des voix face à 100 000 voix honnêtes, il faut 50 000 voix, 
 
 | Dépôt minimum | Capital bloqué | Part du supply | Travail de calcul par époque |
 | --- | --- | --- | --- |
-| 100 REGAM | 5 000 000 REGAM | 0,5 % | environ 139 heures de processeur |
-| 1 000 REGAM | 50 000 000 REGAM | 5 % | environ 139 heures de processeur |
-| 10 000 REGAM | 500 000 000 REGAM | 50 % | environ 139 heures de processeur |
+| 100 RGC | 5 000 000 RGC | 0,5 % | environ 139 heures de processeur |
+| 1 000 RGC | 50 000 000 RGC | 5 % | environ 139 heures de processeur |
+| 10 000 RGC | 500 000 000 RGC | 50 % | environ 139 heures de processeur |
 
-Le travail de calcul est presque gratuit pour un attaquant : la sécurité contre les fausses identités repose donc sur le dépôt bloqué, et seulement si le REGAM Coin a une vraie valeur. Un dépôt de 100 REGAM est trop bas ; 1 000 REGAM est un minimum de départ à réajuster selon le prix réel.
+Le travail de calcul est presque gratuit pour un attaquant : la sécurité contre les fausses identités repose donc sur le dépôt bloqué, et seulement si le REGAM Coin a une vraie valeur. Un dépôt de 100 RGC est trop bas ; 1 000 RGC est un minimum de départ à réajuster selon le prix réel.
 
 ## 15. Constats du testnet (décembre 2026)
 
@@ -387,7 +387,7 @@ Le travail de calcul est presque gratuit pour un attaquant : la sécurité contr
 | --- | --- | --- |
 | 1. Vérifier un ticket coûte autant que le résoudre | 4 et 10 | Le puzzle définitif, avant le testnet public (phase 4) |
 | 2. Un mineur sans nœud ne doit pas siéger au comité | 3, 4 et 10 | Rien : exclusion sans amende, appliquée par le code depuis la version 0.8 (chapitres 4 et 10) |
-| 3. Le testnet utilisait encore le ticker « RGC » | 10 | Rien : le symbole devient « REGAM » ; à confirmer avant tout lancement public |
+| 3. Le testnet utilisait encore le ticker « RGC » | 10 | Rien : décision du 11 décembre 2026, le symbole est « RGC » (nom REGAM Coin, unité « un REGAM ») |
 | 4. Les shards n'étaient pas décrits | 3, 9, 10 et 16 | Valider la conception du chapitre 16 par simulation et audit |
 | 5. Un bloc est final avec plus de 2/3 des votes, pas « dès 2/3 » | 2, 4, 5, 7, 11, 13 et 14 | Rien |
 | 6. Deux blocs finals sont possibles avec un peu plus de 1/3 des voix | 4, 7 et 11 | Rien : le double vote coûte déjà le dépôt |
@@ -417,7 +417,7 @@ Reporté en v0.3 aux chapitres 3 et 4. Restait une question (chapitre 10) : un m
 
 La v0.2 notait au chapitre 10 que « RGC » est déjà utilisé par d'autres projets et qu'il fallait choisir un autre ticker. Le testnet affichait pourtant « RGC » partout : dans le code, la page d'état et la documentation.
 
-Reporté en v0.3 au chapitre 10. Décision du 1er décembre 2026 : le symbole devient « REGAM ». Le code l'utilise depuis la version 0.7, et ce document aussi.
+Reporté en v0.3 au chapitre 10. Le 1er décembre 2026, le symbole était devenu « REGAM » (code à partir de la version 0.7). Décision du 11 décembre 2026 : retour à « RGC » comme symbole des montants, sur le modèle Bitcoin / BTC ; le nom reste REGAM Coin et une pièce s'appelle un REGAM. Le code l'affiche depuis la version 0.9.1, et ce document aussi.
 
 ### 4. Les shards n'étaient pas décrits dans ce document
 
@@ -472,11 +472,11 @@ Reporté aux chapitres 4, 7 et 11, qui nomment maintenant ce cas.
 
 ### 7. Un siège par identité rendait un siège trop bon marché
 
-La v0.2 donnait un siège, donc un vote, à chaque identité du comité. Or créer une identité candidate coûte le dépôt minimum : 1 000 REGAM. Face à 21 validateurs honnêtes de 100 000 REGAM chacun, 11 000 REGAM suffisaient à arrêter la chaîne et 43 000 REGAM à en prendre le contrôle (chapitre 14).
+La v0.2 donnait un siège, donc un vote, à chaque identité du comité. Or créer une identité candidate coûte le dépôt minimum : 1 000 RGC. Face à 21 validateurs honnêtes de 100 000 RGC chacun, 11 000 RGC suffisaient à arrêter la chaîne et 43 000 RGC à en prendre le contrôle (chapitre 14).
 
 Règle retenue le 1er décembre 2026 (chapitre 4) :
 
-- une voix par tranche de 1 000 REGAM bloquée, jusqu'à 100 voix par identité ;
+- une voix par tranche de 1 000 RGC bloquée, jusqu'à 100 voix par identité ;
 - jusqu'à 201 candidats, tous siègent : aucun tirage, donc aucune part de hasard ;
 - au-delà, 201 voix sont tirées au sort parmi toutes les voix.
 

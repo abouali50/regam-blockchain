@@ -85,7 +85,7 @@ const TO_KINDS = [1, 6, 7, 11, 12], REGAM_KINDS = [1, 2, 3];
 // What a transaction moves, in words: REGAM, units of a token (its own decimals are
 // on its record, not here), or a piece of a collection.
 function moved(tx) {
-  if (REGAM_KINDS.includes(tx.kind)) return amount(tx.amount) + ' REGAM';
+  if (REGAM_KINDS.includes(tx.kind)) return amount(tx.amount) + ' RGC';
   if (tx.token) return (tx.kind === 9 ? '' : BigInt(tx.amount).toLocaleString('fr-FR') + ' unités · ') + 'jeton ' + short(tx.token, 6);
   if (tx.collection) return 'collection ' + short(tx.collection, 6) + (tx.piece ? ' · n° ' + tx.piece : '');
   return '—';
@@ -178,8 +178,8 @@ function homeView() {
   const grid = el('section', null, 'grid');
   for (const [id, label] of [['validators', 'Comité de validateurs'], ['peers', 'Nœuds connectés'],
       ['epoch', 'Époque'], ['tickets', 'Tickets de minage (époque)'],
-      ['reward', 'Récompense par bloc (REGAM)'], ['pool', 'Pool des mineurs (REGAM)'],
-      ['supply', 'REGAM en circulation'], ['minted', 'REGAM minés'], ['burned', 'REGAM brûlés']]) {
+      ['reward', 'Récompense par bloc (RGC)'], ['pool', 'Pool des mineurs (RGC)'],
+      ['supply', 'RGC en circulation'], ['minted', 'RGC minés'], ['burned', 'RGC brûlés']]) {
     const s = el('div', null, 'stat');
     s.append(el('span', label, 'label'), el('b', '—'));
     s.lastChild.id = id;
@@ -190,7 +190,7 @@ function homeView() {
   const [wrap, body] = table(['Bloc', 'Heure', 'Transactions', 'Tickets', 'Signatures', 'Tour', 'Hash']);
   body.id = 'blocks'; v.appendChild(wrap);
   v.appendChild(el('h2', 'Comité de validateurs'));
-  const [vwrap, vbody] = table(['Adresse', 'Dépôt (REGAM)', 'Voix']);
+  const [vwrap, vbody] = table(['Adresse', 'Dépôt (RGC)', 'Voix']);
   vbody.id = 'committee'; v.appendChild(vwrap);
   drawHome();
 }
@@ -253,7 +253,7 @@ async function blockView(h) {
                                  : el('span', b.parent_hash, 'mono')],
     ['Proposé par', addrLink(b.proposer)],
     ['Racine d\\u2019état', el('span', b.state_root, 'mono')],
-    ['Frais de base', amount(b.base_fee) + ' REGAM'],
+    ['Frais de base', amount(b.base_fee) + ' RGC'],
     ['Tour de vote', String(b.commit_round)],
     ['Signatures', String(b.signers.length)],
   ]));
@@ -289,16 +289,16 @@ async function addressView(addr) {
   }
   if (route !== 'adresse/' + addr) return;
   const pairs = [
-    ['Solde', amount(a.balance) + ' REGAM'],
-    ['Disponible', amount(a.spendable) + ' REGAM'],
-    ['Bloqué (déblocage progressif)', amount(a.locked) + ' REGAM'],
-    ['Dépôt (mise en jeu)', amount(a.deposit) + ' REGAM'],
+    ['Solde', amount(a.balance) + ' RGC'],
+    ['Disponible', amount(a.spendable) + ' RGC'],
+    ['Bloqué (déblocage progressif)', amount(a.locked) + ' RGC'],
+    ['Dépôt (mise en jeu)', amount(a.deposit) + ' RGC'],
     ['Au comité', a.in_committee ? 'oui · ' + a.votes + ' voix' : 'non'],
     ['Ticket de minage cette époque', a.has_ticket ? 'oui' : 'non'],
     ['Transactions envoyées', String(a.nonce)],
   ];
   for (const u of a.unbonding) {
-    pairs.push(['Retrait en attente', amount(u.amount) + ' REGAM, rendu au bloc ' +
+    pairs.push(['Retrait en attente', amount(u.amount) + ' RGC, rendu au bloc ' +
                 Number(u.release_height).toLocaleString('fr-FR')]);
   }
   if (a.excluded_until_epoch) pairs.push(['Écarté du comité', 'jusqu\\u2019à l\\u2019époque ' + a.excluded_until_epoch]);

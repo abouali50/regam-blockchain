@@ -153,7 +153,7 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
     assert oct(os.stat(miner_key).st_mode & 0o777) == "0o600"
     assert regam("keygen", "--out", miner_key, check=False).returncode != 0   # never overwrites a key
     sent = regam("send", "--rpc", rpc, "--key", faucet, "--to", dest, "--amount", "2 000,5")
-    assert "envoyé : 2 000,5 REGAM" in sent.stdout
+    assert "envoyé : 2 000,5 RGC" in sent.stdout
     for bad in ("0", "-3", "abc", "0.0000000001"):
         refused = regam("send", "--rpc", rpc, "--key", faucet, "--to", dest, "--amount", bad,
                         check=False)
@@ -164,8 +164,8 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
     assert typo.returncode != 0 and "adresse" in typo.stderr
     wait_for(lambda: json.loads(get(base + 9, f"/account/{dest}")[2])["balance"] == "2000500000000")
     lines = regam("balance", dest, "--rpc", observer_rpc).stdout.splitlines()
-    assert lines[0].startswith("Solde") and lines[0].endswith(": 2 000,5 REGAM")
-    assert lines[1].startswith("Dépôt") and lines[1].endswith(": 0 REGAM")
+    assert lines[0].startswith("Solde") and lines[0].endswith(": 2 000,5 RGC")
+    assert lines[1].startswith("Dépôt") and lines[1].endswith(": 0 RGC")
     assert lines[-1].startswith("Transactions envoyées") and lines[-1].endswith(": 0")
     # the read-only node refuses the CLI's transaction with a clear message
     refused = regam("send", "--rpc", f"http://127.0.0.1:{status_port}", "--key", faucet,
@@ -175,7 +175,7 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
     # light mining from the command line: deposit, then one ticket per epoch
     early = regam("mine", "--rpc", rpc, "--key", miner_key, check=False)
     assert early.returncode != 0 and "dépôt minimum" in early.stderr
-    assert "dépôt envoyé : 1 000 REGAM" in regam("stake", "--rpc", rpc, "--key", miner_key,
+    assert "dépôt envoyé : 1 000 RGC" in regam("stake", "--rpc", rpc, "--key", miner_key,
                                                "--amount", "1000").stdout
     wait_for(lambda: json.loads(get(tx_port, f"/account/{dest}")[2])["deposit"] == str(1000 * 10 ** 9))
 
@@ -204,15 +204,15 @@ def test_server_network_public_page_invite_and_join(tmp_path, procs):
              timeout=60)
     status = regam("status", "--rpc", observer_rpc).stdout.splitlines()
     assert re.match(r"hauteur \d+  validateurs 4  pairs 4  mempool \d+$", status[0])
-    assert re.match(r"époque \d+ \(bloc \d+/40\)  tickets \d+  pool des mineurs .* REGAM$", status[1])
+    assert re.match(r"époque \d+ \(bloc \d+/40\)  tickets \d+  pool des mineurs .* RGC$", status[1])
     assert status[2].startswith("en circulation 400 00") and "minés" in status[2]
-    assert status[3].startswith("récompense 9,512937595 REGAM par bloc  frais 0,0001 REGAM")
+    assert status[3].startswith("récompense 9,512937595 RGC par bloc  frais 0,0001 RGC")
     # the validators kept their seats: they mine too, as candidates
     committee = json.loads(get(tx_port, "/status")[2])
     assert committee["validators"] == 4 and committee["votes"] == 40   # one per 1 000 locked
     withdrawn = regam("unstake", "--rpc", rpc, "--key", miner_key, "--amount", "1000").stdout
-    assert "retrait demandé : 1 000 REGAM" in withdrawn
-    wait_for(lambda: "En cours de retrait   : 1 000 REGAM" in
+    assert "retrait demandé : 1 000 RGC" in withdrawn
+    wait_for(lambda: "En cours de retrait   : 1 000 RGC" in
              regam("balance", dest, "--rpc", observer_rpc).stdout)
     for p in procs:
         assert p.poll() is None, p.stderr.read().decode()

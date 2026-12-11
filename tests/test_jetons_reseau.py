@@ -24,13 +24,13 @@ def test_creer_et_envoyer_un_jeton_en_ligne_de_commande(tmp_path, procs):
 
     out = regam("token-create", "--rpc", url, "--key", faucet, "--symbol", "test",
                 "--name", "Jeton de test", "--supply", "1 000 000", "--decimals", "2").stdout
-    assert "1 000 000 TEST" in out and "frais de création : 0,1 REGAM" in out
+    assert "1 000 000 TEST" in out and "frais de création : 0,1 RGC" in out
     tid = re.search(r"identifiant du jeton : ([0-9a-f]{64})", out).group(1)
     wait_for(lambda: get(rpc, f"/token/{tid}")[0] == 200, timeout=60)
     info = json.loads(get(rpc, f"/token/{tid}")[2])
     assert (info["symbol"], info["name"], info["decimals"], info["supply"]) == \
         ("TEST", "Jeton de test", 2, "100000000")
-    assert int(json.loads(get(rpc, "/status")[2])["burned"]) - burned >= 10 ** 8          # 0.1 REGAM, the creation fee
+    assert int(json.loads(get(rpc, "/status")[2])["burned"]) - burned >= 10 ** 8          # 0.1 RGC, the creation fee
 
     friend = format_address(KeyPair.generate().address)
     out = regam("token-send", "--rpc", url, "--key", faucet, "--token", tid, "--to", friend,
@@ -124,7 +124,7 @@ def test_une_collection_et_ses_pieces_en_ligne_de_commande(tmp_path, procs):
 
     out = regam("collection-create", "--rpc", url, "--key", faucet, "--symbol", "actes",
                 "--name", "Actes de test").stdout
-    assert "collection créée : ACTES" in out and "frais de création : 0,1 REGAM" in out
+    assert "collection créée : ACTES" in out and "frais de création : 0,1 RGC" in out
     cid = re.search(r"identifiant de la collection : ([0-9a-f]{64})", out).group(1)
     wait_for(lambda: get(rpc, f"/collection/{cid}")[0] == 200, timeout=60)
 
