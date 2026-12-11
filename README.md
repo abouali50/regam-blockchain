@@ -511,6 +511,26 @@ reste protégé par les signatures vérifiées à l'arrivée de chaque message.
 | Inflation sans limite | plusieurs | Plafond vérifié à chaque émission ; la réserve de minage ne peut pas être pré-allouée ; les frais brûlés réduisent l'offre. |
 | Erreurs d'arrondi | applications en flottants | Uniquement des entiers ; l'égalité « comptes + pool des mineurs = offre » est testée. |
 
+## Contrats intelligents : la RSVM
+
+La **REGAM Smart Virtual Machine** (`regam/rsvm/`, [docs/RSVM.md](docs/RSVM.md)) exécute des
+contrats intelligents : pile, mémoire, stockage et compteur de gas, numérotation des
+instructions proche de l'EVM, mais avec ce que l'EVM n'a pas : la réentrance refusée par
+construction, `TRANSFER` qui paie sans exécuter de code, les jetons natifs de REGAM lisibles
+et transférables par un contrat (`TOKENBAL`, `TOKENSEND`), et `PQVERIFY`, la vérification
+d'une signature post-quantique ML-DSA-65. Cette version 0 en Python est l'implémentation de
+référence ; la version 1 en Rust devra lui donner les mêmes résultats.
+
+Les transactions `CONTRACT_DEPLOY` et `CONTRACT_CALL` n'existent que là où la règle
+`CONTRACTS` est active : tout réseau créé par `regam init` l'a dès son premier bloc ; **le
+mainnet ne l'a pas** et ne l'aura qu'après une longue période sur un réseau de test.
+
+```
+regam rsvm-run --code compteur.rasm --gas 100000          # bac à sable, sans réseau
+regam contract-deploy --key ma-cle.json --runtime compteur.rasm --gas 300000
+regam contract-call   --key ma-cle.json --to RG… --gas 100000
+```
+
 ## Architecture
 
 ```
@@ -539,6 +559,8 @@ regam/
   guard.py        limitation de débit, score de mauvaise conduite, bannissements
   service.py      nœud complet : gossip, synchronisation, minage automatique, API
   rpc.py          API HTTP JSON
+  rsvm/           REGAM Smart Virtual Machine : contrats intelligents (docs/RSVM.md) ;
+                  instructions, interpréteur, hôte avec journal, transactions, assembleur
   webpage.py      page d'état en direct servie par le nœud
   network.py      réseau simulé dans un processus (démo, benchmark, tests rapides)
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus

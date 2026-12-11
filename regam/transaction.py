@@ -27,6 +27,13 @@ Kinds:
   COLLECTION_CLOSE   the creator closes the collection, for good: no piece is added.
 The token and collection kinds exist only where the rule TOKENS is active (upgrades.py):
 elsewhere they are unknown transactions.
+  CONTRACT_DEPLOY  creates a smart contract run by the RSVM (rsvm/): the payload holds
+                   its init code, its runtime code and its constructor arguments;
+                   `amount` is credited to the new contract. The fee above the block
+                   fee is the gas the sender allows (rsvm/contracts.py).
+  CONTRACT_CALL    calls the contract at `to` with the payload as call data and
+                   `amount` sent along.
+The contract kinds exist only where the rule CONTRACTS is active (upgrades.py).
 """
 from __future__ import annotations
 
@@ -37,9 +44,11 @@ TRANSFER, STAKE, UNSTAKE, TICKET = 1, 2, 3, 4
 TOKEN_CREATE, TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN, TOKEN_CLOSE = 5, 6, 7, 8, 9
 KINDS = (TRANSFER, STAKE, UNSTAKE, TICKET)
 COLLECTION_CREATE, NFT_MINT, NFT_TRANSFER, NFT_BURN, COLLECTION_CLOSE = 10, 11, 12, 13, 14
+CONTRACT_DEPLOY, CONTRACT_CALL = 15, 16
 TOKEN_KINDS = (TOKEN_CREATE, TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN, TOKEN_CLOSE)
 NFT_KINDS = (COLLECTION_CREATE, NFT_MINT, NFT_TRANSFER, NFT_BURN, COLLECTION_CLOSE)
 ASSET_KINDS = TOKEN_KINDS + NFT_KINDS
+CONTRACT_KINDS = (CONTRACT_DEPLOY, CONTRACT_CALL)
 PUBLIC, HIDDEN = 0, 1          # payload_type: readable by all, or encrypted (Hidden Mode)
 U64 = 1 << 64
 
@@ -112,11 +121,13 @@ class Transaction:
         return len(self.signature) == SIG_LEN and verify(self.sender_pub, self.hash, self.signature)
 
     # ---------------------------------------------------------------- validation
-    def check_static(self, params, tokens: bool = False) -> None:
+    def check_static(self, params, tokens: bool = False, contracts: bool = False) -> None:
         """Checks that need no chain state. Raises TxError. `tokens` says whether the
         rule TOKENS applies at the height the transaction is checked for: without it
-        the token kinds are unknown, as they were before the rule existed."""
-        if self.kind not in KINDS and not (tokens and self.kind in ASSET_KINDS):
+        the token kinds are unknown, as they were before the rule existed. `contracts`
+        says the same for the rule CONTRACTS and the contract kinds."""
+        if self.kind not in KINDS and not (tokens and self.kind in ASSET_KINDS) \
+                and not (contracts and self.kind in CONTRACT_KINDS):
             raise TxError("unknown transaction kind")
         if len(self.sender_pub) != PUB_LEN or len(self.to) != ADDR_LEN:
             raise TxError("malformed key or address")
@@ -128,6 +139,29 @@ class Transaction:
             raise TxError("fee out of range")
         if self.payload_type not in (PUBLIC, HIDDEN):
             raise TxError("unknown payload type")
+        if self.kind in CONTRACT_KINDS:
+            # Code and call data are larger than any other payload; each kind has
+            # its own limit (rsvm/contracts.py), checked here before anything else.
+            from .rsvm.contracts import MAX_CALLDATA, MAX_DEPLOY_PAYLOAD, ContractError, parse_deploy
+            if self.payload_type != PUBLIC:
+                raise TxError("a contract transaction is public")
+            if not 0 <= self.amount <= params.max_supply:
+                raise TxError("amount out of range")
+            if self.kind == CONTRACT_DEPLOY:
+                if self.to != ZERO_ADDR:
+                    raise TxError("a deployment takes no recipient")
+                if len(self.payload) > MAX_DEPLOY_PAYLOAD:
+                    raise TxError("payload too large")
+                try:
+                    parse_deploy(self.payload)
+                except ContractError as e:
+                    raise TxError(str(e)) from e
+            else:
+                if self.to == ZERO_ADDR:
+                    raise TxError("a call names the contract")
+                if len(self.payload) > MAX_CALLDATA:
+                    raise TxError("payload too large")
+            return
         if len(self.payload) > params.max_tx_payload:
             raise TxError("payload too large")
         if self.kind == TICKET:
@@ -287,3 +321,19 @@ def collection_close(kp: KeyPair, collection: bytes, nonce: int, fee: int,
                      chain_id: int) -> Transaction:
     return Transaction(chain_id, COLLECTION_CLOSE, kp.public, nonce, ZERO_ADDR, 0, fee, PUBLIC,
                        collection).sign(kp)
+
+
+def contract_deploy(kp: KeyPair, runtime: bytes, nonce: int, base_fee: int, chain_id: int,
+                    gas: int, init: bytes = b"", args: bytes = b"", amount: int = 0) -> Transaction:
+    """Deploy a contract, allowing `gas` units of gas above the block fee `base_fee`."""
+    from .rsvm.contracts import deploy_payload, fee_for_gas
+    return Transaction(chain_id, CONTRACT_DEPLOY, kp.public, nonce, ZERO_ADDR, amount,
+                       fee_for_gas(base_fee, gas), PUBLIC, deploy_payload(init, runtime, args)).sign(kp)
+
+
+def contract_call(kp: KeyPair, to: bytes, data: bytes, nonce: int, base_fee: int, chain_id: int,
+                  gas: int, amount: int = 0) -> Transaction:
+    """Call the contract at `to`, allowing `gas` units of gas above the block fee."""
+    from .rsvm.contracts import fee_for_gas
+    return Transaction(chain_id, CONTRACT_CALL, kp.public, nonce, to, amount,
+                       fee_for_gas(base_fee, gas), PUBLIC, data).sign(kp)

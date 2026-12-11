@@ -1,0 +1,8 @@
+; Coffre, code d'init — exemple RSVM (Aziz Mernissi)
+; Exécuté une fois au déploiement : l'argument (32 octets) est l'adresse du propriétaire,
+; gardée dans la case 0.
+PUSH 0
+CALLDATALOAD
+PUSH 0
+SSTORE
+STOP

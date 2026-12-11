@@ -14,10 +14,13 @@ from .crypto import (ALGORITHMS, EMPTY_ROOT, PUB_LEN, ZERO_ADDR, address_from_pu
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
-from .upgrades import MANDATE_LOCK, TOKENS, activation_heights, create_fees
+from .upgrades import CONTRACTS, MANDATE_LOCK, TOKENS, activation_heights, create_fees
 from . import nfts, tokens
 from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
                           Transaction, TxError)
+
+
+RECEIPTS_KEPT = 20_000      # contract receipts kept in memory for the API
 
 
 class BlockError(Exception):
@@ -209,6 +212,9 @@ class Blockchain:
         self.store = store if store is not None else MemoryStore()
         self.sig_cache: set[bytes] = set()
         self.outgoing: dict[int, tuple] = {}  # height -> receipts that block sent to other shards
+        # tx hash -> (height, receipt) of the latest contract transactions (rsvm/), for the
+        # API and the explorer; a convenience, not part of the chain.
+        self.receipts_rsvm: dict[bytes, tuple] = {}
         self._inbound_ok: set[bytes] = set()  # receipts whose proof was already checked
         self._pending: bytes | None = None   # block executed speculatively, not yet final
         self._pending_raw: bytes | None = None   # ... and its exact bytes: what is stored
@@ -418,9 +424,10 @@ class Blockchain:
             self.check_inbound(inb)
         self.warm_sig_cache(block.txs)
         with_tokens = self.state.rule(TOKENS, hdr.height)
+        with_contracts = self.state.rule(CONTRACTS, hdr.height)
         for tx in block.txs:
             try:
-                tx.check_static(p, with_tokens)
+                tx.check_static(p, with_tokens, with_contracts)
             except TxError as e:
                 raise BlockError(f"invalid transaction: {e}") from e
             if not self.verify_tx_sig(tx):
@@ -429,7 +436,7 @@ class Blockchain:
     def _execute(self, block: Block) -> bytes:
         st, hdr = self.state, block.header
         st.note_votes(hdr.height, {v.validator for v in block.votes})
-        st.begin_block(hdr.height, hdr.parent_hash)
+        st.begin_block(hdr.height, hdr.parent_hash, hdr.timestamp_ms)
         for ev in block.evidence:
             self._check_evidence(ev, hdr.height)
             st.slash(ev.vote_a.validator)
@@ -456,7 +463,7 @@ class Blockchain:
         votes = tuple(self.tip_votes[a] for a in sorted(self.tip_votes))
         st.snapshot()
         st.note_votes(height, set(self.tip_votes))
-        st.begin_block(height, self.tip_hash)
+        st.begin_block(height, self.tip_hash, timestamp_ms)
         included_ev = []
         for ev in evidence:
             try:
@@ -547,6 +554,10 @@ class Blockchain:
         self._pending = self._pending_raw = None
         if self.state.receipts:
             self.outgoing[height] = tuple(self.state.receipts)
+        for receipt in self.state.receipts_rsvm:
+            self.receipts_rsvm[receipt.tx_hash] = (height, receipt)
+        while len(self.receipts_rsvm) > RECEIPTS_KEPT:
+            del self.receipts_rsvm[next(iter(self.receipts_rsvm))]
         self.tip = block.header
         self.tip_validators, self.tip_pubkeys = voters, pubkeys
         self.tip_votes, self.tip_round = votes, commit.round

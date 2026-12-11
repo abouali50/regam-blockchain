@@ -24,12 +24,13 @@ from .codec import Writer
 from .config import block_reward, epoch_of, fee_burn, is_epoch_start
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
-from .upgrades import CREATE_FEE, MANDATE_LOCK, TOKENS, fee_at
+from .upgrades import CONTRACTS, CREATE_FEE, MANDATE_LOCK, TOKENS, fee_at
 from . import nfts, tokens
-from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_MINT,
-                          NFT_TRANSFER, STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE,
-                          TOKEN_KINDS, TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
-                          Transaction, TxError)
+from .rsvm import contracts as rsvm
+from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CONTRACT_DEPLOY,
+                          CONTRACT_KINDS, NFT_BURN, NFT_KINDS, NFT_MINT, NFT_TRANSFER, STAKE,
+                          TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_KINDS, TOKEN_MINT,
+                          TOKEN_TRANSFER, TRANSFER, UNSTAKE, Transaction, TxError)
 
 TREE_DEPTH = 16
 BUCKETS = 1 << TREE_DEPTH
@@ -228,6 +229,10 @@ class State:
         self.activations: dict[str, int] = {}
         # The fee burned to create a token or a collection, over time (upgrades.py).
         self.create_fees: tuple[tuple[int, int], ...] = ((0, CREATE_FEE),)
+        # --- the block being executed, for smart contracts (rsvm/); not in the root
+        self.block_timestamp_ms = 0           # what a contract reads as TIMESTAMP
+        self.block_gas_used = 0               # gas of the contract transactions so far
+        self.receipts_rsvm: list = []         # what each contract transaction did
 
     def rule(self, name: str, height: int) -> bool:
         """Does the rule `name` (see upgrades.py) apply to the block at `height`?"""
@@ -327,6 +332,8 @@ class State:
          self.committee_votes, self.committee_missed, self.excluded_votes,
          self.epoch) = self._jscalars
         self.receipts = []
+        self.receipts_rsvm = []
+        self.block_gas_used = 0
         self.commit()
 
     def _queue_touch(self, height: int) -> None:
@@ -474,8 +481,11 @@ class State:
         self.excluded_votes = 0
 
     # ------------------------------------------------------------ block lifecycle
-    def begin_block(self, height: int, parent_hash: bytes) -> None:
+    def begin_block(self, height: int, parent_hash: bytes, timestamp_ms: int = 0) -> None:
         self.receipts = []
+        self.receipts_rsvm = []
+        self.block_gas_used = 0
+        self.block_timestamp_ms = timestamp_ms
         self.epoch = epoch_of(self.params, height)
         addrs = self.queue.get(height)
         if addrs:                                   # deposits whose unbonding period ended
@@ -726,6 +736,29 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
                         raise TxError("only the owner of a piece may give it or destroy it")
         except nfts.NftError as e:
             raise TxError(str(e)) from e
+    elif kind in CONTRACT_KINDS and state.rule(CONTRACTS, height):
+        # Smart contracts (rsvm/contracts.py). Everything that can be refused is
+        # refused here, before anything moves; once the code runs, the transaction
+        # is included whatever the code does, and pays the gas it used.
+        if shards > 1:
+            raise TxError("contracts are not available on a network with several shards")
+        gas_limit = rsvm.gas_limit_of(tx.fee, base_fee)
+        if kind == CONTRACT_DEPLOY:
+            try:
+                init, runtime, args = rsvm.parse_deploy(tx.payload)
+            except rsvm.ContractError as e:
+                raise TxError(str(e)) from e
+            needed = rsvm.intrinsic_gas(tx.payload, True, len(runtime))
+        else:
+            if not state.record(rsvm.code_key(tx.to)):
+                raise TxError("no contract at this address")
+            needed = rsvm.intrinsic_gas(tx.payload, False)
+        if gas_limit < needed:
+            raise TxError("the fee does not cover the gas of the transaction")
+        if state.block_gas_used + gas_limit > rsvm.BLOCK_GAS_LIMIT:
+            raise TxError("the block has no gas left for this transaction")
+        if spendable < base_fee + gas_limit * rsvm.GAS_PRICE + tx.amount:
+            raise TxError("insufficient balance for the gas and the amount")
     else:
         raise TxError("unknown transaction kind")
 
@@ -798,6 +831,17 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
         a.balance -= fee
         collection.open = False
         nfts.put_collection(state, cid, collection)
+    elif kind in CONTRACT_KINDS:
+        # The machine moves the amount itself and writes the state only if the code
+        # ends well; the sender then pays the block fee plus the gas actually used.
+        if kind == CONTRACT_DEPLOY:
+            receipt = rsvm.run_deploy(state, tx, height, gas_limit, init, runtime, args)
+        else:
+            receipt = rsvm.run_call(state, tx, height, gas_limit)
+        fee = base_fee + receipt.gas_used * rsvm.GAS_PRICE
+        a.balance -= fee
+        state.block_gas_used += receipt.gas_used
+        state.receipts_rsvm.append(receipt)
     else:
         a.balance -= fee
         a.ticket_epoch = epoch

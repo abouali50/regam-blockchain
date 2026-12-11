@@ -1,0 +1,29 @@
+; Coffre — exemple RSVM (Aziz Mernissi)
+; Tout le monde peut y déposer des REGAM (un appel avec un montant suffit).
+; Seul le propriétaire (case 0) peut retirer : il envoie 1 comme premier octet des
+; données d'appel ; le coffre lui paie alors tout son solde, sans exécuter de code chez lui.
+PUSH 0
+CALLDATASIZE
+EQ
+PUSH @depot
+JUMPI                 ; pas de données : c'est un dépôt
+PUSH 0
+SLOAD                 ; propriétaire
+CALLER
+EQ
+PUSH @retrait
+JUMPI                 ; l'appelant est le propriétaire : retrait
+PUSH 0
+PUSH 0
+REVERT                ; quiconque d'autre : refusé, ses REGAM lui reviennent
+retrait:
+SELFBALANCE
+CALLER
+TRANSFER              ; paie tout le solde au propriétaire
+PUSH 0
+MSTORE
+PUSH 32
+PUSH 0
+RETURN                ; renvoie 1 si le paiement a eu lieu
+depot:
+STOP

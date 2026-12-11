@@ -1327,6 +1327,141 @@ def token_show(rpc: str, token: str, address: str | None) -> None:
           f"  décimales : {info['decimals']}\n  créé par : {info['creator']} (bloc {info['created_height']})")
 
 
+# ----------------------------------------------------------------- RSVM (contrats)
+
+def _read_code(text: str) -> bytes:
+    """`text` is hex bytecode, a .bin file (raw bytes) or a .rasm file (assembly)."""
+    from .rsvm import AsmError, assemble
+    if os.path.exists(text):
+        if text.endswith(".rasm") or text.endswith(".asm"):
+            try:
+                return assemble(open(text, encoding="utf-8").read())
+            except AsmError as e:
+                raise SystemExit(f"assemblage refusé : {e}")
+        with open(text, "rb") as f:
+            raw = f.read()
+        try:
+            return bytes.fromhex(raw.decode("ascii").strip())
+        except (UnicodeDecodeError, ValueError):
+            return raw
+    try:
+        return bytes.fromhex(text.replace("0x", "").strip())
+    except ValueError:
+        raise SystemExit(f"code illisible : {text!r} (hex, fichier .bin ou .rasm)")
+
+
+def rsvm_assemble(source: str, out: str | None) -> None:
+    from .rsvm import listing
+    code = _read_code(source)
+    if out:
+        with open(out, "wb") as f:
+            f.write(code)
+        print(f"{len(code)} octets écrits dans {out}")
+    else:
+        print(code.hex())
+    print(listing(code))
+
+
+def rsvm_run(source: str, data: str, gas: int, amount: str) -> None:
+    """Run code in a sandbox, without any chain: the fastest way to try a contract."""
+    from .rsvm import MAX_TX_GAS, Machine, MemoryHost, Message, listing, to_word
+    code = _read_code(source)
+    calldata = bytes.fromhex(data.replace("0x", "")) if data else b""
+    value = _parse_amount(amount) if amount else 0
+    host = MemoryHost()
+    caller, contract = b"\x01" * 32, b"\x02" * 32
+    host.fund(caller, value + UNIT)
+    host.set_code(contract, code)
+    host.flush()
+    gas = min(gas, MAX_TX_GAS)
+    r = Machine(host).call(Message(caller, contract, value, calldata, gas))
+    print(listing(code))
+    print(f"\nrésultat : {'succès' if r.success else 'échec'}"
+          + (f" ({_fr(r.error)})" if r.error else ""))
+    print(f"gas utilisé : {gas - r.gas_left:,} sur {gas:,}".replace(",", " "))
+    if r.output:
+        print(f"retour : 0x{r.output.hex()}" + (f" (= {to_word(r.output)})" if len(r.output) == 32 else ""))
+    for lg in host.logs:
+        print(f"événement : sujets {[t.hex() for t in lg.topics]} données 0x{lg.data.hex()}")
+
+
+def _gas_and_fee(rpc: str, gas: int) -> tuple[dict, int, int, int]:
+    """The account, the fee that buys `gas` above the block fee, the chain id and
+    the gas really allowed once the block fee is taken out."""
+    from .rsvm import MAX_TX_GAS, fee_for_gas, gas_limit_of
+    status = _rpc(rpc, "/status")
+    if not status.get("contracts"):
+        raise SystemExit("ce réseau n'a pas activé les contrats (règle CONTRACTS, voir docs/RSVM.md)")
+    base_fee = int(status["base_fee"])
+    gas = min(gas, MAX_TX_GAS)
+    fee = fee_for_gas(base_fee, gas)
+    return status, fee, status["chain_id"], gas_limit_of(fee, base_fee)
+
+
+def contract_deploy_cmd(rpc: str, key_path: str, runtime: str, init: str | None, args: str,
+                        amount: str, gas: int) -> None:
+    from .rsvm import ContractError, contract_address
+    from .transaction import contract_deploy
+    kp = _load_key(key_path)
+    code = _read_code(runtime)
+    init_code = _read_code(init) if init else b""
+    ctor = bytes.fromhex(args.replace("0x", "")) if args else b""
+    value = _parse_amount(amount) if amount else 0
+    status, fee, chain_id, allowed = _gas_and_fee(rpc, gas)
+    account = _rpc(rpc, f"/account/{format_address(kp.address)}")
+    nonce = account["pending_nonce"]
+    try:
+        tx = contract_deploy(kp, code, nonce, int(status["base_fee"]), chain_id, gas, init_code,
+                             ctor, value)
+    except (ContractError, ValueError) as e:
+        raise SystemExit(f"déploiement refusé : {_fr(e)}")
+    tx_hash = _submit(rpc, tx)
+    print(f"contrat envoyé : {len(code)} octets de code"
+          + (f", {len(init_code)} octets d'init" if init_code else "")
+          + (f", dotation {_amount(value)}" if value else "")
+          + f"\ngas autorisé : {allowed:,} (frais maximum {_amount(fee)})".replace(",", " ")
+          + f"\nadresse du contrat : {format_address(contract_address(kp.address, nonce))}"
+          + f"\ntransaction {tx_hash}\nreçu : {rpc.rstrip('/')}/receipt/{tx_hash}")
+
+
+def contract_call_cmd(rpc: str, key_path: str, to: str, data: str, amount: str, gas: int) -> None:
+    from .transaction import contract_call
+    kp = _load_key(key_path)
+    try:
+        dest = parse_address(to)
+    except ValueError as e:
+        raise SystemExit(f"adresse du contrat refusée : {_fr(e)}")
+    calldata = bytes.fromhex(data.replace("0x", "")) if data else b""
+    value = _parse_amount(amount) if amount else 0
+    status, fee, chain_id, allowed = _gas_and_fee(rpc, gas)
+    _rpc(rpc, f"/contract/{to}")                      # refuses now if nothing lives there
+    account = _rpc(rpc, f"/account/{format_address(kp.address)}")
+    tx = contract_call(kp, dest, calldata, account["pending_nonce"], int(status["base_fee"]),
+                       chain_id, gas, value)
+    tx_hash = _submit(rpc, tx)
+    print(f"appel envoyé à {to}" + (f" avec {_amount(value)}" if value else "")
+          + f"\ngas autorisé : {allowed:,} (frais maximum {_amount(fee)})".replace(",", " ")
+          + f"\ntransaction {tx_hash}\nreçu : {rpc.rstrip('/')}/receipt/{tx_hash}")
+
+
+def contract_show(rpc: str, address: str, call: str | None, sender: str | None) -> None:
+    from .rsvm import to_word
+    info = _rpc(rpc, f"/contract/{address}")
+    print(f"contrat {address}\n  code : {info['code_size']} octets, empreinte {info['code_hash']}\n"
+          f"  solde : {_amount(int(info['balance']))}")
+    if call is not None:
+        body = {"to": address, "data": call.replace("0x", "")}
+        if sender:
+            body["from"] = sender
+        r = _rpc(rpc, "/contract/call", body)
+        print(f"  appel (lecture seule) : {'succès' if r['success'] else 'échec'}"
+              + (f" ({_fr(r['error'])})" if r["error"] else "")
+              + f", gas {r['gas_used']:,}".replace(",", " "))
+        if r["output"]:
+            out = bytes.fromhex(r["output"])
+            print(f"  retour : 0x{r['output']}" + (f" (= {to_word(out)})" if len(out) == 32 else ""))
+
+
 def do_stake(rpc: str, key_path: str, amount: str, withdraw: bool) -> None:
     kp = _load_key(key_path)
     value = _parse_amount(amount)
@@ -1660,6 +1795,34 @@ def main() -> None:
     tk.add_argument("--rpc", default=DEFAULT_RPC)
     tk.add_argument("--token", required=True)
     tk.add_argument("--address")
+    ra = sub.add_parser("rsvm-assemble", help="RSVM : assemble un programme (.rasm) en bytecode")
+    ra.add_argument("--source", required=True, help="fichier .rasm, fichier .bin ou hex")
+    ra.add_argument("--out", help="écrit le bytecode dans ce fichier (sinon l'affiche en hex)")
+    rr = sub.add_parser("rsvm-run", help="RSVM : exécute un contrat dans un bac à sable local, sans réseau")
+    rr.add_argument("--code", required=True, help="fichier .rasm, fichier .bin ou hex")
+    rr.add_argument("--data", default="", help="données d'appel (hex)")
+    rr.add_argument("--amount", default="", help="REGAM envoyés avec l'appel, ex. 1,5")
+    rr.add_argument("--gas", type=int, default=2_000_000)
+    cd = sub.add_parser("contract-deploy", help="déploie un contrat RSVM (réseau avec la règle CONTRACTS)")
+    cd.add_argument("--rpc", default=DEFAULT_RPC)
+    cd.add_argument("--key", required=True)
+    cd.add_argument("--runtime", required=True, help="code du contrat : fichier .rasm, .bin ou hex")
+    cd.add_argument("--init", help="code d'initialisation, exécuté une fois au déploiement")
+    cd.add_argument("--args", default="", help="arguments du constructeur (hex)")
+    cd.add_argument("--amount", default="", help="dotation en REGAM créditée au contrat")
+    cd.add_argument("--gas", type=int, default=500_000, help="gas autorisé (au plus 2 000 000)")
+    ccall = sub.add_parser("contract-call", help="appelle un contrat RSVM")
+    ccall.add_argument("--rpc", default=DEFAULT_RPC)
+    ccall.add_argument("--key", required=True)
+    ccall.add_argument("--to", required=True, help="adresse du contrat (RG…)")
+    ccall.add_argument("--data", default="", help="données d'appel (hex)")
+    ccall.add_argument("--amount", default="", help="REGAM envoyés avec l'appel")
+    ccall.add_argument("--gas", type=int, default=200_000, help="gas autorisé (au plus 2 000 000)")
+    cshow = sub.add_parser("contract", help="un contrat RSVM ; --call l'exécute en lecture seule")
+    cshow.add_argument("--rpc", default=DEFAULT_RPC)
+    cshow.add_argument("--address", required=True)
+    cshow.add_argument("--call", help="données d'appel (hex) d'une exécution en lecture seule")
+    cshow.add_argument("--from", dest="sender", help="adresse de l'appelant simulé")
     m = sub.add_parser("mine", help="mineur léger : résout le puzzle de l'époque et envoie le ticket")
     m.add_argument("--rpc", default=DEFAULT_RPC)
     m.add_argument("--key", required=True)
@@ -1731,6 +1894,17 @@ def main() -> None:
         token_send_cmd(args.rpc, args.key, args.token, args.to, args.amount)
     elif args.cmd == "token":
         token_show(args.rpc, args.token, args.address)
+    elif args.cmd == "rsvm-assemble":
+        rsvm_assemble(args.source, args.out)
+    elif args.cmd == "rsvm-run":
+        rsvm_run(args.code, args.data, args.gas, args.amount)
+    elif args.cmd == "contract-deploy":
+        contract_deploy_cmd(args.rpc, args.key, args.runtime, args.init, args.args, args.amount,
+                            args.gas)
+    elif args.cmd == "contract-call":
+        contract_call_cmd(args.rpc, args.key, args.to, args.data, args.amount, args.gas)
+    elif args.cmd == "contract":
+        contract_show(args.rpc, args.address, args.call, args.sender)
     elif args.cmd == "mine":
         mine(args.rpc, args.key, args.loop)
     elif args.cmd == "passerelle":
