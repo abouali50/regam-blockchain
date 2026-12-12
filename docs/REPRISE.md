@@ -101,9 +101,13 @@ les deux durées. Le code de sortie n'est 0 que si tout est identique.
 cd /opt/regam && git fetch -q origin main && git show FETCH_HEAD:deploy/verifier-reprise.sh | bash -s main
 ```
 
-## Mesure locale
+## Mesures
 
 Chaîne d'essai de 612 blocs (4 validateurs, transferts, jeton, contrat, tickets, retrait de
 dépôt) : relecture complète 0,50 s ; reprise depuis l'image du bloc 600 puis relecture des 12
-derniers blocs 0,01 s ; image de 17 Ko. Le gain réel se mesure sur le mainnet avec le script
-ci-dessus avant toute installation sur un validateur.
+derniers blocs 0,01 s ; image de 17 Ko.
+
+Mainnet, 12 décembre 2026, copie de la base du validateur de Paris (Hostinger KVM 8) avec le
+script ci-dessus : 284 077 blocs, 6,3 Go ; relecture complète **179 s**, reprise depuis
+l'image **0,0 s** ; même pointe (bloc 284 077), même racine d'état, même comité, mêmes votes ;
+image de 40 Ko.
