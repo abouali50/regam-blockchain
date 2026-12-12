@@ -252,6 +252,8 @@ class RpcServer:
                 "tokens": chain.state.rule(TOKENS, chain.height + 1),
                 # Do smart contracts (rsvm/) exist in the next block? (upgrades.py)
                 "contracts": chain.state.rule(CONTRACTS, chain.height + 1),
+                # The gas schedule this node's machine applies (rsvm/opcodes.py).
+                "gas_schedule": rsvm.GAS_SCHEDULE,
                 "create_fee": chain.state.create_fee(chain.height + 1),
                 "shard": chain.shard_id,
                 "shards": p.shard_count,
@@ -361,9 +363,10 @@ class RpcServer:
             if chain.state.committed_record(rsvm.code_key(to)) is None:
                 return 404, {"error": "no contract at this address"}
             height = chain.height + 1
+            timestamp_ms = chain.tip.timestamp_ms + chain.params.block_time_ms
+            epoch = epoch_of(chain.params, height)
             result, logs = rsvm.simulate(chain.state, sender, to, data, amount, gas, height,
-                                         chain.tip.timestamp_ms + chain.params.block_time_ms,
-                                         epoch_of(chain.params, height))
+                                         timestamp_ms, epoch)
             execution = gas - result.gas_left
             intrinsic = rsvm.intrinsic_gas(data, False)
             return 200, {
@@ -374,7 +377,10 @@ class RpcServer:
                 # instruction, and the two together: the gas to allow for a real call.
                 "gas_used": execution, "gas_intrinsic": intrinsic,
                 "gas_total": execution + intrinsic, "gas_limit": gas,
-                "context": {"height": height, "epoch": epoch_of(chain.params, height)},
+                # The block the call was imagined in: the three values the machine saw
+                # (HEIGHT, EPOCH, TIMESTAMP), read from the last final block.
+                "context": {"height": height, "epoch": epoch, "timestamp_ms": timestamp_ms,
+                            "committed_height": chain.height},
                 "logs": [{"address": format_address(lg.address),
                           "topics": [t.hex() for t in lg.topics], "data": lg.data.hex()}
                          for lg in logs],
@@ -536,11 +542,19 @@ class RpcServer:
                 "tickets": sum(1 for tx in block.txs if tx.kind == TICKET),
                 "evidence": len(block.evidence),
                 # Measured by this node when it executed the block (not consensus):
-                # absent for blocks it only read from disk.
+                # absent for blocks it only read from disk. `exec_source` says how the
+                # block came: "construit" (this node proposed it), "valide" (a proposal
+                # it checked), "rejeu" (read from disk at start).
                 "exec_ms": (round(chain.block_metrics[height][0], 1)
                             if height in chain.block_metrics else None),
                 "gas_used": (chain.block_metrics[height][1]
                              if height in chain.block_metrics else None),
+                "exec_source": (chain.block_metrics[height][2]
+                                if height in chain.block_metrics else None),
+                # Merkle root of the block's contract receipts, computed by every node
+                # (not in the header in v0): two nodes may compare it.
+                "receipts_root_rsvm": (chain.rsvm_roots[height].hex()
+                                       if height in chain.rsvm_roots else None),
                 "shard": hdr.shard_id,
                 "receipts_in": len(block.inbound),
                 "receipts_out": len(chain.outgoing.get(height, ())),

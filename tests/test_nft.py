@@ -274,7 +274,7 @@ def test_le_mempool_refuse_ce_que_le_bloc_refuserait():
     cid = collection_id(alice.address, 0)
     net.submit(nft_mint(alice, cid, bob.address, 1, FEE, CID))
     net.step()
-    pool = net.nodes[0].mempool
+    pool = net.next_proposer().mempool   # its queue goes in the next block
     for tx, why in [(nft_mint(bob, cid, bob.address, 0, FEE, CID), "only the creator"),
                     (collection_close(bob, cid, 0, FEE, CID), "only the creator"),
                     (nft_mint(alice, b"\x09" * 32, bob.address, 2, FEE, CID), "unknown collection"),
@@ -295,10 +295,7 @@ def test_le_mempool_refuse_ce_que_le_bloc_refuserait():
     poor = KeyPair.generate()
     with pytest.raises(MempoolError, match="insufficient balance"):
         pool.add(collection_create(poor, "ART", "x", 0, FEE, CID))
-    for _ in range(12):
-        if not pool.by_sender:
-            break
-        net.step()
+    net.step()                                              # that node proposes this block
     st = net.nodes[-1].chain.state
     assert get_piece(st, cid, 1).owner == carol.address and not get_collection(st, cid).open
     assert not pool.by_sender                                # nothing is left stuck

@@ -3,11 +3,14 @@ contracts as transactions of the chain, then a real local network.
 Decided 11 December 2026: a VM of REGAM's own, post-quantum (PQVERIFY), with gas,
 stack and storage, never on the mainnet before a long test-network phase.
 Author: Aziz Mernissi"""
+import json
+
 import pytest
 
 from regam import UNIT, Blockchain, KeyPair, transfer
 from regam.chain import BlockError
-from regam.crypto import ZERO_ADDR, h
+from regam.config import epoch_of
+from regam.crypto import ZERO_ADDR, format_address, h
 from regam.executor import schedule_waves
 from regam.mempool import MempoolError
 from regam.rsvm import (BLOCK_GAS_LIMIT, GAS_PRICE, MAX_CALLDATA, MAX_CODE, MAX_DEPLOYABLE_CODE_V0,
@@ -931,3 +934,140 @@ def test_les_programmes_du_test_de_charge_consomment_le_gas_annonce():
     r = Machine(host).call(Message(B, A, 0, n.to_bytes(32, "big") + (9).to_bytes(32, "big"), MAX_TX_GAS))
     host.flush()
     assert r.success and len(host.records) == n + 1                 # n slots, plus the code
+
+
+# ------------------------------------------------- second review, December 2026
+
+def test_le_proposeur_borne_aussi_ses_mesures(monkeypatch):
+    """The proposer measured its own blocks without the bound the validator applies
+    (second review, constat 2): both paths now go through one method."""
+    from regam import chain as chain_mod
+    monkeypatch.setattr(chain_mod, "RECEIPTS_KEPT", 2)
+    net, _, _, _ = make_net(n=1)                      # one validator: it proposes every block
+    for _ in range(3):
+        net.step()
+    metrics = net.nodes[0].chain.block_metrics
+    assert sorted(metrics) == [2, 3]
+    assert {m[2] for m in metrics.values()} == {"construit"}
+    net4, _, _, _ = make_net(n=4)
+    for _ in range(3):
+        net4.step()
+    for n in net4.nodes:
+        assert sorted(n.chain.block_metrics) == [2, 3]
+        assert all(m[2] in ("construit", "valide") for m in n.chain.block_metrics.values())
+
+
+def test_chaque_noeud_calcule_la_racine_des_recus_du_bloc():
+    """receipts_root() existed but nothing called it in normal operation (constat 3):
+    every node now computes it at commit and the API shows it (not in the header)."""
+    from regam.rpc import RpcServer
+    net, vkeys, (alice, bob, _), genesis = make_net(funds=500 * UNIT)
+    for n in net.nodes:
+        n.chain.state.activations = {TOKENS: 0, CONTRACTS: 0}
+    deploy = contract_deploy(alice, assemble(COUNTER), 0, P.base_fee, CID, gas=200_000)
+    net.next_proposer().mempool.add(deploy)
+    net.step()
+    height = net.nodes[0].chain.height
+    roots = {n.chain.rsvm_roots[height] for n in net.nodes}
+    assert len(roots) == 1
+    rec = net.nodes[0].chain.receipts_rsvm[deploy.hash]
+    assert rec[0] == height and roots == {receipts_root([rec[1]])}
+    assert roots != {receipts_root([])}
+    net.step()                                        # a block without contracts: the empty root
+    assert {n.chain.rsvm_roots[height + 1] for n in net.nodes} == {receipts_root([])}
+
+    class _Service:
+        node = net.nodes[1]
+    code, body = RpcServer(_Service(), "127.0.0.1", 0)._route("GET", f"/block/{height}", b"")
+    assert code == 200 and body["receipts_root_rsvm"] == receipts_root([rec[1]]).hex()
+    assert body["exec_source"] in ("construit", "valide") and body["gas_used"] == rec[1].gas_used
+    for n in net.nodes[1:]:
+        assert n.chain.rsvm_roots[height] == bytes.fromhex(body["receipts_root_rsvm"])
+
+
+def test_la_simulation_lit_le_dernier_bloc_final_et_dit_son_contexte():
+    """A simulation read the live state, which may hold a proposal being executed
+    (constat 6): it now reads the committed view only, and the answer carries the
+    three values the machine saw (constat 8)."""
+    from regam.rpc import RpcServer
+    from regam.rsvm import StateHost
+    alice = KeyPair.generate()
+    st = funded_state((alice, 100 * UNIT))
+    st.activations = {TOKENS: 0, CONTRACTS: 0}
+    _apply(st, contract_deploy(alice, assemble(COUNTER), 0, P.base_fee, CID, gas=200_000))
+    addr = contract_address(alice.address, 0)
+    _apply(st, contract_call(alice, addr, b"", 1, P.base_fee, CID, gas=100_000), height=2)
+    st.commit()
+    assert to_word(st.committed_record(storage_key(addr, WORD0))) == 1
+    # A block in progress raised the counter to 2, but it is not final yet.
+    st.snapshot()
+    st.set_record(storage_key(addr, WORD0), to_bytes32(2))
+    assert to_word(st.record(storage_key(addr, WORD0))) == 2
+    r, _ = simulate(st, alice.address, addr, b"", 0, 100_000, 3, 0)
+    assert r.success and to_word(r.output) == 2                 # 1 (final) + 1: not 3
+    live = StateHost(st, 3, 0, alice.address)
+    assert to_word(live.sload(addr, WORD0)) == 2                 # what a real transaction would see
+    st.revert()
+    frozen = StateHost(st, 3, 0, alice.address, committed=True)
+    frozen.sstore(addr, WORD0, to_bytes32(9))                    # in its overlay only
+    with pytest.raises(RuntimeError, match="read-only"):
+        frozen.flush()
+    assert to_word(st.committed_record(storage_key(addr, WORD0))) == 1
+    # Through the API: the context says in which block the call was imagined.
+    net, vkeys, (a2, _, _), genesis = make_net(funds=500 * UNIT)
+    for n in net.nodes:
+        n.chain.state.activations = {TOKENS: 0, CONTRACTS: 0}
+    net.next_proposer().mempool.add(contract_deploy(a2, assemble(COUNTER), 0, P.base_fee, CID, gas=200_000))
+    net.step()
+    chain = net.nodes[0].chain
+
+    class _Service:
+        node = net.nodes[0]
+    code, body = RpcServer(_Service(), "127.0.0.1", 0)._route(
+        "POST", "/contract/call", json.dumps({"to": format_address(contract_address(a2.address, 0))}).encode())
+    assert code == 200 and body["success"] and to_word(bytes.fromhex(body["output"])) == 1
+    assert body["context"] == {"height": chain.height + 1, "epoch": epoch_of(P, chain.height + 1),
+                               "timestamp_ms": chain.tip.timestamp_ms + P.block_time_ms,
+                               "committed_height": chain.height}
+    assert body["gas_total"] == body["gas_used"] + body["gas_intrinsic"]
+
+
+def test_l_outil_de_charge_ne_conclut_que_sur_des_blocs_pleins_et_complets():
+    """The tool called "full" any block with a contract transaction and gave a verdict
+    whatever the receipts (constats 4 and 5): checked here on fabricated rows, with
+    no network, as the review did."""
+    from regam.rsvm.charge import FULL_SHARE, classify
+    quiet = lambda *_: None  # noqa: E731
+    row = lambda h, contracts, gas, ms: {"height": h, "txs": contracts, "contracts": contracts,  # noqa: E731
+                                        "gas": gas, "exec_ms": ms, "gap_ms": 2000}
+    full_gas = int(BLOCK_GAS_LIMIT * FULL_SHARE)
+    # 1. sparse blocks: a few small transactions, fast of course: no verdict
+    rows = [row(10, 2, 60_000, 0.5), row(11, 1, 30_000, 0.3), row(12, 1, 30_000, 0.3)]
+    receipts = [{"height": 11, "success": True}, {"height": 12, "success": True}]
+    s = classify(rows, receipts, 10, 2000, quiet)
+    assert s["verdict"] == "non concluante" and s["blocks_full"] == 0 and s["blocks_partial"] == 2
+    assert rows[0]["kind"] == "préparation" and "aucun bloc plein" in s["inconclusive"][0]
+    # 2. full blocks, every receipt there and successful: a verdict, on the full blocks only
+    rows = [row(10, 2, 60_000, 0.5), row(11, 4, full_gas + 10, 300.0), row(12, 4, full_gas, 350.0),
+            row(13, 1, full_gas // 4, 90.0)]
+    receipts = [{"height": 11, "success": True}] * 4 + [{"height": 12, "success": True}] * 4 \
+        + [{"height": 13, "success": True}]
+    s = classify(rows, receipts, 10, 2000, quiet)
+    assert s["verdict"] == "tenable" and s["blocks_full"] == 2 and s["blocks_partial"] == 1
+    assert s["exec_ms_max"] == 350.0 and s["exec_ms_mean"] == 325.0
+    assert [r["kind"] for r in rows] == ["préparation", "plein", "plein", "partiel"]
+    # 3. the same, one receipt missing or one transaction failed: no verdict
+    s = classify([dict(r) for r in rows], receipts[:-1] + [None], 10, 2000, quiet)
+    assert s["verdict"] == "non concluante" and s["missing_receipts"] == 1
+    s = classify([dict(r) for r in rows], receipts[:-1] + [{"height": 13, "success": False, "error": "out of gas"}],
+                 10, 2000, quiet)
+    assert s["verdict"] == "non concluante" and "out of gas" in s["inconclusive"][0]
+    # 4. full blocks the node only read from disk (no measure): no verdict either
+    unread = [dict(r, exec_ms=None) for r in rows]
+    s = classify(unread, receipts, 10, 2000, quiet)
+    assert s["verdict"] == "non concluante" and s["blocks_full"] == 2 and s["blocks_measured"] == 0
+    # 5. the thresholds of the verdict
+    slow = [row(10, 2, 60_000, 0.5), row(11, 4, full_gas, 1_500.0)]
+    assert classify(slow, [{"height": 11, "success": True}] * 4, 10, 2000, quiet)["verdict"] == "juste"
+    slow[1]["exec_ms"] = 2_500.0
+    assert classify(slow, [{"height": 11, "success": True}] * 4, 10, 2000, quiet)["verdict"] == "trop lent"

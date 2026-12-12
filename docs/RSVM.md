@@ -176,8 +176,9 @@ le gas restant après le prix du `CALL` lui-même et de l'agrandissement de la m
 la division entière (arrondie vers le bas). Exemple : avec `g = 9 129`, l'appelant transmet
 au plus `9 129 − 142 = 8 987`, et non `⌊63 × 9 129 ÷ 64⌋ = 8 986`. Cette formule est
 normative : la version Rust doit la reproduire telle quelle, et la changer serait un
-changement de consensus. L'appelant garde ainsi toujours de quoi finir. Appeler une adresse
-sans code transfère simplement la valeur.
+changement de consensus. La réserve garantie à l'appelant est exactement `g ÷ 64` : c'est à
+lui de n'y placer que ce qu'elle peut payer (un `RETURN` oui, pas un `SSTORE`). Appeler une
+adresse sans code transfère simplement la valeur.
 
 ## Les contrats comme transactions
 
@@ -223,6 +224,15 @@ relèvera ces plafonds).
 Gas payé avant la première instruction : 21 000 + 16 par octet de payload ; un déploiement
 ajoute 32 000 + 200 par octet de code enregistré.
 
+**Versions du barème.** L'ensemble des prix de `opcodes.py` forme le barème n° 1
+(`GAS_SCHEDULE = 1`, montré par `GET /status` : `gas_schedule`), celui qu'apporte la règle
+`CONTRACTS`. Un réseau qui a enregistré des contrats sous un barème ne peut plus en changer
+un prix sur place : son historique cesserait de se rejouer (vérifié lors de la seconde
+relecture de décembre 2026 : un ancien bloc de contrats est refusé après le passage au
+facteur 8, d'où la nouvelle genèse du testnet privé). Tout changement ultérieur sera un
+nouveau numéro de barème, sous une règle avec sa propre hauteur d'activation, la machine
+gardant l'ancien barème pour les blocs d'avant.
+
 ### Ce qui est refusé avant d'exécuter
 
 Comme pour toute transaction, tout ce qui peut être refusé l'est **avant** que quoi que ce
@@ -245,10 +255,13 @@ Chaque reçu a une **forme canonique** (`Receipt.encode()`) : hachage de la tran
 succès, gas utilisé, hachage et taille des données de retour, contrat créé, événements
 (adresse, sujets, données). Le texte d'erreur n'en fait pas partie (c'est un message pour les
 humains). `receipts_root()` calcule la racine de Merkle des reçus d'un bloc, dans l'ordre du
-bloc. En version 0, cette racine est calculée par chaque nœud mais **pas encore écrite dans
-l'en-tête** : l'y mettre change la forme des blocs, ce sera une règle avec une hauteur
-d'activation (v0.1). Jusque-là, deux implémentations peuvent en théorie donner le même état et
-des reçus différents (par exemple un événement en plus) sans que le consensus le voie ; les
+bloc. En version 0, chaque nœud la calcule à la validation finale de chaque bloc (un bloc sans
+contrat a la racine vide) et la montre sur `GET /block/<hauteur>` (`receipts_root_rsvm`), mais
+elle n'est **pas écrite dans l'en-tête** : l'y mettre change la forme des blocs, ce sera une
+règle avec une hauteur d'activation (v0.1), à côté de la racine existante des reçus
+inter-shards, les deux restant distinctes. Jusque-là, deux implémentations peuvent en théorie
+donner le même état et des reçus différents (par exemple un événement en plus) sans que le
+consensus le voie ; deux nœuds peuvent toutefois comparer leurs racines par l'API, et les
 vecteurs de référence des tests (`test_vecteurs_de_reference_*`) servent précisément à
 comparer les reçus complets, pas seulement l'état.
 
@@ -328,9 +341,12 @@ API : `GET /contract/<adresse>`, `GET /contract/<adresse>/code`,
 
 **Contexte d'une exécution en lecture seule.** L'appel est imaginé dans le **bloc suivant** :
 `HEIGHT` = hauteur du dernier bloc + 1, `EPOCH` = l'époque de cette hauteur, `TIMESTAMP` =
-horodatage du dernier bloc + intervalle minimal entre deux blocs. La réponse le dit
-(`context`). Un contrat qui dépend de l'heure exacte peut donc répondre autrement dans sa
-vraie transaction : c'est inhérent à toute simulation.
+horodatage du dernier bloc + intervalle minimal entre deux blocs. La réponse donne les trois
+(`context` : `height`, `epoch`, `timestamp_ms`) et la hauteur finale sur laquelle elle
+repose (`committed_height`). Toutes les lectures viennent du **dernier bloc final** : une
+proposition que le nœud est en train d'exécuter n'influence jamais la réponse. Un contrat qui
+dépend de l'heure exacte peut donc répondre autrement dans sa vraie transaction : c'est
+inhérent à toute simulation.
 
 **Gas d'une exécution en lecture seule.** La réponse sépare `gas_used` (ce que la machine a
 consommé), `gas_intrinsic` (ce qu'une transaction paie avant la première instruction :
@@ -366,12 +382,23 @@ une donnée de consensus) :
 rsvm rsvm-charge --key /var/lib/regam-rsvm/faucet.json --tx 16 --mode boucle
 ```
 
-Trois modes : `boucle` (le pire cas pour un interpréteur Python : 40 gas et dix instructions
-par tour), `ecriture` (le pire cas pour l'état : un `SSTORE` sur une case neuve par tour),
-`mixte`. L'outil crée ses expéditeurs, déploie ses deux contrats, envoie les transactions,
-puis imprime bloc par bloc : transactions, gas, temps d'exécution, intervalle avec le bloc
-précédent, et un verdict. Le temps d'exécution d'un bloc plein doit rester nettement sous le
-temps de bloc (2 000 ms), avec une marge pour le réseau et les votes.
+Trois modes : `boucle` (le pire cas pour un interpréteur Python : 320 gas et dix instructions
+par tour, aux prix ×8), `ecriture` (le pire cas pour l'état : un `SSTORE` sur une case neuve
+par tour, 20 464 gas), `mixte`. L'outil crée ses expéditeurs, déploie ses deux contrats,
+envoie les transactions, puis imprime bloc par bloc : transactions, gas, temps d'exécution,
+intervalle avec le bloc précédent, la nature du bloc, et un verdict. Le temps d'exécution
+d'un bloc plein doit rester nettement sous le temps de bloc (2 000 ms), avec une marge pour le
+réseau et les votes.
+
+Ce qui compte dans le verdict (seconde relecture, décembre 2026) : seuls les blocs de la
+campagne entrent dans les chiffres, c'est-à-dire les blocs postérieurs à l'envoi qui portent
+au moins une transaction de la campagne ; les blocs de préparation (alimentation des
+expéditeurs, déploiements) sont affichés mais jamais comptés. Un bloc est **plein** quand
+son gas de contrats atteint 90 % de `BLOCK_GAS_LIMIT` (`FULL_SHARE`, un choix de mesure, pas
+un paramètre de consensus) ; les autres sont **partiels** et seulement affichés. Le verdict
+(`tenable`, `juste`, `trop lent`) n'est rendu que si toutes les transactions ont un reçu,
+toutes ont réussi et au moins un bloc plein a été mesuré par le nœud interrogé ; sinon la
+campagne est déclarée **non concluante**, avec la raison.
 
 **Première mesure (12 décembre 2026, réseau local de 4 nœuds sur 2 cœurs partagés, Python
 3.12).** En mode `ecriture`, un bloc de 7,5 M de gas s'exécute en 10 à 16 ms : l'écriture
@@ -416,7 +443,7 @@ ligne de commande et l'API.
 | Étape | Contenu |
 |---|---|
 | v0 (faite) | machine, hôte, transactions, assembleur, API, ligne de commande, tests |
-| v0.1 | racine des reçus (`receipts_root`, déjà calculée) écrite dans l'en-tête de bloc, par une règle avec hauteur d'activation ; événements dans l'explorateur et l'historique ; mesures de performance réelles avant de retoucher les plafonds de gas ; arithmétique signée si un besoin réel apparaît |
+| v0.1 | racine des reçus RSVM (calculée par chaque nœud, montrée par l'API) écrite dans l'en-tête de bloc, à côté de la racine inter-shards, par une règle avec hauteur d'activation ; événements dans l'explorateur et l'historique ; nouvelle campagne de mesure avec les critères corrigés ; rejeu de l'historique réel du mainnet sur la version candidate ; arithmétique signée si un besoin réel apparaît |
 | v0.2 | un langage de haut niveau simple (REGAM Script) compilé vers le bytecode RSVM, avec un vérificateur de types ; outillage portefeuille (appeler un contrat depuis le portefeuille web) |
 | réseau de test | ouverture des contrats sur un testnet public pendant plusieurs mois ; aucune hauteur sur le mainnet avant la fin de cette période et une relecture complète du code |
 | v1 | réécriture de la machine en Rust pour les validateurs ; la v0 Python reste l'oracle : mêmes programmes, mêmes résultats, mêmes reçus ; plafonds de gas relevés |
@@ -427,9 +454,10 @@ ligne de commande et l'API.
   divergent seulement sur un reçu (un événement, des données de retour) ne le voient pas par
   le consensus. Une divergence de gas, elle, change les soldes et donc la racine d'état. La
   racine des reçus est déjà calculée et attend sa règle d'activation.
-- Les plafonds de gas (2 M par transaction, 8 M par bloc) sont un objectif de performance
-  (un bloc en 2 secondes en Python), pas encore une mesure : à vérifier en charge sur le
-  testnet avant toute activation.
+- Les plafonds de gas (2 M par transaction, 8 M par bloc) ont été mesurés une fois sur le
+  testnet de Paris (253 à 351 ms par bloc plein, ci-dessus), avec l'ancien critère de « bloc
+  plein » de l'outil ; la mesure est à refaire avec les critères corrigés, sur plusieurs
+  nœuds, avant toute activation. Ce ne sont pas encore des chiffres définitivement validés.
 - Le code réellement déployable en v0 est de 9 013 octets au plus (voir plus haut).
 - Pas de création de contrat par un contrat (`CREATE`), pas d'appel délégué
   (`DELEGATECALL`), pas d'arithmétique signée : volontairement, pour une surface minimale.

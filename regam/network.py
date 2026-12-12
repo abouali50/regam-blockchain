@@ -53,6 +53,16 @@ class LocalNetwork:
         if node.address is not None:
             self._by_addr[node.address] = node
 
+    def next_proposer(self) -> Node:
+        """The node that proposes the next block (round 0): a test that puts
+        transactions in one mempool and wants them in the very next block uses this
+        one, instead of waiting for node 0 to be drawn (second review, December 2026)."""
+        best = max(self.nodes, key=lambda n: n.chain.height)
+        chain = best.chain
+        height = chain.height + 1
+        round_ = self._next_round.get(height, 0)
+        return self._by_addr[select_proposer(chain.validators, chain.tip_hash, height, round_)]
+
     def submit(self, tx, offline=()) -> int:
         """Gossip a transaction. Returns how many nodes accepted it."""
         accepted = 0
