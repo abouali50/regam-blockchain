@@ -423,7 +423,27 @@ bloc plein de 7,6 M de gas (46 ms par million au pire), intervalle entre blocs d
 pendant le flot, 16 transactions sur 16 réussies. Verdict : tenable. L'intervalle dépasse
 encore un peu 2 s sous charge continue parce que le proposeur exécute le bloc puis chaque
 validateur le réexécute avant de voter : environ 0,3 s deux fois. C'est la marge que la
-version Rust élargira ; pour le testnet, c'est acceptable.
+version Rust élargira ; pour le testnet, c'est acceptable. Cette mesure a été faite avec
+l'ancien critère de « bloc plein » de l'outil (tout bloc portant un contrat) : elle est
+remplacée par la suivante.
+
+**Mesure avec les critères corrigés (12 décembre 2026, 15 h 20, même serveur, après la
+seconde relecture) :** 16 transactions `boucle` sur 16 réussies, 4 blocs pleins (7 603 840
+gas chacun, seuil 7 200 000), le bloc de déploiement classé « préparation » et exclu. Vu du
+nœud interrogé : 291 à 323 ms par bloc plein, 306 ms en moyenne, 42,4 ms par million de gas,
+verdict tenable. Vu des **quatre nœuds** (`GET /block/<h>` sur chacun) :
+
+| Bloc | Nœud 1 | Nœud 2 | Nœud 3 | Nœud 4 | Racine des reçus RSVM |
+|---|---|---|---|---|---|
+| 3788 | 290 ms (validé) | 302 ms (validé) | 277 ms (validé) | 302 ms (construit) | `30a2f8ba2734612e…` |
+| 3789 | 310 ms (validé) | 323 ms (validé) | 199 ms (construit) | 331 ms (validé) | `5c1ebb8b6b52b9d4…` |
+| 3790 | 265 ms (construit) | 307 ms (validé) | 236 ms (validé) | 304 ms (validé) | `1452bf4eb8321c41…` |
+| 3791 | 301 ms (validé) | 291 ms (construit) | 294 ms (validé) | 314 ms (validé) | `351633ad55e7c10c…` |
+
+Les quatre nœuds donnent la même racine pour chaque bloc : mêmes reçus, pas seulement même
+état. Le pire temps observé sur un nœud est 331 ms, soit un sixième du temps de bloc. Ces
+chiffres valent pour ce serveur et cette version Python ; ils seront à refaire sur un testnet
+public, sur plusieurs machines, avant toute discussion d'une hauteur sur le mainnet.
 
 ## Tests
 
@@ -454,10 +474,10 @@ ligne de commande et l'API.
   divergent seulement sur un reçu (un événement, des données de retour) ne le voient pas par
   le consensus. Une divergence de gas, elle, change les soldes et donc la racine d'état. La
   racine des reçus est déjà calculée et attend sa règle d'activation.
-- Les plafonds de gas (2 M par transaction, 8 M par bloc) ont été mesurés une fois sur le
-  testnet de Paris (253 à 351 ms par bloc plein, ci-dessus), avec l'ancien critère de « bloc
-  plein » de l'outil ; la mesure est à refaire avec les critères corrigés, sur plusieurs
-  nœuds, avant toute activation. Ce ne sont pas encore des chiffres définitivement validés.
+- Les plafonds de gas (2 M par transaction, 8 M par bloc) ont été mesurés sur le testnet de
+  Paris avec les critères corrigés, sur les quatre nœuds (199 à 331 ms par bloc plein,
+  ci-dessus). Ce sont les chiffres d'un serveur et d'une version Python : à refaire sur un
+  testnet public, sur plusieurs machines, avant toute activation.
 - Le code réellement déployable en v0 est de 9 013 octets au plus (voir plus haut).
 - Pas de création de contrat par un contrat (`CREATE`), pas d'appel délégué
   (`DELEGATECALL`), pas d'arithmétique signée : volontairement, pour une surface minimale.
