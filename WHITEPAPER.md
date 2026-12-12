@@ -1,6 +1,6 @@
-# REGAM — White Paper v0.4
+# REGAM — White Paper v0.5
 
-Brouillon du 5 décembre 2026 · Projet REGAM Blockchain
+Brouillon du 12 décembre 2026 · Projet REGAM Blockchain
 
 Auteur : Aziz Mernissi
 
@@ -22,6 +22,8 @@ REGAM vise une chaîne rapide, peu énergivore et peu chère, qui ne dépend d'a
 | Signatures | ML-DSA-65 (NIST FIPS 204), post-quantique (chapitre 17) |
 | Chiffrement entre nœuds | hybride X25519 + ML-KEM-768 (NIST FIPS 203) |
 | Modèle | Comptes (et non UTXO) |
+| Jetons et pièces uniques | natifs, sans contrat : 0,1 RGC détruits à la création (chapitre 18) |
+| Contrats intelligents | REGAM Smart Virtual Machine (RSVM), post-quantique ; testnet seulement, pas de hauteur sur le mainnet (chapitre 19) |
 | Confidentialité | Hidden Mode (chapitre 8), ajouté sans changer les blocs |
 
 ## 2. Pourquoi REGAM : ce qui change par rapport à Bitcoin
@@ -240,6 +242,8 @@ Chaque phase a un critère de sortie : on ne passe à la suivante que s'il est r
 
 Les phases 0 à 5 sont inchangées. La phase 6 place les shards après le mainnet, qui démarre avec un seul shard ; le simulateur et les essais sur testnet peuvent avancer pendant les phases 2 à 4.
 
+Deux capacités ont été ajoutées en décembre 2026 par des règles à hauteur d'activation, sans bifurcation : les jetons natifs (chapitre 18, mainnet au bloc 300 601) et la machine à contrats RSVM (chapitre 19, testnet privé seulement). La RSVM suit sa propre feuille de route : v0 Python de référence (faite), v0.1 (racine des reçus dans l'en-tête), v0.2 (langage simple compilé vers la machine), testnet public de plusieurs mois, puis v1 en Rust ; une hauteur sur le mainnet n'est envisagée qu'au bout de ce chemin.
+
 ## 10. Limites et questions ouvertes
 
 Ces points sont les plus importants du document : ils disent ce que ce brouillon ne prouve pas encore.
@@ -257,6 +261,7 @@ Ces points sont les plus importants du document : ils disent ce que ce brouillon
 - **Comité bloqué.** Si 1/3 des voix cessent de voter, la chaîne s'arrête et ne repart pas seule (chapitre 4). La procédure de reprise est à écrire avant le mainnet : attendre le retour des membres, ou redémarrer avec un comité sans eux, sur décision des opérateurs de nœuds.
 - **Graine du tirage.** Elle vient aujourd'hui du hash du dernier bloc de l'époque, que son proposeur peut influencer. Avant d'activer le tirage du comité ou les shards, il faut une valeur que personne ne peut choisir, par exemple une fonction aléatoire vérifiable (VRF).
 - **Shards.** Le chapitre 16 propose leur conception. Elle reste à simuler, à tester sur testnet et à faire auditer avant toute construction.
+- **Contrats intelligents.** La RSVM (chapitre 19) n'est pas active sur le mainnet et ne le sera qu'après les conditions listées dans ce chapitre. Un contrat est du code que personne ne peut corriger une fois déployé : la machine qui l'exécute doit être prouvée stable avant d'y mettre de vraies valeurs.
 
 ## 11. Correspondance avec le papier de Nakamoto
 
@@ -592,3 +597,64 @@ L'objectif de 1 000+ transactions par seconde du chapitre 1 passe donc par les s
 - **Clés réseau des nœuds.** Elles restent en X25519 : elles prouvent l'identité d'un nœud pendant la connexion. Un attaquant quantique pourrait un jour se faire passer pour un nœud pendant une connexion en direct, mais sans pouvoir lire le trafic passé ni falsifier un bloc, un vote ou une transaction, tous signés en ML-DSA-65. À remplacer par une authentification ML-DSA avant le mainnet.
 - **Audit.** Ces algorithmes sont plus jeunes que les courbes elliptiques. Aucune sécurité n'est garantie pour toujours : c'est la raison de l'agilité cryptographique ci-dessus, et l'audit externe de la phase 4 doit couvrir cette partie.
 
+## 18. Jetons natifs et pièces uniques (v0.5)
+
+Décision du 9 décembre 2026, règles confirmées le 10 : REGAM porte des **jetons** (fongibles) et des **pièces uniques** (NFT) comme règles natives de la chaîne, sans contrat. Créer un jeton sur Ethereum ou BSC demande de déployer un programme ; sur REGAM, c'est une transaction, comme un transfert. C'est plus simple, moins cher, et il n'y a pas de code à auditer pour chaque jeton : les règles sont celles de la chaîne, les mêmes pour tous.
+
+| Règle | Décision |
+| --- | --- |
+| Création | ouverte à tous, sans autorisation ; **0,1 RGC détruits** par jeton ou par collection, en plus des frais du bloc (montant modifiable plus tard à partir d'un bloc choisi) |
+| Quantité d'un jeton | fixe par défaut ; « ouverte » seulement si le créateur le demande à la création ; un jeton ouvert peut être fermé, définitivement |
+| Émission | le créateur seul, et seulement sur un jeton ouvert |
+| Destruction | tout détenteur peut détruire ce qu'il détient ; la quantité totale baisse |
+| Pièces uniques | une collection (symbole, nom) ; le créateur ajoute des pièces numérotées 1, 2, 3…, désigne leur propriétaire, et peut fermer la collection pour toujours |
+| Contenu d'une pièce | fixé à la création, jamais modifiable ; une pièce donnée ne se reprend pas |
+| Destruction d'une pièce | par son propriétaire seulement ; son numéro n'est jamais redonné |
+
+Les soldes de jetons et les propriétaires de pièces vivent dans l'état de la chaîne, sous la même racine de Merkle que les comptes : un validateur qui tricherait sur un jeton changerait la racine d'état et serait rejeté comme pour un faux solde en RGC.
+
+**Activation.** Règle `TOKENS` du code (0.9.1), à hauteur d'activation : sur le mainnet, **bloc 300 601** (premier bloc de l'époque 167) ; sur un nouveau réseau, dès le premier bloc. Avant ce bloc, ces transactions sont refusées ; après, elles sont valides, sans bifurcation ni nouvelle genèse. Les quatre validateurs et la passerelle publique tournent avec cette version depuis le 11 décembre.
+
+Détails dans `docs/JETONS.md`.
+
+## 19. REGAM Smart Virtual Machine (RSVM) (v0.5)
+
+Décision du 11 décembre 2026 : REGAM se dote de sa propre machine à contrats, la **REGAM Smart Virtual Machine**. Bitcoin n'a pas de programmes ; Ethereum a introduit l'EVM, que BNB Chain et d'autres ont copiée. La RSVM reprend ce que l'EVM a de bon (une machine à pile de 256 bits, un compteur de gas, un stockage par contrat, des instructions connues des outils existants) et change ce qui doit l'être pour REGAM.
+
+### Ce qui est propre à REGAM
+
+| Point | Choix | Pourquoi |
+| --- | --- | --- |
+| Signatures | instruction `PQVERIFY` : vérification ML-DSA-65 dans un contrat | un multisignature ou un séquestre post-quantique, sans courbe elliptique |
+| Hachage | `HASH` = BLAKE2b-256, celui de toute la chaîne | une seule fonction partout |
+| Jetons natifs | `TOKENBAL`, `TOKENSEND` : un contrat lit et déplace les jetons du chapitre 18 | pas de « jeton de contrat » parallèle : un seul type de jeton sur la chaîne |
+| Réentrance | interdite par construction : un contrat déjà en cours d'appel ne peut pas être rappelé | la classe de failles qui a vidé The DAO n'existe pas |
+| Surface | pas de création de contrat par un contrat, pas d'appel délégué, pas d'arithmétique signée en v0 | moins de code, moins de surprises ; ajouté seulement sur besoin réel |
+| Code déployable | 24 576 octets au plus, 9 013 en pratique dans une transaction v0 | plafonds de gas de la version Python |
+| Échec | une transaction qui échoue est quand même incluse et payée, l'état n'est pas touché | personne ne fait travailler les validateurs gratuitement |
+
+### Gas et frais
+
+Les frais fixes de REGAM ne changent pas. Un contrat y ajoute le gas qu'il consomme, à **1 nano-RGC le gas** : un appel ordinaire coûte quelques centièmes de centime. Le gas non utilisé n'est pas facturé ; la même part des frais est détruite que pour toute transaction. Plafonds de la v0 : 2 millions de gas par transaction, 8 millions par bloc, mesurés pour que la référence Python exécute un bloc plein en moins d'un tiers du temps de bloc.
+
+Le barème des prix est **numéroté** (barème n° 1). Un réseau qui a enregistré des contrats ne peut plus changer un prix sur place, son historique cesserait de se rejouer ; tout changement sera un nouveau numéro, sous une règle à hauteur d'activation. Le barème n° 1 a été fixé le 12 décembre 2026 après mesure : les instructions bon marché coûtent huit fois leur prix EVM, parce que l'EVM suppose un interpréteur cinquante à cent fois plus rapide que Python. La version Rust pourra baisser ce facteur, par une règle.
+
+### Ce qui est fait (12 décembre 2026)
+
+- La machine, l'hôte à journal (un appel qui échoue ne laisse aucune trace), les contrats comme transactions, un assembleur, l'API et la ligne de commande : version 0 en Python, l'implémentation de référence.
+- Deux relectures indépendantes par un second modèle d'IA, dix constats chacune, tous vérifiés dans le code et corrigés ; des vecteurs de référence figés (programmes → sorties, gas, reçus, racine d'état) qui serviront d'oracle à la version Rust.
+- Un testnet privé de quatre validateurs sur un serveur, contrats actifs, où le compteur et le coffre d'exemple tournent ; une mesure de charge : un bloc plein de contrats s'exécute en 199 à 331 ms selon le nœud, les quatre nœuds produisant la même racine de reçus.
+
+### Ce qui n'est pas fait, et les conditions d'une hauteur sur le mainnet
+
+La RSVM n'a **pas de hauteur d'activation sur le mainnet** (règle `CONTRACTS` : jamais, tant qu'aucune n'est fixée). Les contrats y sont refusés, comme les jetons l'étaient avant le bloc 300 601. Une hauteur ne sera proposée qu'une fois ces conditions remplies, dans cet ordre :
+
+1. **v0.1** : la racine des reçus écrite dans l'en-tête de bloc (aujourd'hui calculée par chaque nœud et comparable par l'API, mais hors en-tête), par une règle à hauteur ;
+2. **v0.2** : un langage simple (REGAM Script) compilé vers la machine, avec vérification des types, pour que d'autres que l'équipe écrivent des contrats autrement qu'en assembleur ;
+3. **testnet public** de plusieurs mois, avec de vrais contrats (jetons sous séquestre, multisignature, votes), les critères de mesure corrigés, et une campagne de recherche de failles ;
+4. **rejeu de l'historique réel du mainnet** sur la version candidate, racine identique à chaque bloc ;
+5. **relecture complète du code** de la machine, ligne à ligne, et décision écrite de l'auteur, avec la hauteur, publiée à l'avance.
+
+Un contrat ne se corrige pas une fois déployé, et une machine qui diverge d'un nœud à l'autre casse le consensus : la prudence ici n'est pas de la lenteur, c'est la condition pour que les premiers contrats de REGAM ne soient pas les derniers.
+
+Spécification complète dans `docs/RSVM.md`.
