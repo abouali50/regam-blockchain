@@ -152,10 +152,12 @@ def test_un_opcode_inconnu_consomme_tout_le_gas():
 
 def test_le_gas_est_compte_et_le_manque_de_gas_ne_laisse_rien():
     r, host = run(COUNTER, gas=100_000)
-    # 3+200+3+3+3+20000+3+200+3+3+3+3+0 : the first write of a slot costs 20 000
-    assert 100_000 - r.gas_left == 20_430 and word(r) == 1
+    # 9 cheap instructions, 2 SLOAD, the first write of a slot (20 000), 1 memory word
+    first = 9 * op.GAS_VERYLOW + 2 * op.GAS_SLOAD + op.GAS_SSTORE_SET + 3
+    assert first == 20_619 and 100_000 - r.gas_left == first and word(r) == 1
     r2 = Machine(host).call(Message(B, A, 0, b"", 100_000))
-    assert 100_000 - r2.gas_left == 5_430 and word(r2) == 2          # an update: 5 000
+    assert 100_000 - r2.gas_left == first - op.GAS_SSTORE_SET + op.GAS_SSTORE_RESET == 5_619
+    assert word(r2) == 2                                                # an update: 5 000
     r3 = Machine(host).call(Message(B, A, 0, b"", 5_000))              # not enough
     assert not r3.success and r3.error == "OutOfGas" and r3.gas_left == 0
     assert to_word(host.sload(A, WORD0)) == 2                          # nothing of it kept
@@ -204,7 +206,7 @@ def test_sstore_prix_selon_le_changement_et_suppression_a_zero():
     host.flush()
     m = Machine(host)
     gas = lambda v: 100_000 - m.call(Message(B, A, 0, to_bytes32(v), 100_000)).gas_left  # noqa: E731
-    base = 3 + 3 + 3                                                    # PUSH, CALLDATALOAD, PUSH
+    base = 3 * op.GAS_VERYLOW                                           # PUSH, CALLDATALOAD, PUSH
     assert gas(5) == base + op.GAS_SSTORE_SET                           # zero -> value
     assert gas(5) == base + op.GAS_SLOAD                                # same value: a read's price
     assert gas(6) == base + op.GAS_SSTORE_RESET                         # value -> other value
@@ -250,7 +252,7 @@ def test_calldata_code_et_environnement():
     assert word(run(ret("ORIGIN"), host=host)[0]) == to_word(C)
     assert word(run(ret("SELFBALANCE"), value=5)[0]) == 5              # the value arrived first
     assert word(run(ret(f"PUSH {to_word(B)}\n BALANCE"), value=5)[0]) == 0
-    assert word(run(ret("GAS"), gas=10_000)[0]) == 10_000 - 2
+    assert word(run(ret("GAS"), gas=10_000)[0]) == 10_000 - op.GAS_BASE
 
 
 def test_hash_est_blake2b_256():
@@ -329,10 +331,12 @@ def test_call_transmet_tout_sauf_un_soixante_quatrieme_et_rend_le_reste():
         RETURN
     """
     r, _ = run(src, gas=10_000, host=host)
-    g = 10_000 - 7 * 3 - 700 - 3                                        # 7 PUSH, CALL, 1 memory word
-    assert g == 9_276 and g - g // 64 == 9_132                          # not floor(63 g / 64) = 9 131
-    assert word(r) == g - g // 64 - 2                                   # GAS costs 2 in the callee
-    assert r.gas_left == g - 17 - 8                                     # callee 17, POP PUSH PUSH 8
+    g = 10_000 - 7 * op.GAS_VERYLOW - op.GAS_CALL - 3                   # 7 PUSH, CALL, 1 memory word
+    assert g == 9_129 and g - g // 64 == 8_987                          # not floor(63 g / 64) = 8 986
+    assert word(r) == g - g // 64 - op.GAS_BASE                         # GAS's own price, in the callee
+    callee = op.GAS_BASE + 4 * op.GAS_VERYLOW + 3                       # GAS, PUSH MSTORE PUSH PUSH, memory
+    after = op.GAS_BASE + 2 * op.GAS_VERYLOW                            # POP PUSH PUSH
+    assert r.gas_left == g - callee - after
 
 
 def test_appeler_une_adresse_sans_code_paie_simplement():
@@ -520,10 +524,10 @@ def test_vecteurs_de_reference_de_la_machine():
         records = b"".join(k + (v or b"") for k, v in sorted(host.records.items()))
         vectors.append((r.success, r.gas_left, r.output.hex(), h(b"regam/rsvm-vec", records).hex()))
     assert vectors == [
-        (True, 79_570, "00" * 31 + "01", "7a2754bb02d969d34abde2e0f33eed48e93f95095548658171fe5125196a3226"),
-        (True, 99_905, "00" * 31 + "23", "661dd8a8acdeed2bc1ddcf173234fdc35a9d965f492fbdf217110f34875ddf86"),
-        (True, 99_925, "4c1dba6e3583ce5764ea09843116e8bc71392dc2c22e7664a04ef7ac8ac3bb95", "1c8a798af81a1004b50d5951327b24735ed5af6512f595913a06650ecb6a7120"),
-        (False, 99_207, "", "d4f70051ac0023fe7b6aa8b4da9193c67a4aceb5093fb57973c464106433ed80"),
+        (True, 79_381, "00" * 31 + "01", "7a2754bb02d969d34abde2e0f33eed48e93f95095548658171fe5125196a3226"),
+        (True, 99_611, "00" * 31 + "23", "661dd8a8acdeed2bc1ddcf173234fdc35a9d965f492fbdf217110f34875ddf86"),
+        (True, 99_673, "4c1dba6e3583ce5764ea09843116e8bc71392dc2c22e7664a04ef7ac8ac3bb95", "1c8a798af81a1004b50d5951327b24735ed5af6512f595913a06650ecb6a7120"),
+        (False, 99_039, "", "d4f70051ac0023fe7b6aa8b4da9193c67a4aceb5093fb57973c464106433ed80"),
     ]
 
 
@@ -537,10 +541,10 @@ def test_vecteur_de_reference_de_la_chaine():
     addr = contract_address(alice.address, 0)
     _apply(st, contract_call(alice, addr, b"", 1, P.base_fee, CID, gas=100_000, amount=UNIT), 7)
     rec = _apply(st, contract_call(alice, addr, b"\x01\x02", 2, P.base_fee, CID, gas=100_000), 7)
-    assert [r.gas_used for r in st.receipts_rsvm] == [57_512, 41_430, 26_462]
-    assert rec.encode().hex() == "5c3d5934b264f9a6fcf9ff73eb5e8e13f6a37c2339326631a1b9f8351550b8ec01000000000000675e1f3dc547bbbdc4b55a481334238e74b446a86a85cdc5fddb00fa3b05d3bba02300000020000000000000000000000000000000000000000000000000000000000000000000000000"
-    assert receipts_root(st.receipts_rsvm).hex() == "7b2360c62e81a96a2ad38902d3dbf5e46356a78d9b333ed3650e704ba733acf2"
-    assert st.root().hex() == "e8d9c8e8d18f1df492b53cf99467498fb42ae30924198630386dc5dce77603cf"
+    assert [r.gas_used for r in st.receipts_rsvm] == [57_512, 41_619, 26_651]
+    assert rec.encode().hex() == "5c3d5934b264f9a6fcf9ff73eb5e8e13f6a37c2339326631a1b9f8351550b8ec01000000000000681b1f3dc547bbbdc4b55a481334238e74b446a86a85cdc5fddb00fa3b05d3bba02300000020000000000000000000000000000000000000000000000000000000000000000000000000"
+    assert receipts_root(st.receipts_rsvm).hex() == "d34f8d01b5dd204c79dad4793cd68210cc28cc6e20159ae252fcb1e1b856aa83"
+    assert st.root().hex() == "0abda4ad90cfdbad481f2a97bbbe06819b13c331895fba8adb9e956c02dcb03b"
 
 
 def test_le_recu_a_une_forme_canonique_et_signale_la_troncature():
@@ -916,7 +920,8 @@ def test_les_programmes_du_test_de_charge_consomment_le_gas_annonce():
             assert r.success
             used[n] = 1_000_000 - r.gas_left
         assert used[10] - used[1] == 9 * per                       # the price of one iteration
-        assert used[1] == BOUCLE_HEAD + per + 1 + 3 + 3 + 3 + 10 + 1  # head, loop, last test, fin:, STOP
+        last_test = op.GAS_JUMPDEST + 3 * op.GAS_VERYLOW + op.GAS_HIGH   # boucle: DUP1 ISZERO PUSH JUMPI
+        assert used[1] == BOUCLE_HEAD + per + last_test + op.GAS_JUMPDEST   # ... then fin: and STOP
     n = iterations_for("boucle", MAX_TX_GAS)
     assert BOUCLE_HEAD + n * BOUCLE_GAS <= (MAX_TX_GAS - intrinsic_gas(bytes(64), False)) * 95 // 100
     host = MemoryHost()

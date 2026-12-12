@@ -94,61 +94,69 @@ choisir, et jamais confondue avec l'adresse d'une clé (autre étiquette de doma
 Numérotation de l'EVM là où le sens est identique ; les instructions propres à REGAM ont des
 numéros que l'EVM n'utilise pas.
 
+**Prix.** Les opérations lourdes (stockage, hachage, appels, événements, signatures) ont les
+prix de l'EVM. Les instructions bon marché (arithmétique, pile, sauts, environnement) coûtent
+**8 fois** leur prix EVM (`CHEAP_FACTOR = 8` dans `opcodes.py`). Décision du 12 décembre 2026,
+après mesure sur un validateur du testnet (voir « Mesurer la charge ») : aux prix de l'EVM,
+un bloc de 7,6 M de gas de ces instructions prenait 2,4 s à exécuter, plus que le temps de
+bloc. La version Rust pourra ramener ce facteur vers 1 par une règle avec hauteur
+d'activation ; le changer est un changement de consensus.
+
 | Code | Nom | Pile (dépile → empile) | Gas | Sens |
 |---|---|---|---|---|
 | 00 | STOP | | 0 | fin normale, sans retour |
-| 01 | ADD | a b → a+b | 3 | modulo 2²⁵⁶ |
-| 02 | MUL | a b → a×b | 5 | |
-| 03 | SUB | a b → a−b | 3 | |
-| 04 | DIV | a b → a÷b | 5 | 0 si b = 0 |
-| 06 | MOD | a b → a mod b | 5 | 0 si b = 0 |
-| 08 | ADDMOD | a b m → (a+b) mod m | 8 | |
-| 09 | MULMOD | a b m → (a×b) mod m | 8 | |
-| 0A | EXP | a e → aᵉ | 10 + 50/octet de e | |
-| 10 | LT | a b → a<b | 3 | |
-| 11 | GT | a b → a>b | 3 | |
-| 14 | EQ | a b → a=b | 3 | |
-| 15 | ISZERO | a → a=0 | 3 | |
-| 16 | AND | a b → a∧b | 3 | |
-| 17 | OR | a b → a∨b | 3 | |
-| 18 | XOR | a b → a⊕b | 3 | |
-| 19 | NOT | a → ¬a | 3 | |
-| 1A | BYTE | i x → octet i de x | 3 | compté depuis la gauche |
-| 1B | SHL | s x → x≪s | 3 | |
-| 1C | SHR | s x → x≫s | 3 | |
+| 01 | ADD | a b → a+b | 24 | modulo 2²⁵⁶ |
+| 02 | MUL | a b → a×b | 40 | |
+| 03 | SUB | a b → a−b | 24 | |
+| 04 | DIV | a b → a÷b | 40 | 0 si b = 0 |
+| 06 | MOD | a b → a mod b | 40 | 0 si b = 0 |
+| 08 | ADDMOD | a b m → (a+b) mod m | 64 | |
+| 09 | MULMOD | a b m → (a×b) mod m | 64 | |
+| 0A | EXP | a e → aᵉ | 80 + 50/octet de e | |
+| 10 | LT | a b → a<b | 24 | |
+| 11 | GT | a b → a>b | 24 | |
+| 14 | EQ | a b → a=b | 24 | |
+| 15 | ISZERO | a → a=0 | 24 | |
+| 16 | AND | a b → a∧b | 24 | |
+| 17 | OR | a b → a∨b | 24 | |
+| 18 | XOR | a b → a⊕b | 24 | |
+| 19 | NOT | a → ¬a | 24 | |
+| 1A | BYTE | i x → octet i de x | 24 | compté depuis la gauche |
+| 1B | SHL | s x → x≪s | 24 | |
+| 1C | SHR | s x → x≫s | 24 | |
 | 20 | HASH | off len → h | 30 + 6/mot | **BLAKE2b-256** de la mémoire |
-| 30 | ADDRESS | → adresse du contrat | 2 | |
+| 30 | ADDRESS | → adresse du contrat | 16 | |
 | 31 | BALANCE | a → solde de a | 400 | en nano-REGAM |
-| 32 | ORIGIN | → expéditeur de la transaction | 2 | |
-| 33 | CALLER | → appelant | 2 | |
-| 34 | CALLVALUE | → REGAM reçus | 2 | |
-| 35 | CALLDATALOAD | i → mot i des données | 3 | complété de zéros |
-| 36 | CALLDATASIZE | → taille des données | 2 | |
-| 37 | CALLDATACOPY | dst src len → | 3 + 3/mot | |
-| 38 | CODESIZE | → taille du code | 2 | |
-| 39 | CODECOPY | dst src len → | 3 + 3/mot | |
-| 3D | RETURNDATASIZE | → taille du dernier retour | 2 | |
-| 3E | RETURNDATACOPY | dst src len → | 3 + 3/mot | |
-| 42 | TIMESTAMP | → horodatage du bloc (ms) | 2 | |
-| 43 | HEIGHT | → hauteur du bloc | 2 | |
-| 44 | EPOCH | → époque du bloc | 2 | **REGAM** |
-| 46 | CHAINID | → identifiant de chaîne | 2 | |
-| 47 | SELFBALANCE | → solde du contrat | 5 | |
-| 50 | POP | a → | 2 | |
-| 51 | MLOAD | off → mot | 3 | |
-| 52 | MSTORE | off x → | 3 | |
-| 53 | MSTORE8 | off x → | 3 | |
+| 32 | ORIGIN | → expéditeur de la transaction | 16 | |
+| 33 | CALLER | → appelant | 16 | |
+| 34 | CALLVALUE | → REGAM reçus | 16 | |
+| 35 | CALLDATALOAD | i → mot i des données | 24 | complété de zéros |
+| 36 | CALLDATASIZE | → taille des données | 16 | |
+| 37 | CALLDATACOPY | dst src len → | 24 + 3/mot | |
+| 38 | CODESIZE | → taille du code | 16 | |
+| 39 | CODECOPY | dst src len → | 24 + 3/mot | |
+| 3D | RETURNDATASIZE | → taille du dernier retour | 16 | |
+| 3E | RETURNDATACOPY | dst src len → | 24 + 3/mot | |
+| 42 | TIMESTAMP | → horodatage du bloc (ms) | 16 | |
+| 43 | HEIGHT | → hauteur du bloc | 16 | |
+| 44 | EPOCH | → époque du bloc | 16 | **REGAM** |
+| 46 | CHAINID | → identifiant de chaîne | 16 | |
+| 47 | SELFBALANCE | → solde du contrat | 40 | |
+| 50 | POP | a → | 16 | |
+| 51 | MLOAD | off → mot | 24 | |
+| 52 | MSTORE | off x → | 24 | |
+| 53 | MSTORE8 | off x → | 24 | |
 | 54 | SLOAD | clé → valeur | 200 | |
 | 55 | SSTORE | clé valeur → | 20 000 (nouvelle case) / 5 000 (changement) / 200 (inchangée) | |
-| 56 | JUMP | dest → | 8 | |
-| 57 | JUMPI | dest cond → | 10 | |
-| 58 | PC | → position | 2 | |
-| 59 | MSIZE | → taille mémoire | 2 | |
-| 5A | GAS | → gas restant | 2 | |
-| 5B | JUMPDEST | | 1 | |
-| 60–7F | PUSH1–PUSH32 | → constante | 3 | |
-| 80–8F | DUP1–DUP16 | | 3 | |
-| 90–9F | SWAP1–SWAP16 | | 3 | |
+| 56 | JUMP | dest → | 64 | |
+| 57 | JUMPI | dest cond → | 80 | |
+| 58 | PC | → position | 16 | |
+| 59 | MSIZE | → taille mémoire | 16 | |
+| 5A | GAS | → gas restant | 16 | |
+| 5B | JUMPDEST | | 8 | |
+| 60–7F | PUSH1–PUSH32 | → constante | 24 | |
+| 80–8F | DUP1–DUP16 | | 24 | |
+| 90–9F | SWAP1–SWAP16 | | 24 | |
 | A0–A4 | LOG0–LOG4 | off len [sujets] → | 375 + 375/sujet + 8/octet | événement |
 | B0 | TRANSFER | à montant → 1/0 | 9 000 | **REGAM** : paie sans exécuter de code |
 | B1 | PQVERIFY | pub_off pub_len msg_off msg_len sig_off sig_len → 1/0 | 50 000 | **REGAM** : ML-DSA-65 |
@@ -165,8 +173,8 @@ qu'elle a tenté est annulé.
 
 Pour `CALL`, le gas transmis est **exactement** `min(gas demandé, g − g ÷ 64)` où `g` est
 le gas restant après le prix du `CALL` lui-même et de l'agrandissement de la mémoire, et `÷`
-la division entière (arrondie vers le bas). Exemple : avec `g = 9 276`, l'appelant transmet
-au plus `9 276 − 144 = 9 132`, et non `⌊63 × 9 276 ÷ 64⌋ = 9 131`. Cette formule est
+la division entière (arrondie vers le bas). Exemple : avec `g = 9 129`, l'appelant transmet
+au plus `9 129 − 142 = 8 987`, et non `⌊63 × 9 129 ÷ 64⌋ = 8 986`. Cette formule est
 normative : la version Rust doit la reproduire telle quelle, et la changer serait un
 changement de consensus. L'appelant garde ainsi toujours de quoi finir. Appeler une adresse
 sans code transfère simplement la valeur.
@@ -327,8 +335,8 @@ vraie transaction : c'est inhérent à toute simulation.
 **Gas d'une exécution en lecture seule.** La réponse sépare `gas_used` (ce que la machine a
 consommé), `gas_intrinsic` (ce qu'une transaction paie avant la première instruction :
 21 000 + 16 par octet de données) et `gas_total`, leur somme : c'est `gas_total` qu'il faut
-autoriser pour la vraie transaction. Le premier appel du compteur coûte 20 430 dans la
-machine et 41 430 en transaction.
+autoriser pour la vraie transaction. Le premier appel du compteur coûte 20 619 dans la
+machine et 41 619 en transaction.
 
 **Vérifier une signature post-quantique dans un contrat.** Une clé publique ML-DSA-65 fait
 1 953 octets et une signature 3 309 : les deux ne tiennent pas dans les 4 096 octets de données
@@ -369,11 +377,20 @@ temps de bloc (2 000 ms), avec une marge pour le réseau et les votes.
 3.12).** En mode `ecriture`, un bloc de 7,5 M de gas s'exécute en 10 à 16 ms : l'écriture
 d'état est très bien payée par le gas. En mode `boucle`, un bloc de 7,6 M de gas prend 1,1 à
 1,7 s, soit environ 220 ms par million de gas d'instructions bon marché : la chaîne passe de
-2 s à 4,7 s par bloc tant que le flot dure. Autrement dit, les prix hérités de l'EVM supposent
-un interpréteur bien plus rapide que Python ; avec cette version, 8 M de gas par bloc ne
-laissent pas de marge. La décision (baisser `BLOCK_GAS_LIMIT` et `MAX_TX_GAS` pour la v0, ou
-renchérir les instructions bon marché) est un changement de paramètres de consensus, à
-prendre explicitement après la même mesure sur un vrai serveur.
+2 s à 4,7 s par bloc tant que le flot dure.
+
+**Mesure sur le testnet de Paris (12 décembre 2026, Hostinger KVM 8, un demi-cœur par nœud
+sous systemd, aux prix de l'EVM).** Mode `boucle` : 2,3 à 2,4 s par bloc de 7,6 M de gas, soit
+320 ms par million de gas, et la chaîne à 7 s par bloc pendant le flot (le proposeur exécute,
+puis chaque validateur réexécute avant de voter). Verdict : trop lent. Les prix hérités de
+l'EVM supposent un interpréteur cinquante à cent fois plus rapide que Python.
+
+**Décision (Aziz Mernissi, 12 décembre 2026) :** les instructions bon marché coûtent 8 fois
+leur prix EVM (`CHEAP_FACTOR = 8`) ; les opérations lourdes et les plafonds (8 M par bloc,
+2 M par transaction) ne changent pas. Un bloc plein de `boucle` compte alors huit fois moins
+d'instructions : environ 0,3 s attendues sur le même serveur, à vérifier avec le même outil.
+Le testnet a été recréé à cette occasion (un changement de prix change l'exécution des blocs
+qui contiennent des contrats).
 
 ## Tests
 

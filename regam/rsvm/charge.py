@@ -35,9 +35,10 @@ from ..crypto import KeyPair, format_address
 from ..transaction import contract_call, contract_deploy, transfer
 from . import assemble, contract_address
 from .contracts import BLOCK_GAS_LIMIT, MAX_TX_GAS, intrinsic_gas
+from .opcodes import GAS_HIGH, GAS_JUMPDEST, GAS_MID, GAS_SSTORE_SET, GAS_VERYLOW
 
-# n = word 0 of the call data; the loop runs n times. 40 gas and 10 instructions
-# per iteration (DUP1 ISZERO PUSH JUMPI PUSH SWAP1 SUB PUSH JUMP JUMPDEST).
+# n = word 0 of the call data; the loop runs n times. Ten instructions per
+# iteration (DUP1 ISZERO PUSH JUMPI PUSH SWAP1 SUB PUSH JUMP JUMPDEST).
 BOUCLE = """
     PUSH 0
     CALLDATALOAD
@@ -54,8 +55,8 @@ boucle:
 fin:
     STOP
 """
-BOUCLE_GAS = 40          # per iteration
-BOUCLE_HEAD = 3 + 3      # PUSH, CALLDATALOAD
+BOUCLE_GAS = 7 * GAS_VERYLOW + GAS_HIGH + GAS_MID + GAS_JUMPDEST   # per iteration
+BOUCLE_HEAD = 2 * GAS_VERYLOW                                        # PUSH, CALLDATALOAD
 # Writes slot (base + n) = n for n down to 1, with n = word 0 and base = word 1 of
 # the call data: one new Merkle record per iteration, as long as every transaction
 # of the test uses its own base (a second write of the same value costs 200, not
@@ -83,7 +84,7 @@ boucle:
 fin:
     STOP
 """
-ECRITURE_GAS = 20_000 + 58   # per iteration, the slot being new
+ECRITURE_GAS = GAS_SSTORE_SET + 13 * GAS_VERYLOW + GAS_HIGH + GAS_MID + GAS_JUMPDEST   # the slot being new
 
 
 class ChargeError(Exception):
