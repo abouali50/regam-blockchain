@@ -907,11 +907,11 @@ def test_les_exemples_du_depot_s_assemblent_et_tournent():
 def test_les_programmes_du_test_de_charge_consomment_le_gas_annonce():
     from regam.rsvm.charge import BOUCLE, BOUCLE_GAS, BOUCLE_HEAD, ECRITURE, ECRITURE_GAS, iterations_for
     for src, per, data in ((BOUCLE, BOUCLE_GAS, b""), (ECRITURE, ECRITURE_GAS, (5_000_000).to_bytes(32, "big"))):
-        host = MemoryHost()
-        host.set_code(A, assemble(src))
-        host.flush()
         used = {}
         for n in (1, 10):
+            host = MemoryHost()                       # fresh: a slot written twice costs 200, not 20 000
+            host.set_code(A, assemble(src))
+            host.flush()
             r = Machine(host).call(Message(B, A, 0, n.to_bytes(32, "big") + data, 1_000_000))
             assert r.success
             used[n] = 1_000_000 - r.gas_left
