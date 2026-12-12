@@ -25,7 +25,15 @@ receipts, measures, signature cache) start empty: they are rebuilt from the bloc
 that follow, or simply absent for older blocks.
 
 It is written atomically (temporary file, fsync, rename), so a power cut while
-writing leaves the previous picture intact.
+writing leaves the previous picture intact; and the picture before the latest is
+kept next to it (`.precedent`), tried when the latest is refused.
+
+The release queue of the deposits being withdrawn is the one part of the state the
+root does not cover: it is checked account by account against the unbonding entries,
+and the coins must add up (check_supply), before a picture is accepted.
+
+REGAM_REPLAY_ALL=1 in the environment makes a node ignore its pictures and replay
+the whole chain once, as before.
 
 Author: Aziz Mernissi
 """
@@ -193,15 +201,38 @@ def parse(data: bytes) -> dict:
     return out
 
 
+def check_queue(accounts: dict, queue: dict, height: int) -> None:
+    """The release queue is not under the state root: a withdrawal the queue forgot
+    would stay frozen on this node only, one it invented would release coins early.
+    Every unbonding entry must be in the queue at its release height, every queued
+    address must have such an entry, and no release height may be in the past."""
+    expected: dict[int, set] = {}
+    for addr, acc in accounts.items():
+        for _, release in acc.unbonding:
+            if release <= height:
+                raise CheckpointError("a withdrawal in progress should already be released")
+            expected.setdefault(release, set()).add(addr)
+    got = {release: set(addrs) for release, addrs in queue.items()}
+    if got != expected:
+        raise CheckpointError("the release queue does not match the withdrawals in progress")
+
+
 # --------------------------------------------------------------------- files
+def previous_path(path: str) -> str:
+    return path + ".precedent"
+
+
 def write(chain, path: str) -> None:
-    """Write the picture of `chain` at `path`, atomically."""
+    """Write the picture of `chain` at `path`, atomically, keeping the picture that
+    was there as `path`.precedent."""
     data = encode(chain)
     tmp = path + ".tmp"
     with open(tmp, "wb") as f:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
+    if os.path.exists(path):
+        os.replace(path, previous_path(path))
     os.replace(tmp, path)
 
 

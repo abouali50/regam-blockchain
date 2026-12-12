@@ -12,7 +12,7 @@ from regam.block import Block
 from regam.network import LocalNetwork
 from regam.rsvm import assemble, contract_address, storage_key, to_word
 from regam.storage import SqliteStore
-from regam.transaction import contract_call, contract_deploy, token_create, token_transfer
+from regam.transaction import contract_call, contract_deploy, stake, token_create, token_transfer, unstake
 from regam.tokens import balance_of, token_id
 
 from test_regam import CID, FEE, P
@@ -79,6 +79,12 @@ def _activity(rig):
     rig.send(contract_call(alice, addr, b"", 4, P.base_fee, CID, gas=100_000))
     rig.net.mine()                                   # tickets of the validators
     rig.step()
+    rig.send(stake(bob, 20 * UNIT, 1, FEE, CID))      # bob puts a deposit...
+    while rig.nodes[0].chain.height < 9:
+        rig.step()
+    # ... and takes part of it back: the release queue is in use until
+    # 10 + unbonding_blocks, after the last picture of the run
+    rig.send(unstake(bob, 5 * UNIT, 2, FEE, CID))
     while rig.nodes[0].chain.height < 12:
         rig.step()
     return tid, addr
@@ -112,6 +118,7 @@ def test_un_noeud_reprend_au_dernier_point_et_relit_seulement_la_suite(tmp_path,
     assert to_word(st.committed_record(storage_key(addr, WORD0))) == 2
     assert node.chain.validators == rig.nodes[1].chain.validators
     assert node.chain.tip_votes.keys() == rig.nodes[1].chain.tip_votes.keys()
+    assert st.get(rig.bob.address).unbonding and st.queue == rig.nodes[1].chain.state.queue
     # the metrics of the two replayed blocks say "rejeu"; the older ones are gone
     assert {m[2] for m in node.chain.block_metrics.values()} == {"rejeu"}
     assert sorted(node.chain.block_metrics) == [11, 12]
@@ -145,11 +152,18 @@ def test_une_image_alteree_ou_etrangere_est_ignoree_et_la_chaine_relue(tmp_path,
     _activity(rig)
     path = rig.ckpt(1)
     good = open(path, "rb").read()
+
+    def restart_with(data):
+        """Restart node 1 with `data` as its only picture (no previous one to fall back on)."""
+        open(path, "wb").write(data)
+        if os.path.exists(checkpoint.previous_path(path)):
+            os.remove(checkpoint.previous_path(path))
+        return rig.restart(1)
+
     # 1. a flipped byte: the digest no longer matches
     bad = bytearray(good)
     bad[40] ^= 1
-    open(path, "wb").write(bad)
-    node = rig.restart(1)
+    node = restart_with(bad)
     assert node.chain.resumed_at == 0 and "digest" in node.chain.resume_note
     assert node.chain.height == 12
     _same_everywhere(rig.nodes)
@@ -162,35 +176,58 @@ def test_une_image_alteree_ou_etrangere_est_ignoree_et_la_chaine_relue(tmp_path,
     forged = checkpoint.encode(tampered_chain)
     acc.balance -= 1
     assert checkpoint.parse(forged)["height"] == tampered_chain.height == 12
-    open(path, "wb").write(forged)
-    node = rig.restart(1)
+    node = restart_with(forged)
     assert node.chain.resumed_at == 0 and "racine d'état" in node.chain.resume_note
     assert node.chain.height == 12
+    _same_everywhere(rig.nodes)
+    # 2b. a consistent file whose release queue forgot the withdrawal: the root does
+    #     not cover the queue, this check does
+    saved_queue = dict(tampered_chain.state.queue)
+    tampered_chain.state.queue.clear()
+    forged = checkpoint.encode(tampered_chain)
+    tampered_chain.state.queue.update(saved_queue)
+    node = restart_with(forged)
+    assert node.chain.resumed_at == 0 and "release queue" in node.chain.resume_note
     _same_everywhere(rig.nodes)
     # 3. the picture of another network
     other = Rig(tmp_path / "autre")
     _activity(other)
-    open(path, "wb").write(open(other.ckpt(1), "rb").read())
-    node = rig.restart(1)
+    node = restart_with(open(other.ckpt(1), "rb").read())
     assert node.chain.resumed_at == 0 and "autre réseau" in node.chain.resume_note
     _same_everywhere(rig.nodes)
     # 4. a picture ahead of the blocks on disk (the node lost its last blocks)
-    open(path, "wb").write(good)
     store = rig.nodes[1].chain.store
     store.db.execute("DELETE FROM blocks WHERE height > 8")
     store.db.commit()
-    node = rig.restart(1)
+    node = restart_with(good)
     assert node.chain.resumed_at == 0 and "le disque s'arrête au bloc 8" in node.chain.resume_note
     assert node.chain.height == 8
     # 5. not a checkpoint at all
-    open(path, "wb").write(b"bonjour")
-    node = rig.restart(1)
+    node = restart_with(b"bonjour")
     assert node.chain.resumed_at == 0 and "not a checkpoint" in node.chain.resume_note
     # 6. no file: the chain starts as it always did, and writes one on the way
     os.remove(path)
+    if os.path.exists(checkpoint.previous_path(path)):
+        os.remove(checkpoint.previous_path(path))
     node = rig.restart(1)
     assert node.chain.resumed_at == 0 and node.chain.resume_note == ""
     assert checkpoint.read(path)["height"] == 5           # written during the replay
+    # 7. the latest picture is damaged but the one before it holds: it is used
+    rig.step(5)                                           # node 1 caught up with the others
+    top = rig.nodes[1].chain.height
+    latest, previous = checkpoint.read(path)["height"], checkpoint.read(checkpoint.previous_path(path))["height"]
+    assert latest == previous + 5 and latest <= top
+    open(path, "wb").write(b"abime")
+    node = rig.restart(1)
+    assert node.chain.resumed_at == previous and "le plus récent ignoré" in node.chain.resume_note
+    assert node.chain.height == top
+    _same_everywhere(rig.nodes)
+    # 8. REGAM_REPLAY_ALL=1: the pictures are there, the operator wants a full replay
+    monkeypatch.setenv("REGAM_REPLAY_ALL", "1")
+    node = rig.restart(1)
+    assert node.chain.resumed_at == 0 and "REGAM_REPLAY_ALL" in node.chain.resume_note
+    assert sorted(node.chain.block_metrics) == list(range(1, top + 1))
+    _same_everywhere(rig.nodes)
 
 
 def test_un_index_en_retard_force_la_relecture_complete(tmp_path, monkeypatch):
@@ -199,11 +236,21 @@ def test_un_index_en_retard_force_la_relecture_complete(tmp_path, monkeypatch):
     _activity(rig)
     store = rig.nodes[3].chain.store
     assert store.indexed() == 12
+    # the index stops at 7: the picture at 10 is refused, the one at 5 serves, and
+    # the replay from 6 fills the index from 8 on
     store.db.execute("UPDATE meta SET value = 7 WHERE key = 'indexed_to'")
     store.db.commit()
     node = rig.restart(3)
+    assert node.chain.resumed_at == 5 and "index" in node.chain.resume_note
+    assert node.chain.store.indexed() == 12
+    _same_everywhere(rig.nodes)
+    # the index stops at 3: both pictures are refused, everything is replayed
+    store = rig.nodes[3].chain.store
+    store.db.execute("UPDATE meta SET value = 3 WHERE key = 'indexed_to'")
+    store.db.commit()
+    node = rig.restart(3)
     assert node.chain.resumed_at == 0 and "index" in node.chain.resume_note
-    assert node.chain.store.indexed() == 12               # the replay filled the hole
+    assert node.chain.store.indexed() == 12 and sorted(node.chain.block_metrics) == list(range(1, 13))
     _same_everywhere(rig.nodes)
 
 

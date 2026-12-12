@@ -588,15 +588,17 @@ muet : il répète ce qu'il avait signé, ce qui laisse le tour se terminer mêm
 validateurs redémarrent en même temps. Sans ces fichiers (disque perdu), un validateur
 risquerait un double vote : ils se sauvegardent avec la clé.
 
-Reprise rapide (`checkpoint.py`, décembre 2026) : toutes les 300 blocs et à l'arrêt propre,
+Reprise rapide (`checkpoint.py`, `docs/REPRISE.md`, décembre 2026) : toutes les 300 blocs et à l'arrêt propre,
 le nœud écrit `reprise.ckpt`, une image de l'état final (comptes, file de sortie des dépôts,
 jetons, pièces, contrats, compteurs) avec la hauteur et le hash du bloc où elle a été prise.
 Au démarrage, il la charge, reconstruit l'arbre de Merkle à partir d'elle et compare la racine
 obtenue à celle de l'en-tête du bloc correspondant sur le disque ; si tout concorde, seuls les
 blocs suivants sont relus (quelques secondes au lieu de la chaîne entière). À la moindre
 différence (fichier altéré, autre réseau, image en avance sur les blocs du disque, racine qui
-ne correspond pas, index des adresses en retard), l'image est ignorée et la chaîne est relue
-depuis la genèse comme avant : le fichier n'est jamais cru sur parole. Le journal du nœud dit
+ne correspond pas, masse monétaire ou file des retraits incohérente, index des adresses en
+retard), l'image est ignorée, l'image précédente (`.precedent`) est essayée, et à défaut la
+chaîne est relue depuis la genèse comme avant : le fichier n'est jamais cru sur parole
+(`REGAM_REPLAY_ALL=1` force cette relecture). Le journal du nœud dit
 ce qui s'est passé (« reprise rapide : état repris au bloc N » ou « point de reprise ignoré »).
 Les reçus de contrats et les mesures des blocs antérieurs à l'image ne sont pas reconstruits
 (ce sont des commodités de l'API, pas la chaîne). L'écriture est atomique (fichier temporaire

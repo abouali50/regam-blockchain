@@ -240,10 +240,16 @@ class Blockchain:
         # Fast restart (checkpoint.py): a picture of the state at a final block, so
         # that only the blocks after it are replayed. Never trusted on its own: it
         # is checked against the blocks on disk, or ignored.
-        self.checkpoint_path = checkpoint_path
+        # Only on a single shard (the simulator of several shards replays everything).
+        self.checkpoint_path = checkpoint_path if self.params.shard_count == 1 else None
         self.resumed_at = 0                 # height the picture stood at, 0 if none was used
         self.resume_note = ""               # why a picture was not used, for the log
-        first = self._resume() + 1 if checkpoint_path else 1
+        first = 1
+        if self.checkpoint_path:
+            if os.environ.get("REGAM_REPLAY_ALL") == "1":
+                self.resume_note = "REGAM_REPLAY_ALL=1 : point de reprise ignoré à la demande"
+            else:
+                first = self._resume() + 1
         self._replaying = True
         try:
             for height in range(first, self.store.height() + 1):   # replay and re-verify
@@ -254,16 +260,30 @@ class Blockchain:
 
     # ------------------------------------------------------------- fast restart
     def _resume(self) -> int:
-        """Load the picture at checkpoint_path if it describes exactly a final block
-        of this chain; returns its height, or 0 when there is no usable picture
-        (the chain then starts from the genesis, as it always did)."""
-        try:
-            pic = checkpoint.read(self.checkpoint_path)
-        except checkpoint.CheckpointError as e:
-            self.resume_note = f"point de reprise ignoré : {e}"
-            return 0
-        if pic is None:
-            return 0
+        """Load the latest picture (or the one before it) if it describes exactly a
+        final block of this chain; returns its height, or 0 when there is no usable
+        picture (the chain then starts from the genesis, as it always did)."""
+        notes = []
+        for path in (self.checkpoint_path, checkpoint.previous_path(self.checkpoint_path)):
+            try:
+                pic = checkpoint.read(path)
+            except checkpoint.CheckpointError as e:
+                notes.append(str(e))
+                continue
+            if pic is None:
+                continue
+            height = self._adopt(pic, notes)
+            if height:
+                if notes:
+                    self.resume_note = "point de reprise le plus récent ignoré (" + " ; ".join(notes) + ")"
+                return height
+        if notes:
+            self.resume_note = "point de reprise ignoré (" + " ; ".join(notes) + ") : relecture complète"
+        return 0
+
+    def _adopt(self, pic: dict, notes: list) -> int:
+        """Check one parsed picture against the blocks on disk and, if everything
+        holds, make it the state of this chain. Returns its height, or 0."""
         try:
             height = pic["height"]
             if pic["genesis_hash"] != self.genesis_hash or pic["shard_id"] != self.shard_id:
@@ -289,10 +309,13 @@ class Blockchain:
             if st.root() != block.header.state_root:
                 raise checkpoint.CheckpointError(
                     f"sa racine d'état n'est pas celle de l'en-tête du bloc {height}")
+            if not st.check_supply():
+                raise checkpoint.CheckpointError("sa masse monétaire ne tombe pas juste")
+            checkpoint.check_queue(st.accounts, st.queue, height)
             votes = verify_commit(commit, block.hash, height, self.params.chain_id, self.shard_id,
                                   pic["tip_validators"], pic["tip_pubkeys"])
         except (checkpoint.CheckpointError, ConsensusError, CodecError, KeyError, ValueError) as e:
-            self.resume_note = f"point de reprise ignoré ({e}) : relecture complète"
+            notes.append(str(e))
             return 0
         self.state = st
         self.tip = block.header
