@@ -188,8 +188,10 @@ _ABSENT = object()
 class StateHost(BaseHost):
     """Host over the state of the chain, for one transaction."""
 
-    def __init__(self, state, height: int, timestamp_ms: int, origin: bytes) -> None:
-        super().__init__(state.params.chain_id, height, timestamp_ms, state.epoch, origin)
+    def __init__(self, state, height: int, timestamp_ms: int, origin: bytes,
+                 epoch: int | None = None) -> None:
+        super().__init__(state.params.chain_id, height, timestamp_ms,
+                         state.epoch if epoch is None else epoch, origin)
         self.state = state
 
     def _base_record(self, key: bytes) -> bytes | None:

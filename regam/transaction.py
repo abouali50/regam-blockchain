@@ -142,7 +142,8 @@ class Transaction:
         if self.kind in CONTRACT_KINDS:
             # Code and call data are larger than any other payload; each kind has
             # its own limit (rsvm/contracts.py), checked here before anything else.
-            from .rsvm.contracts import MAX_CALLDATA, MAX_DEPLOY_PAYLOAD, ContractError, parse_deploy
+            from .rsvm.contracts import (MAX_CALLDATA, MAX_DEPLOY_PAYLOAD, ContractError,
+                                         check_deploy_gas, parse_deploy)
             if self.payload_type != PUBLIC:
                 raise TxError("a contract transaction is public")
             if not 0 <= self.amount <= params.max_supply:
@@ -153,7 +154,8 @@ class Transaction:
                 if len(self.payload) > MAX_DEPLOY_PAYLOAD:
                     raise TxError("payload too large")
                 try:
-                    parse_deploy(self.payload)
+                    runtime = parse_deploy(self.payload)[1]
+                    check_deploy_gas(self.payload, runtime)   # could never pay its own gas
                 except ContractError as e:
                     raise TxError(str(e)) from e
             else:
@@ -325,10 +327,13 @@ def collection_close(kp: KeyPair, collection: bytes, nonce: int, fee: int,
 
 def contract_deploy(kp: KeyPair, runtime: bytes, nonce: int, base_fee: int, chain_id: int,
                     gas: int, init: bytes = b"", args: bytes = b"", amount: int = 0) -> Transaction:
-    """Deploy a contract, allowing `gas` units of gas above the block fee `base_fee`."""
-    from .rsvm.contracts import deploy_payload, fee_for_gas
+    """Deploy a contract, allowing `gas` units of gas above the block fee `base_fee`.
+    Raises ContractError before signing if no transaction could pay for it."""
+    from .rsvm.contracts import check_deploy_gas, deploy_payload, fee_for_gas
+    payload = deploy_payload(init, runtime, args)
+    check_deploy_gas(payload, runtime)
     return Transaction(chain_id, CONTRACT_DEPLOY, kp.public, nonce, ZERO_ADDR, amount,
-                       fee_for_gas(base_fee, gas), PUBLIC, deploy_payload(init, runtime, args)).sign(kp)
+                       fee_for_gas(base_fee, gas), PUBLIC, payload).sign(kp)
 
 
 def contract_call(kp: KeyPair, to: bytes, data: bytes, nonce: int, base_fee: int, chain_id: int,

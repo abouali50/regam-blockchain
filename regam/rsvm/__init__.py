@@ -18,9 +18,10 @@ orders, proofs of consent).
 Author: Aziz Mernissi
 """
 from .assembler import AsmError, assemble, disassemble, listing
-from .contracts import (BLOCK_GAS_LIMIT, GAS_PRICE, MAX_CALLDATA, MAX_CODE, MAX_TX_GAS,
-                        ContractError, Receipt, deploy_payload, fee_for_gas, gas_limit_of,
-                        intrinsic_gas, parse_deploy, simulate)
+from .contracts import (BLOCK_GAS_LIMIT, GAS_PRICE, MAX_CALLDATA, MAX_CODE, MAX_DEPLOYABLE_CODE_V0,
+                        MAX_OUTPUT, MAX_TX_GAS, ContractError, Receipt, check_deploy_gas,
+                        deploy_payload, fee_for_gas, gas_limit_of, intrinsic_gas, parse_deploy,
+                        receipts_root, simulate)
 from .errors import Revert, VMError
 from .host import Log, MemoryHost, StateHost, code_key, contract_address, storage_key
 from .machine import Machine, Message, Result, to_bytes32, to_word
@@ -29,9 +30,9 @@ VERSION = "0.1"
 
 __all__ = [
     "AsmError", "assemble", "disassemble", "listing",
-    "BLOCK_GAS_LIMIT", "GAS_PRICE", "MAX_CALLDATA", "MAX_CODE", "MAX_TX_GAS", "ContractError",
-    "Receipt", "deploy_payload", "fee_for_gas", "gas_limit_of", "intrinsic_gas", "parse_deploy",
-    "simulate", "Revert", "VMError", "Log", "MemoryHost", "StateHost", "code_key",
+    "BLOCK_GAS_LIMIT", "GAS_PRICE", "MAX_CALLDATA", "MAX_CODE", "MAX_DEPLOYABLE_CODE_V0",
+    "MAX_OUTPUT", "MAX_TX_GAS", "ContractError", "Receipt", "check_deploy_gas", "deploy_payload",
+    "fee_for_gas", "gas_limit_of", "intrinsic_gas", "parse_deploy", "receipts_root", "simulate", "Revert", "VMError", "Log", "MemoryHost", "StateHost", "code_key",
     "contract_address", "storage_key", "Machine", "Message", "Result", "to_bytes32", "to_word",
     "VERSION",
 ]

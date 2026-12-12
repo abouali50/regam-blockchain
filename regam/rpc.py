@@ -347,6 +347,8 @@ class RpcServer:
             return 200, {"height": height, **receipt.to_json()}
         if method == "POST" and parts == ["contract", "call"]:
             # A read-only run against the latest state: nothing is written, no fee.
+            # The call is imagined in the next block: its height, its epoch, and the
+            # earliest time that block may carry (the chain's minimum block interval).
             req = json.loads(body)
             to = parse_address(req["to"])
             data = bytes.fromhex(req.get("data", "") or "")
@@ -358,11 +360,21 @@ class RpcServer:
                 return 400, {"error": "bad call"}
             if chain.state.committed_record(rsvm.code_key(to)) is None:
                 return 404, {"error": "no contract at this address"}
-            result, logs = rsvm.simulate(chain.state, sender, to, data, amount, gas,
-                                         chain.height + 1, chain.tip.timestamp_ms)
+            height = chain.height + 1
+            result, logs = rsvm.simulate(chain.state, sender, to, data, amount, gas, height,
+                                         chain.tip.timestamp_ms + chain.params.block_time_ms,
+                                         epoch_of(chain.params, height))
+            execution = gas - result.gas_left
+            intrinsic = rsvm.intrinsic_gas(data, False)
             return 200, {
-                "success": result.success, "output": result.output.hex(), "error": result.error,
-                "gas_used": gas - result.gas_left, "gas_limit": gas,
+                "success": result.success, "output": result.output[:rsvm.MAX_OUTPUT].hex(),
+                "output_size": len(result.output),
+                "output_truncated": len(result.output) > rsvm.MAX_OUTPUT, "error": result.error,
+                # What the machine used, what a transaction adds before the first
+                # instruction, and the two together: the gas to allow for a real call.
+                "gas_used": execution, "gas_intrinsic": intrinsic,
+                "gas_total": execution + intrinsic, "gas_limit": gas,
+                "context": {"height": height, "epoch": epoch_of(chain.params, height)},
                 "logs": [{"address": format_address(lg.address),
                           "topics": [t.hex() for t in lg.topics], "data": lg.data.hex()}
                          for lg in logs],

@@ -163,9 +163,13 @@ Une faute (pile vide, saut invalide, instruction inconnue, mémoire hors limites
 **garde le gas non utilisé**. Dans les deux cas la transaction est incluse et payée : seul ce
 qu'elle a tenté est annulé.
 
-Pour `CALL`, le gas transmis est au plus `gas demandé` et jamais plus de 63/64 du gas
-restant : l'appelant garde toujours de quoi finir. Appeler une adresse sans code transfère
-simplement la valeur.
+Pour `CALL`, le gas transmis est **exactement** `min(gas demandé, g − g ÷ 64)` où `g` est
+le gas restant après le prix du `CALL` lui-même et de l'agrandissement de la mémoire, et `÷`
+la division entière (arrondie vers le bas). Exemple : avec `g = 9 276`, l'appelant transmet
+au plus `9 276 − 144 = 9 132`, et non `⌊63 × 9 276 ÷ 64⌋ = 9 131`. Cette formule est
+normative : la version Rust doit la reproduire telle quelle, et la changer serait un
+changement de consensus. L'appelant garde ainsi toujours de quoi finir. Appeler une adresse
+sans code transfère simplement la valeur.
 
 ## Les contrats comme transactions
 
@@ -182,6 +186,15 @@ d'appel : il peut écrire le stockage initial. Le **code du contrat** est ce qui
 enregistré et répondra ensuite aux appels. S'il n'y a pas d'init, le contrat est enregistré
 tel quel. Si l'init échoue ou annule, rien n'est enregistré ; la transaction est quand même
 incluse et son gas payé.
+
+**Taille réellement déployable en v0.** Le code enregistré peut faire 24 576 octets au plus
+(limite de l'état), mais le gas de départ d'un déploiement est `21 000 + 32 000 + 16 × octets
+de payload + 200 × octets de code`, et une transaction ne peut pas dépasser 2 000 000 de gas :
+sans init ni arguments, le plus grand code déployable est donc de **9 013 octets**
+(`MAX_DEPLOYABLE_CODE_V0`). Un déploiement qui ne pourrait jamais payer son gas de départ est
+refusé avant d'être signé (`contract_deploy`), puis par `check_static` s'il arrivait quand
+même. La version Rust, avec un plafond de gas par transaction plus haut, rendra le reste de
+la limite accessible sans changer aucun prix.
 
 ### Gas et frais
 
@@ -214,8 +227,22 @@ est incluse quoi qu'il fasse.
 
 Chaque transaction de contrat produit un reçu : succès ou non, gas utilisé, données de
 retour, erreur, événements (`LOG`), adresse du contrat créé. Le nœud garde les 20 000
-derniers pour l'API (`GET /receipt/<hash>`). En version 0 les reçus ne sont pas engagés
-dans la racine d'état ; la v1 ajoutera une racine des reçus dans l'en-tête de bloc.
+derniers pour l'API (`GET /receipt/<hash>`).
+
+Les données de retour conservées dans un reçu sont **tronquées à 4 096 octets** ; le reçu
+porte aussi `output_size` (la taille complète), `output_truncated` et `output_hash`
+(BLAKE2b-256 de la totalité), rien n'est donc perdu pour la vérification.
+
+Chaque reçu a une **forme canonique** (`Receipt.encode()`) : hachage de la transaction,
+succès, gas utilisé, hachage et taille des données de retour, contrat créé, événements
+(adresse, sujets, données). Le texte d'erreur n'en fait pas partie (c'est un message pour les
+humains). `receipts_root()` calcule la racine de Merkle des reçus d'un bloc, dans l'ordre du
+bloc. En version 0, cette racine est calculée par chaque nœud mais **pas encore écrite dans
+l'en-tête** : l'y mettre change la forme des blocs, ce sera une règle avec une hauteur
+d'activation (v0.1). Jusque-là, deux implémentations peuvent en théorie donner le même état et
+des reçus différents (par exemple un événement en plus) sans que le consensus le voie ; les
+vecteurs de référence des tests (`test_vecteurs_de_reference_*`) servent précisément à
+comparer les reçus complets, pas seulement l'état.
 
 ### Ordonnancement
 
@@ -291,6 +318,24 @@ API : `GET /contract/<adresse>`, `GET /contract/<adresse>/code`,
 `POST /contract/call {"to": "RG…", "data": "<hex>"}` (exécution en lecture seule, rien n'est
 écrit, aucuns frais). `GET /status` dit si les contrats existent sur le réseau (`"contracts"`).
 
+**Contexte d'une exécution en lecture seule.** L'appel est imaginé dans le **bloc suivant** :
+`HEIGHT` = hauteur du dernier bloc + 1, `EPOCH` = l'époque de cette hauteur, `TIMESTAMP` =
+horodatage du dernier bloc + intervalle minimal entre deux blocs. La réponse le dit
+(`context`). Un contrat qui dépend de l'heure exacte peut donc répondre autrement dans sa
+vraie transaction : c'est inhérent à toute simulation.
+
+**Gas d'une exécution en lecture seule.** La réponse sépare `gas_used` (ce que la machine a
+consommé), `gas_intrinsic` (ce qu'une transaction paie avant la première instruction :
+21 000 + 16 par octet de données) et `gas_total`, leur somme : c'est `gas_total` qu'il faut
+autoriser pour la vraie transaction. Le premier appel du compteur coûte 20 430 dans la
+machine et 41 430 en transaction.
+
+**Vérifier une signature post-quantique dans un contrat.** Une clé publique ML-DSA-65 fait
+1 953 octets et une signature 3 309 : les deux ne tiennent pas dans les 4 096 octets de données
+d'appel. La disposition réaliste est de **mettre la clé publique dans le code du contrat**
+(après les instructions, lue par `CODECOPY`) et d'envoyer message et signature en données
+d'appel (test `test_pqverify_dans_une_vraie_transaction`).
+
 En Python :
 
 ```python
@@ -305,9 +350,12 @@ print(r.success, int.from_bytes(r.output, "big"), 100_000 - r.gas_left)
 
 ## Tests
 
-`tests/test_rsvm.py` couvre chaque instruction, le gas, la mémoire, le stockage, les appels,
-le refus de la réentrance, `TRANSFER`, `PQVERIFY` avec une vraie signature ML-DSA-65, les
-jetons natifs, l'assembleur, le déterminisme, puis les contrats comme transactions (frais,
+`tests/test_rsvm.py` couvre chaque instruction, le gas, la mémoire, le stockage, les appels
+(formule exacte du gas transmis), le refus de la réentrance, `TRANSFER`, `PQVERIFY` avec une
+vraie signature ML-DSA-65 (dans la machine et dans une vraie transaction), les jetons natifs,
+l'assembleur, des **vecteurs de référence** (programmes fixes → sorties, gas, enregistrements,
+reçu canonique et racine d'état fixés, l'oracle de la version Rust), puis les contrats comme
+transactions (frais,
 remboursement du gas, init, échecs, refus avant exécution, limite de gas du bloc, barrière
 d'ordonnancement, bloc rejoué à l'identique par deux nœuds, réseau local de 4 validateurs).
 `tests/test_rsvm_reseau.py` déploie et appelle un contrat sur un vrai réseau local par la
@@ -318,19 +366,22 @@ ligne de commande et l'API.
 | Étape | Contenu |
 |---|---|
 | v0 (faite) | machine, hôte, transactions, assembleur, API, ligne de commande, tests |
-| v0.1 | racine des reçus dans l'en-tête de bloc ; événements dans l'explorateur et l'historique ; `SIGNED` (lecture d'un champ signé des données d'appel) ; arithmétique signée si un besoin réel apparaît |
+| v0.1 | racine des reçus (`receipts_root`, déjà calculée) écrite dans l'en-tête de bloc, par une règle avec hauteur d'activation ; événements dans l'explorateur et l'historique ; mesures de performance réelles avant de retoucher les plafonds de gas ; arithmétique signée si un besoin réel apparaît |
 | v0.2 | un langage de haut niveau simple (REGAM Script) compilé vers le bytecode RSVM, avec un vérificateur de types ; outillage portefeuille (appeler un contrat depuis le portefeuille web) |
 | réseau de test | ouverture des contrats sur un testnet public pendant plusieurs mois ; aucune hauteur sur le mainnet avant la fin de cette période et une relecture complète du code |
 | v1 | réécriture de la machine en Rust pour les validateurs ; la v0 Python reste l'oracle : mêmes programmes, mêmes résultats, mêmes reçus ; plafonds de gas relevés |
 
 ## Limites de la version 0
 
-- Les reçus et événements ne sont pas engagés dans la racine d'état : deux nœuds qui
-  divergent sur un reçu ne le voient pas par le consensus (ils divergent alors aussi sur
-  l'état, qui l'est).
+- Les reçus et événements ne sont pas engagés dans l'en-tête de bloc : deux nœuds qui
+  divergent seulement sur un reçu (un événement, des données de retour) ne le voient pas par
+  le consensus. Une divergence de gas, elle, change les soldes et donc la racine d'état. La
+  racine des reçus est déjà calculée et attend sa règle d'activation.
+- Les plafonds de gas (2 M par transaction, 8 M par bloc) sont un objectif de performance
+  (un bloc en 2 secondes en Python), pas encore une mesure : à vérifier en charge sur le
+  testnet avant toute activation.
+- Le code réellement déployable en v0 est de 9 013 octets au plus (voir plus haut).
 - Pas de création de contrat par un contrat (`CREATE`), pas d'appel délégué
   (`DELEGATECALL`), pas d'arithmétique signée : volontairement, pour une surface minimale.
-- Les plafonds de gas (2 M par transaction, 8 M par bloc) sont ceux d'une référence en
-  Python.
 - La vérification de la machine est faite par les tests et la relecture, pas encore par une
   preuve formelle.

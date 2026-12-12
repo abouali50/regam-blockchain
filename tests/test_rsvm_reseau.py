@@ -79,9 +79,14 @@ def test_deployer_et_appeler_un_contrat_en_ligne_de_commande(tmp_path, procs):
     # A read-only call sees the next value and writes nothing.
     out = regam("contract", "--rpc", url, "--address", addr, "--call", "").stdout
     assert "appel (lecture seule) : succès" in out and "(= 2)" in out
+    assert "gas d'exécution 5 430 ; en transaction : 26 430 au total (dont 21 000 de départ)" in out
     assert json.loads(get(rpc, f"/contract/{addr}/storage/{'0' * 64}")[2])["value"] == ONE
     r = json.loads(get(rpc, "/contract/call", {"to": addr, "data": ""})[2])
     assert r["success"] and r["output"] == "0" * 63 + "2"
+    assert (r["gas_used"], r["gas_intrinsic"], r["gas_total"]) == (5_430, 21_000, 26_430)
+    assert r["output_truncated"] is False and r["output_size"] == 32
+    assert r["context"]["height"] >= receipt["height"] + 1 and "epoch" in r["context"]
+    assert receipt["receipt_hash"] and receipt["output_truncated"] is False
     assert get(rpc, "/contract/" + addr[:-1] + ("0" if addr[-1] != "0" else "1"))[0] in (400, 404)
     # The history of the faucet shows the two contract transactions.
     assert get(rpc, f"/receipt/{'0' * 64}")[0] == 404

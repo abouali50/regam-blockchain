@@ -10,9 +10,10 @@ from regam.chain import BlockError
 from regam.crypto import ZERO_ADDR, h
 from regam.executor import schedule_waves
 from regam.mempool import MempoolError
-from regam.rsvm import (BLOCK_GAS_LIMIT, GAS_PRICE, MAX_CALLDATA, MAX_CODE, MAX_TX_GAS, AsmError,
-                        Machine, MemoryHost, Message, assemble, contract_address, deploy_payload,
-                        disassemble, fee_for_gas, gas_limit_of, intrinsic_gas, simulate,
+from regam.rsvm import (BLOCK_GAS_LIMIT, GAS_PRICE, MAX_CALLDATA, MAX_CODE, MAX_DEPLOYABLE_CODE_V0,
+                        MAX_OUTPUT, MAX_TX_GAS, AsmError, ContractError, Machine, MemoryHost,
+                        Message, assemble, contract_address, deploy_payload, disassemble,
+                        fee_for_gas, gas_limit_of, intrinsic_gas, receipts_root, simulate,
                         storage_key, to_bytes32, to_word)
 from regam.rsvm import opcodes as op
 from regam.rsvm.host import code_key
@@ -208,7 +209,21 @@ def test_sstore_prix_selon_le_changement_et_suppression_a_zero():
     assert gas(5) == base + op.GAS_SLOAD                                # same value: a read's price
     assert gas(6) == base + op.GAS_SSTORE_RESET                         # value -> other value
     assert gas(0) == base + op.GAS_SSTORE_RESET                         # value -> zero
-    assert storage_key(A, to_bytes32(1)) not in host.records            # a zero slot holds no record
+    assert host.sload(A, to_bytes32(1)) == WORD0
+
+
+def test_sstore_a_zero_efface_une_case_deja_persistee():
+    """Writing zero removes the record from the state, not only from the overlay."""
+    host = MemoryHost()
+    key = storage_key(A, WORD0)
+    host.sstore(A, WORD0, to_bytes32(7))
+    host.flush()
+    assert host.records[key] == to_bytes32(7)                          # persisted
+    r, _ = run("PUSH 0\n PUSH 0\n SSTORE\n STOP", host=host)
+    assert r.success and host.sload(A, WORD0) == WORD0
+    assert host.records[key] == to_bytes32(7)                          # not flushed yet
+    host.flush()
+    assert key not in host.records                                      # gone from the state
 
 
 def test_calldata_code_et_environnement():
@@ -292,6 +307,32 @@ def test_appel_entre_contrats_avec_valeur_et_donnees_de_retour():
     assert r.success and to_word(r.output[:32]) == 1 and to_word(r.output[32:]) == 1
     assert host.balance(B) == 5 and host.balance(A) == 5
     assert word(run(ret("RETURNDATASIZE"))[0]) == 0
+
+
+def test_call_transmet_tout_sauf_un_soixante_quatrieme_et_rend_le_reste():
+    """The gas a CALL forwards is min(asked, g - g // 64) with g the gas left after
+    the CALL's own price: the formula of this test is the normative one."""
+    host = MemoryHost()
+    host.set_code(B, assemble(ret("GAS")))                              # B answers its gas
+    src = f"""
+        PUSH 32
+        PUSH 0
+        PUSH 0
+        PUSH 0
+        PUSH 0
+        PUSH {to_word(B)}
+        PUSH 10000
+        CALL
+        POP
+        PUSH 32
+        PUSH 0
+        RETURN
+    """
+    r, _ = run(src, gas=10_000, host=host)
+    g = 10_000 - 7 * 3 - 700 - 3                                        # 7 PUSH, CALL, 1 memory word
+    assert g == 9_276 and g - g // 64 == 9_132                          # not floor(63 g / 64) = 9 131
+    assert word(r) == g - g // 64 - 2                                   # GAS costs 2 in the callee
+    assert r.gas_left == g - 17 - 8                                     # callee 17, POP PUSH PUSH 8
 
 
 def test_appeler_une_adresse_sans_code_paie_simplement():
@@ -406,6 +447,48 @@ def test_pqverify_verifie_une_vraie_signature_ml_dsa_65():
     assert not r.success and r.error == "OutOfGas"
 
 
+def test_pqverify_dans_une_vraie_transaction():
+    """A key (1 953 bytes) plus a signature (3 309) exceed the call data limit: the
+    realistic layout keeps the public key in the contract's code and sends the
+    message and the signature as call data."""
+    alice = KeyPair.generate()
+    st = funded_state((alice, 10 * UNIT))
+    msg = b"ordre de paiement 42"
+    sig = alice.sign(msg)
+    n = len(alice.public)
+    src = f"""
+        PUSH {n}
+        PUSH {n}
+        CODESIZE
+        SUB
+        PUSH 0
+        CODECOPY            ; memory[0:n] = the public key, stored after the code
+        CALLDATASIZE
+        PUSH 0
+        PUSH {n}
+        CALLDATACOPY        ; memory[n:] = message | signature
+        PUSH {len(sig)}
+        PUSH {n + len(msg)}
+        PUSH {len(msg)}
+        PUSH {n}
+        PUSH {n}
+        PUSH 0
+        PQVERIFY
+    """
+    code = assemble(ret(src)) + alice.public
+    assert len(code) <= MAX_DEPLOYABLE_CODE_V0
+    dep = contract_deploy(alice, code, 0, P.base_fee, CID, gas=600_000)
+    dep.check_static(P, contracts=True)
+    addr = _apply(st, dep).contract
+    assert len(msg + sig) <= MAX_CALLDATA
+    tx = contract_call(alice, addr, msg + sig, 1, P.base_fee, CID, gas=200_000)
+    tx.check_static(P, contracts=True)
+    rec = _apply(st, tx)
+    assert rec.success and to_word(rec.output) == 1
+    bad = contract_call(alice, addr, b"ordre de paiement 43" + sig, 2, P.base_fee, CID, gas=200_000)
+    assert to_word(_apply(st, bad).output) == 0
+
+
 # -------------------------------------------------------------- determinism
 def test_deux_machines_donnent_le_meme_resultat():
     kp = KeyPair.generate()
@@ -416,6 +499,91 @@ def test_deux_machines_donnent_le_meme_resultat():
         r2 = Machine(host).call(Message(kp.address, A, 0, b"", 100_000))
         outs.append((r.output, r.gas_left, r2.output, r2.gas_left, sorted(host.records.items())))
     assert outs[0] == outs[1]
+
+
+def test_vecteurs_de_reference_de_la_machine():
+    """Fixed programs, fixed answers: the oracle for another implementation. A
+    change of any of these numbers is a change of consensus and must be meant."""
+    vectors = []
+    for src, data in (
+        (COUNTER, b""),
+        (ret("PUSH 3\n PUSH 10\n EXP\n PUSH 7\n PUSH 5\n MULMOD"), b""),
+        (ret("PUSH 0\n CALLDATALOAD\n PUSH 1\n SHL\n PUSH 0\n MSTORE\n PUSH 32\n PUSH 0\n HASH"), bytes(range(32))),
+        ("PUSH 0xabcd\n PUSH 0\n MSTORE\n PUSH 5\n PUSH 2\n PUSH 30\n LOG1\n PUSH 0\n PUSH 0\n REVERT", b""),
+    ):
+        host = MemoryHost(chain_id=7342, height=100, timestamp_ms=1_700_000_000_000, epoch=3, origin=C)
+        host.set_code(A, assemble(src))
+        host.fund(B, 1000)
+        host.flush()
+        r = Machine(host).call(Message(B, A, 5, data, 100_000))
+        host.flush()
+        records = b"".join(k + (v or b"") for k, v in sorted(host.records.items()))
+        vectors.append((r.success, r.gas_left, r.output.hex(), h(b"regam/rsvm-vec", records).hex()))
+    assert vectors == [
+        (True, 79_570, "00" * 31 + "01", "7a2754bb02d969d34abde2e0f33eed48e93f95095548658171fe5125196a3226"),
+        (True, 99_905, "00" * 31 + "23", "661dd8a8acdeed2bc1ddcf173234fdc35a9d965f492fbdf217110f34875ddf86"),
+        (True, 99_925, "4c1dba6e3583ce5764ea09843116e8bc71392dc2c22e7664a04ef7ac8ac3bb95", "1c8a798af81a1004b50d5951327b24735ed5af6512f595913a06650ecb6a7120"),
+        (False, 99_207, "", "d4f70051ac0023fe7b6aa8b4da9193c67a4aceb5093fb57973c464106433ed80"),
+    ]
+
+
+def test_vecteur_de_reference_de_la_chaine():
+    """Deterministic keys, a deployment and two calls: the state root is fixed.
+    Another implementation of the RSVM must reach this exact root."""
+    alice = KeyPair.from_seed(bytes(range(32)))
+    st = funded_state((alice, 1_000 * UNIT))
+    st.begin_block(7, ZERO_ADDR, 1_700_000_000_000)
+    _apply(st, contract_deploy(alice, assemble(COUNTER), 0, P.base_fee, CID, gas=200_000), 7)
+    addr = contract_address(alice.address, 0)
+    _apply(st, contract_call(alice, addr, b"", 1, P.base_fee, CID, gas=100_000, amount=UNIT), 7)
+    rec = _apply(st, contract_call(alice, addr, b"\x01\x02", 2, P.base_fee, CID, gas=100_000), 7)
+    assert [r.gas_used for r in st.receipts_rsvm] == [57_512, 41_430, 26_462]
+    assert rec.encode().hex() == "5c3d5934b264f9a6fcf9ff73eb5e8e13f6a37c2339326631a1b9f8351550b8ec01000000000000675e1f3dc547bbbdc4b55a481334238e74b446a86a85cdc5fddb00fa3b05d3bba02300000020000000000000000000000000000000000000000000000000000000000000000000000000"
+    assert receipts_root(st.receipts_rsvm).hex() == "7b2360c62e81a96a2ad38902d3dbf5e46356a78d9b333ed3650e704ba733acf2"
+    assert st.root().hex() == "e8d9c8e8d18f1df492b53cf99467498fb42ae30924198630386dc5dce77603cf"
+
+
+def test_le_recu_a_une_forme_canonique_et_signale_la_troncature():
+    alice = KeyPair.generate()
+    st = funded_state((alice, 100 * UNIT))
+    big = MAX_OUTPUT + 100
+    code = assemble(f"PUSH 1\n PUSH 0\n MSTORE8\n PUSH {big}\n PUSH 0\n RETURN")
+    _apply(st, contract_deploy(alice, code, 0, P.base_fee, CID, gas=200_000))
+    rec = _apply(st, contract_call(alice, contract_address(alice.address, 0), b"", 1, P.base_fee, CID, gas=100_000))
+    assert rec.success and len(rec.output) == MAX_OUTPUT and rec.output_size == big
+    j = rec.to_json()
+    assert j["output_truncated"] is True and j["output_size"] == big and len(j["output"]) == 2 * MAX_OUTPUT
+    import hashlib
+    assert rec.output_hash == hashlib.blake2b(b"\x01" + bytes(big - 1), digest_size=32).digest()
+    assert rec.encode() == rec.encode() and rec.hash() != st.receipts_rsvm[0].hash()
+    assert receipts_root(st.receipts_rsvm) == receipts_root(list(st.receipts_rsvm))
+    assert receipts_root([]) == receipts_root([])
+
+
+def test_un_deploiement_impayable_est_refuse_avant_signature():
+    alice = KeyPair.generate()
+    ok = b"\x00" * MAX_DEPLOYABLE_CODE_V0
+    tx = contract_deploy(alice, ok, 0, P.base_fee, CID, gas=MAX_TX_GAS)
+    tx.check_static(P, contracts=True)
+    assert intrinsic_gas(tx.payload, True, len(ok)) == MAX_TX_GAS
+    with pytest.raises(ContractError, match="may use at most"):
+        contract_deploy(alice, ok + b"\x00", 0, P.base_fee, CID, gas=MAX_TX_GAS)
+    odd = Transaction(CID, CONTRACT_DEPLOY, alice.public, 0, ZERO_ADDR, 0, fee_for_gas(P.base_fee, MAX_TX_GAS),
+                      0, deploy_payload(b"", ok + b"\x00")).sign(alice)
+    with pytest.raises(TxError, match="may use at most"):
+        odd.check_static(P, contracts=True)
+
+
+def test_la_simulation_prend_le_contexte_du_bloc_demande():
+    alice = KeyPair.generate()
+    st = funded_state((alice, 100 * UNIT))
+    code = assemble(ret("EPOCH\n PUSH 32\n SHL\n HEIGHT\n OR"))
+    _apply(st, contract_deploy(alice, code, 0, P.base_fee, CID, gas=200_000))
+    addr = contract_address(alice.address, 0)
+    r, _ = simulate(st, alice.address, addr, b"", 0, 50_000, 1_800, 0, epoch=1)
+    assert to_word(r.output) == (1 << 32) | 1_800
+    r, _ = simulate(st, alice.address, addr, b"", 0, 50_000, 1_800, 0)      # default: the state's epoch
+    assert to_word(r.output) == (st.epoch << 32) | 1_800
 
 
 # ---------------------------------------------------------------- assembler

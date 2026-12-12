@@ -1461,7 +1461,9 @@ def contract_show(rpc: str, address: str, call: str | None, sender: str | None) 
         r = _rpc(rpc, "/contract/call", body)
         print(f"  appel (lecture seule) : {'succès' if r['success'] else 'échec'}"
               + (f" ({_fr(r['error'])})" if r["error"] else "")
-              + f", gas {_n(r['gas_used'])}")
+              + f", gas d'exécution {_n(r['gas_used'])}"
+              + f" ; en transaction : {_n(r['gas_total'])} au total"
+              + f" (dont {_n(r['gas_intrinsic'])} de départ)")
         if r["output"]:
             out = bytes.fromhex(r["output"])
             print(f"  retour : 0x{r['output']}" + (f" (= {to_word(out)})" if len(out) == 32 else ""))
