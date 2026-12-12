@@ -902,3 +902,27 @@ def test_les_exemples_du_depot_s_assemblent_et_tournent():
     rec = _apply(st, contract_call(owner, vault, b"\x01", 1, P.base_fee, CID, gas=50_000))
     assert rec.success and to_word(rec.output) == 1 and st.get(vault).balance == 0
     assert st.get(owner.address).balance == before + 7 * UNIT - P.base_fee - rec.gas_used * GAS_PRICE
+
+
+def test_les_programmes_du_test_de_charge_consomment_le_gas_annonce():
+    from regam.rsvm.charge import BOUCLE, BOUCLE_GAS, BOUCLE_HEAD, ECRITURE, ECRITURE_GAS, iterations_for
+    for src, per, data in ((BOUCLE, BOUCLE_GAS, b""), (ECRITURE, ECRITURE_GAS, (5_000_000).to_bytes(32, "big"))):
+        host = MemoryHost()
+        host.set_code(A, assemble(src))
+        host.flush()
+        used = {}
+        for n in (1, 10):
+            r = Machine(host).call(Message(B, A, 0, n.to_bytes(32, "big") + data, 1_000_000))
+            assert r.success
+            used[n] = 1_000_000 - r.gas_left
+        assert used[10] - used[1] == 9 * per                       # the price of one iteration
+        assert used[1] == BOUCLE_HEAD + per + 1 + 3 + 3 + 3 + 10 + 1  # head, loop, last test, fin:, STOP
+    n = iterations_for("boucle", MAX_TX_GAS)
+    assert BOUCLE_HEAD + n * BOUCLE_GAS <= (MAX_TX_GAS - intrinsic_gas(bytes(64), False)) * 95 // 100
+    host = MemoryHost()
+    host.set_code(A, assemble(ECRITURE))
+    host.flush()
+    n = iterations_for("ecriture", MAX_TX_GAS)
+    r = Machine(host).call(Message(B, A, 0, n.to_bytes(32, "big") + (9).to_bytes(32, "big"), MAX_TX_GAS))
+    host.flush()
+    assert r.success and len(host.records) == n + 1                 # n slots, plus the code

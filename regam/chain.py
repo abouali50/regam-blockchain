@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
@@ -215,6 +216,9 @@ class Blockchain:
         # tx hash -> (height, receipt) of the latest contract transactions (rsvm/), for the
         # API and the explorer; a convenience, not part of the chain.
         self.receipts_rsvm: dict[bytes, tuple] = {}
+        # height -> (execution time in ms, gas of its contract transactions): what this
+        # node measured when it executed the block; a local figure, not consensus.
+        self.block_metrics: dict[int, tuple[float, int]] = {}
         self._inbound_ok: set[bytes] = set()  # receipts whose proof was already checked
         self._pending: bytes | None = None   # block executed speculatively, not yet final
         self._pending_raw: bytes | None = None   # ... and its exact bytes: what is stored
@@ -434,6 +438,7 @@ class Blockchain:
                 raise BlockError("invalid transaction signature")
 
     def _execute(self, block: Block) -> bytes:
+        started = time.perf_counter()
         st, hdr = self.state, block.header
         st.note_votes(hdr.height, {v.validator for v in block.votes})
         st.begin_block(hdr.height, hdr.parent_hash, hdr.timestamp_ms)
@@ -448,7 +453,11 @@ class Blockchain:
         st.end_block(hdr.proposer, fees, hdr.height)
         if hdr.receipt_root != receipt_root(st.receipts):
             raise BlockError("receipt root mismatch")
-        return st.root()
+        root = st.root()
+        self.block_metrics[hdr.height] = ((time.perf_counter() - started) * 1000.0, st.block_gas_used)
+        while len(self.block_metrics) > RECEIPTS_KEPT:
+            del self.block_metrics[next(iter(self.block_metrics))]
+        return root
 
     def build_block(self, candidates, evidence, proposer: bytes, timestamp_ms: int,
                     inbound=()) -> Block:
@@ -457,6 +466,7 @@ class Blockchain:
         `inbound` are receipts from other shards, in the order of their numbers.
         The block carries every vote this node holds for the tip."""
         self.drop_pending()
+        started = time.perf_counter()
         st, p = self.state, self.params
         height, base_fee = self.height + 1, self.next_base_fee()
         timestamp_ms = max(timestamp_ms, self.tip.timestamp_ms + p.block_time_ms)
@@ -507,6 +517,8 @@ class Blockchain:
         )
         block = Block(header, tuple(txs), tuple(included_ev), tuple(included_in), votes)
         self._pending, self._pending_raw = block.hash, block.encode()
+        # The proposer does not run _execute on its own block: it measures here.
+        self.block_metrics[height] = ((time.perf_counter() - started) * 1000.0, st.block_gas_used)
         return block
 
     def execute_pending(self, block: Block) -> None:

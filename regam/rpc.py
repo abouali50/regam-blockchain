@@ -535,6 +535,12 @@ class RpcServer:
                          "piece": _piece_of(tx)} for tx in block.txs],
                 "tickets": sum(1 for tx in block.txs if tx.kind == TICKET),
                 "evidence": len(block.evidence),
+                # Measured by this node when it executed the block (not consensus):
+                # absent for blocks it only read from disk.
+                "exec_ms": (round(chain.block_metrics[height][0], 1)
+                            if height in chain.block_metrics else None),
+                "gas_used": (chain.block_metrics[height][1]
+                             if height in chain.block_metrics else None),
                 "shard": hdr.shard_id,
                 "receipts_in": len(block.inbound),
                 "receipts_out": len(chain.outgoing.get(height, ())),

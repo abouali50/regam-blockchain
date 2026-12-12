@@ -1469,6 +1469,15 @@ def contract_show(rpc: str, address: str, call: str | None, sender: str | None) 
             print(f"  retour : 0x{r['output']}" + (f" (= {to_word(out)})" if len(out) == 32 else ""))
 
 
+def rsvm_charge(rpc: str, key_path: str, tx_count: int, mode: str, senders: int, gas: int) -> None:
+    """Load test: blocks full of contracts, and the time the node took for each."""
+    from .rsvm.charge import ChargeError, run
+    try:
+        run(rpc, _load_key(key_path), tx_count, mode, senders, gas)
+    except ChargeError as e:
+        raise SystemExit(f"test de charge interrompu : {e}")
+
+
 def do_stake(rpc: str, key_path: str, amount: str, withdraw: bool) -> None:
     kp = _load_key(key_path)
     value = _parse_amount(amount)
@@ -1825,6 +1834,14 @@ def main() -> None:
     ccall.add_argument("--data", default="", help="données d'appel (hex)")
     ccall.add_argument("--amount", default="", help="REGAM envoyés avec l'appel")
     ccall.add_argument("--gas", type=int, default=200_000, help="gas autorisé (au plus 2 000 000)")
+    ch = sub.add_parser("rsvm-charge", help="RSVM : test de charge (blocs pleins de contrats, temps d'exécution mesuré)")
+    ch.add_argument("--rpc", default=DEFAULT_RPC)
+    ch.add_argument("--key", required=True, help="clé qui finance le test (ex. faucet.json du testnet)")
+    ch.add_argument("--tx", type=int, default=24, help="nombre de transactions de contrat à envoyer")
+    ch.add_argument("--mode", default="boucle", choices=["boucle", "ecriture", "mixte"],
+                    help="boucle : instructions bon marché ; ecriture : SSTORE ; mixte : les deux")
+    ch.add_argument("--senders", type=int, default=8, help="expéditeurs créés pour le test")
+    ch.add_argument("--gas", type=int, default=2_000_000, help="gas par transaction (au plus 2 000 000)")
     cshow = sub.add_parser("contract", help="un contrat RSVM ; --call l'exécute en lecture seule")
     cshow.add_argument("--rpc", default=DEFAULT_RPC)
     cshow.add_argument("--address", required=True)
@@ -1912,6 +1929,8 @@ def main() -> None:
         contract_call_cmd(args.rpc, args.key, args.to, args.data, args.amount, args.gas)
     elif args.cmd == "contract":
         contract_show(args.rpc, args.address, args.call, args.sender)
+    elif args.cmd == "rsvm-charge":
+        rsvm_charge(args.rpc, args.key, args.tx, args.mode, args.senders, args.gas)
     elif args.cmd == "mine":
         mine(args.rpc, args.key, args.loop)
     elif args.cmd == "passerelle":

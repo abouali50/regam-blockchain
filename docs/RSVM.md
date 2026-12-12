@@ -348,6 +348,33 @@ r = Machine(host).call(Message(b"\x02" * 32, b"\x01" * 32, 0, b"", 100_000))
 print(r.success, int.from_bytes(r.output, "big"), 100_000 - r.gas_left)
 ```
 
+## Mesurer la charge
+
+`regam rsvm-charge` envoie des blocs pleins de contrats et lit le temps que le nœud a mis à
+exécuter chaque bloc (`exec_ms` sur `GET /block/<hauteur>`, une mesure locale du nœud, pas
+une donnée de consensus) :
+
+```
+rsvm rsvm-charge --key /var/lib/regam-rsvm/faucet.json --tx 16 --mode boucle
+```
+
+Trois modes : `boucle` (le pire cas pour un interpréteur Python : 40 gas et dix instructions
+par tour), `ecriture` (le pire cas pour l'état : un `SSTORE` sur une case neuve par tour),
+`mixte`. L'outil crée ses expéditeurs, déploie ses deux contrats, envoie les transactions,
+puis imprime bloc par bloc : transactions, gas, temps d'exécution, intervalle avec le bloc
+précédent, et un verdict. Le temps d'exécution d'un bloc plein doit rester nettement sous le
+temps de bloc (2 000 ms), avec une marge pour le réseau et les votes.
+
+**Première mesure (12 décembre 2026, réseau local de 4 nœuds sur 2 cœurs partagés, Python
+3.12).** En mode `ecriture`, un bloc de 7,5 M de gas s'exécute en 10 à 16 ms : l'écriture
+d'état est très bien payée par le gas. En mode `boucle`, un bloc de 7,6 M de gas prend 1,1 à
+1,7 s, soit environ 220 ms par million de gas d'instructions bon marché : la chaîne passe de
+2 s à 4,7 s par bloc tant que le flot dure. Autrement dit, les prix hérités de l'EVM supposent
+un interpréteur bien plus rapide que Python ; avec cette version, 8 M de gas par bloc ne
+laissent pas de marge. La décision (baisser `BLOCK_GAS_LIMIT` et `MAX_TX_GAS` pour la v0, ou
+renchérir les instructions bon marché) est un changement de paramètres de consensus, à
+prendre explicitement après la même mesure sur un vrai serveur.
+
 ## Tests
 
 `tests/test_rsvm.py` couvre chaque instruction, le gas, la mémoire, le stockage, les appels
