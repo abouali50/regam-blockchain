@@ -388,9 +388,15 @@ l'EVM supposent un interpréteur cinquante à cent fois plus rapide que Python.
 **Décision (Aziz Mernissi, 12 décembre 2026) :** les instructions bon marché coûtent 8 fois
 leur prix EVM (`CHEAP_FACTOR = 8`) ; les opérations lourdes et les plafonds (8 M par bloc,
 2 M par transaction) ne changent pas. Un bloc plein de `boucle` compte alors huit fois moins
-d'instructions : environ 0,3 s attendues sur le même serveur, à vérifier avec le même outil.
-Le testnet a été recréé à cette occasion (un changement de prix change l'exécution des blocs
-qui contiennent des contrats).
+d'instructions. Le testnet a été recréé à cette occasion (un changement de prix change
+l'exécution des blocs qui contiennent des contrats).
+
+**Mesure après la décision (même serveur, même outil, 12 décembre 2026) :** 253 à 351 ms par
+bloc plein de 7,6 M de gas (46 ms par million au pire), intervalle entre blocs de 2,0 à 2,8 s
+pendant le flot, 16 transactions sur 16 réussies. Verdict : tenable. L'intervalle dépasse
+encore un peu 2 s sous charge continue parce que le proposeur exécute le bloc puis chaque
+validateur le réexécute avant de voter : environ 0,3 s deux fois. C'est la marge que la
+version Rust élargira ; pour le testnet, c'est acceptable.
 
 ## Tests
 
