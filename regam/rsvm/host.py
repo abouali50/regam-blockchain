@@ -186,24 +186,38 @@ _ABSENT = object()
 
 
 class StateHost(BaseHost):
-    """Host over the state of the chain, for one transaction."""
+    """Host over the state of the chain, for one transaction.
+
+    With `committed=True` every base read comes from the last *final* block, never
+    from a block the node is executing or has executed speculatively: the view a
+    read-only simulation must have (second review, December 2026). Such a host is
+    never flushed."""
 
     def __init__(self, state, height: int, timestamp_ms: int, origin: bytes,
-                 epoch: int | None = None) -> None:
+                 epoch: int | None = None, committed: bool = False) -> None:
         super().__init__(state.params.chain_id, height, timestamp_ms,
                          state.epoch if epoch is None else epoch, origin)
         self.state = state
+        self.committed = committed
 
     def _base_record(self, key: bytes) -> bytes | None:
+        if self.committed:
+            return self.state.committed_record(key)
         return self.state.record(key)
 
     def _base_balance(self, addr: bytes) -> int:
+        if self.committed:
+            return self.state.committed(addr).balance
         return self.state.get(addr).balance
 
     def _flush_record(self, key: bytes, value: bytes | None) -> None:
+        if self.committed:
+            raise RuntimeError("a committed view is read-only")
         self.state.set_record(key, value)
 
     def _flush_balance(self, addr: bytes, value: int) -> None:
+        if self.committed:
+            raise RuntimeError("a committed view is read-only")
         self.state.mut(addr).balance = value
 
 

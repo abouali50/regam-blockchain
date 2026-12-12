@@ -25,6 +25,7 @@ from .contracts import (BLOCK_GAS_LIMIT, GAS_PRICE, MAX_CALLDATA, MAX_CODE, MAX_
 from .errors import Revert, VMError
 from .host import Log, MemoryHost, StateHost, code_key, contract_address, storage_key
 from .machine import Machine, Message, Result, to_bytes32, to_word
+from .opcodes import GAS_SCHEDULE
 
 VERSION = "0.1"
 
@@ -34,5 +35,5 @@ __all__ = [
     "MAX_OUTPUT", "MAX_TX_GAS", "ContractError", "Receipt", "check_deploy_gas", "deploy_payload",
     "fee_for_gas", "gas_limit_of", "intrinsic_gas", "parse_deploy", "receipts_root", "simulate", "Revert", "VMError", "Log", "MemoryHost", "StateHost", "code_key",
     "contract_address", "storage_key", "Machine", "Message", "Result", "to_bytes32", "to_word",
-    "VERSION",
+    "VERSION", "GAS_SCHEDULE",
 ]

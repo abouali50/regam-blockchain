@@ -68,6 +68,16 @@ TRANSFER, PQVERIFY, TOKENBAL, TOKENSEND = 0xB0, 0xB1, 0xB2, 0xB3
 CALL, RETURN, REVERT = 0xF1, 0xF3, 0xFD
 
 # Gas constants shared with machine.py and contracts.py.
+#
+# Every price below is consensus. They form the gas schedule ("barème") number 1,
+# the one the CONTRACTS rule brings. A network that has recorded contracts under a
+# schedule can never change a price in place: its history would stop replaying
+# (verified by the second review, December 2026: an old block of contracts is
+# refused after the factor-8 change, which is why the private test network was
+# recreated from a new genesis). Any later change is a new schedule number, under
+# a rule with its own activation height; the machine must keep the old schedule
+# for the blocks before that height.
+GAS_SCHEDULE = 1
 CHEAP_FACTOR = 8           # the cheap instructions, times their EVM price (see above)
 GAS_ZERO = 0
 GAS_BASE, GAS_VERYLOW, GAS_LOW, GAS_MID, GAS_HIGH = (2 * CHEAP_FACTOR, 3 * CHEAP_FACTOR,

@@ -11,10 +11,19 @@ back, block by block, what the node measured (`exec_ms` on GET /block/<h>, the
 time this node took to execute the block) and prints a table and a verdict:
 
   boucle    the worst case for a Python interpreter: a tight loop of cheap
-            instructions (40 gas per iteration, ten instructions);
+            instructions (320 gas per iteration, ten instructions);
   ecriture  the worst case for the state: a loop of SSTORE on new slots
             (about 20 000 gas each, one Merkle record each);
   mixte     half and half.
+
+What counts (second review, December 2026): only the blocks of the campaign are
+measured, that is the blocks after the transactions were sent that hold at least
+one of them; the preparation blocks (funding, deployments) are shown but never
+counted. A block is "plein" (full) when its contract gas reaches FULL_SHARE of
+BLOCK_GAS_LIMIT; the others are "partiel" and only shown. The verdict is given
+only if every transaction has a receipt, all succeeded, and at least one full
+block was measured by this node; otherwise the campaign is "non concluante"
+(inconclusive) and says why. FULL_SHARE is a measurement choice, not consensus.
 
 What the figures mean: `exec_ms` must stay well under the block time (2 000 ms on
 REGAM) with a margin for the network and the votes. If it does not, the prices of
@@ -85,6 +94,9 @@ fin:
     STOP
 """
 ECRITURE_GAS = GAS_SSTORE_SET + 13 * GAS_VERYLOW + GAS_HIGH + GAS_MID + GAS_JUMPDEST   # the slot being new
+
+
+FULL_SHARE = 0.9    # a block is full when its contract gas reaches 90 % of the block limit
 
 
 class ChargeError(Exception):
@@ -184,6 +196,7 @@ def run(rpc: str, funder: KeyPair, tx_count: int, mode: str, senders: int, gas: 
         return _try_receipt(rpc, hashes[-1]) is not None and _rpc(rpc, "/status")["mempool"] == 0
     _wait(rpc, "inclusion de toutes les transactions", done, timeout=max(120, tx_count * block_time / 1000 * 3))
     end_height = _rpc(rpc, "/status")["height"]
+    receipts = [_try_receipt(rpc, hsh) for hsh in hashes]
     rows = []
     prev_ts = None
     for height in range(start_height, end_height + 1):
@@ -193,49 +206,111 @@ def run(rpc: str, funder: KeyPair, tx_count: int, mode: str, senders: int, gas: 
         prev_ts = b["timestamp_ms"]
         rows.append({"height": height, "txs": len(b["txs"]), "contracts": contract_txs,
                      "gas": b.get("gas_used") or 0, "exec_ms": b.get("exec_ms"), "gap_ms": gap})
-    full = [r for r in rows if r["contracts"] > 0]
-    receipts = [_try_receipt(rpc, hsh) for hsh in hashes]
-    ok = sum(1 for r in receipts if r and r["success"])
-    failed = [r for r in receipts if r and not r["success"]]
+    summary = classify(rows, receipts, start_height, block_time, log)
+    summary.update({"mode": mode, "transactions": tx_count})
+    log_verdict(summary, log)
+    return summary
+
+
+def classify(rows: list, receipts: list, start_height: int, block_time: int, log=print) -> dict:
+    """Sort the blocks of a campaign and compute its figures. `rows` are the blocks
+    from the height the transactions were sent at (`start_height`) to the last one
+    seen; `receipts` is one entry per transaction sent (None when missing). Pure:
+    it only reads what it is given, so it can be checked without a network.
+
+    A block is counted only if it belongs to the campaign: after `start_height` and
+    holding at least one receipt of the campaign. Among those, the full blocks are
+    the ones whose contract gas reaches FULL_SHARE of BLOCK_GAS_LIMIT; only they
+    enter the figures. Everything else is shown with its kind."""
+    got = [r for r in receipts if r]
+    heights_of_campaign = {r["height"] for r in got}
+    threshold = int(BLOCK_GAS_LIMIT * FULL_SHARE)
+    for r in rows:
+        if r["height"] <= start_height or r["height"] not in heights_of_campaign:
+            r["kind"] = "préparation" if r["contracts"] else ""
+        elif r["gas"] >= threshold:
+            r["kind"] = "plein"
+        else:
+            r["kind"] = "partiel"
+    full = [r for r in rows if r["kind"] == "plein"]
+    partial = [r for r in rows if r["kind"] == "partiel"]
+    ok = sum(1 for r in got if r["success"])
+    failed = [r for r in got if not r["success"]]
+    missing = len(receipts) - len(got)
     log("")
-    log(f"{'bloc':>7} {'tx':>4} {'contrats':>8} {'gas':>10} {'exécution':>10} {'intervalle':>11}")
+    log(f"{'bloc':>7} {'tx':>4} {'contrats':>8} {'gas':>10} {'exécution':>10} {'intervalle':>11}  {'':<11}")
     for r in rows:
         if r["contracts"] or r is rows[0]:
             log(f"{r['height']:>7} {r['txs']:>4} {r['contracts']:>8} {r['gas']:>10,} "
                 f"{(str(r['exec_ms']) + ' ms') if r['exec_ms'] is not None else '   n/d':>10} "
-                f"{(str(r['gap_ms']) + ' ms') if r['gap_ms'] is not None else '':>11}".replace(",", " "))
+                f"{(str(r['gap_ms']) + ' ms') if r['gap_ms'] is not None else '':>11}  {r['kind']:<11}"
+                .replace(",", " "))
     measured = [r["exec_ms"] for r in full if r["exec_ms"] is not None]
     summary = {
-        "mode": mode, "transactions": tx_count, "succeeded": ok, "failed": len(failed),
-        "blocks_with_contracts": len(full), "max_gas_in_a_block": max((r["gas"] for r in full), default=0),
-        "exec_ms_max": max(measured, default=None), "exec_ms_mean": (sum(measured) / len(measured)) if measured else None,
-        "block_time_ms": block_time, "gap_ms_max": max((r["gap_ms"] for r in full if r["gap_ms"]), default=None),
+        "succeeded": ok, "failed": len(failed), "missing_receipts": missing,
+        "failed_error": failed[0]["error"] if failed else None,
+        "blocks_full": len(full), "blocks_partial": len(partial), "blocks_measured": len(measured),
+        "full_threshold_gas": threshold,
+        "max_gas_in_a_block": max((r["gas"] for r in full + partial), default=0),
+        "exec_ms_max": max(measured, default=None),
+        "exec_ms_mean": (sum(measured) / len(measured)) if measured else None,
+        "block_time_ms": block_time,
+        "gap_ms_max": max((r["gap_ms"] for r in full + partial if r["gap_ms"]), default=None),
         "worst_ms_per_million_gas": None,
     }
-    if full and measured:
-        worst = max(full, key=lambda r: (r["exec_ms"] or 0) / max(r["gas"], 1))
-        summary["worst_ms_per_million_gas"] = round((worst["exec_ms"] or 0) * 1_000_000 / max(worst["gas"], 1), 1)
-    log("")
-    log(f"transactions réussies : {ok}/{tx_count}" + (f" ({len(failed)} échouées : {failed[0]['error']})" if failed else ""))
     if measured:
-        log(f"exécution d'un bloc : au plus {summary['exec_ms_max']:.0f} ms, en moyenne {summary['exec_ms_mean']:.0f} ms, "
-            f"pour au plus {summary['max_gas_in_a_block']:,} gas".replace(",", " "))
-        log(f"soit au pire {summary['worst_ms_per_million_gas']} ms par million de gas")
+        worst = max((r for r in full if r["exec_ms"] is not None),
+                    key=lambda r: r["exec_ms"] / max(r["gas"], 1))
+        summary["worst_ms_per_million_gas"] = round(worst["exec_ms"] * 1_000_000 / max(worst["gas"], 1), 1)
+    # The verdict exists only when the campaign is complete and really measured.
+    reasons = []
+    if missing:
+        reasons.append(f"{missing} transaction(s) sans reçu")
+    if failed:
+        reasons.append(f"{len(failed)} transaction(s) échouée(s) : {failed[0]['error']}")
+    if not full:
+        reasons.append(f"aucun bloc plein (seuil {threshold:,} gas, {len(partial)} bloc(s) partiel(s))".replace(",", " "))
+    elif not measured:
+        reasons.append("ce nœud n'a pas de mesure d'exécution pour les blocs pleins (il les a lus sur disque) : "
+                       "interroge un nœud qui les a exécutés")
+    summary["inconclusive"] = reasons
+    if not reasons:
         budget = block_time // 2
-        if summary["exec_ms_max"] <= budget:
-            log(f"VERDICT : tenable. Un bloc plein s'exécute en moins de la moitié du temps de bloc ({budget} ms).")
-        elif summary["exec_ms_max"] <= block_time:
-            log(f"VERDICT : juste. Un bloc plein tient dans le temps de bloc ({block_time} ms) mais sans marge "
-                "pour le réseau et les votes : baisser BLOCK_GAS_LIMIT ou relever les prix des instructions bon marché.")
-        else:
-            log(f"VERDICT : trop lent. Un bloc plein dépasse le temps de bloc ({block_time} ms) : les plafonds de "
-                "gas (BLOCK_GAS_LIMIT, MAX_TX_GAS) sont trop hauts pour cette version Python, ou les instructions "
-                "bon marché trop peu chères.")
+        summary["verdict"] = ("tenable" if summary["exec_ms_max"] <= budget
+                              else "juste" if summary["exec_ms_max"] <= block_time else "trop lent")
     else:
-        log("ce nœud n'a pas de mesure d'exécution (il a lu ces blocs sur disque) : interroge un nœud qui les a exécutés")
+        summary["verdict"] = "non concluante"
+    return summary
+
+
+def log_verdict(summary: dict, log=print) -> None:
+    block_time = summary["block_time_ms"]
+    sent = summary.get("transactions", summary["succeeded"] + summary["failed"] + summary["missing_receipts"])
+    log("")
+    log(f"transactions réussies : {summary['succeeded']}/{sent}"
+        + (f" ({summary['failed']} échouées : {summary['failed_error']})" if summary["failed"] else "")
+        + (f" ({summary['missing_receipts']} sans reçu)" if summary["missing_receipts"] else ""))
+    log(f"blocs de la campagne : {summary['blocks_full']} plein(s) (au moins "
+        f"{summary['full_threshold_gas']:,} gas), {summary['blocks_partial']} partiel(s) ; "
+        f"mesurés par ce nœud : {summary['blocks_measured']}".replace(",", " "))
+    if summary["blocks_measured"]:
+        log(f"exécution d'un bloc plein : au plus {summary['exec_ms_max']:.0f} ms, en moyenne "
+            f"{summary['exec_ms_mean']:.0f} ms, pour au plus {summary['max_gas_in_a_block']:,} gas".replace(",", " "))
+        log(f"soit au pire {summary['worst_ms_per_million_gas']} ms par million de gas")
+    verdict = summary["verdict"]
+    if verdict == "non concluante":
+        log("VERDICT : mesure non concluante — " + " ; ".join(summary["inconclusive"]) + ".")
+    elif verdict == "tenable":
+        log(f"VERDICT : tenable. Un bloc plein s'exécute en moins de la moitié du temps de bloc ({block_time // 2} ms).")
+    elif verdict == "juste":
+        log(f"VERDICT : juste. Un bloc plein tient dans le temps de bloc ({block_time} ms) mais sans marge "
+            "pour le réseau et les votes : baisser BLOCK_GAS_LIMIT ou relever les prix des instructions bon marché.")
+    else:
+        log(f"VERDICT : trop lent. Un bloc plein dépasse le temps de bloc ({block_time} ms) : les plafonds de "
+            "gas (BLOCK_GAS_LIMIT, MAX_TX_GAS) sont trop hauts pour cette version Python, ou les instructions "
+            "bon marché trop peu chères.")
     if summary["gap_ms_max"] and summary["gap_ms_max"] > block_time * 2:
         log(f"attention : un intervalle entre blocs de {summary['gap_ms_max']} ms, la chaîne a ralenti")
-    return summary
 
 
 def _try_receipt(rpc: str, tx_hash: str):

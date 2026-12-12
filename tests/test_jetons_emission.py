@@ -243,7 +243,8 @@ def test_le_mempool_refuse_ce_que_le_bloc_refuserait():
     net.submit(token_create(alice, 100, 0, "TEST", "Jeton", 0, FEE, CID, True))
     net.step()
     tid = token_id(alice.address, 0)
-    pool = net.nodes[0].mempool
+    node = net.next_proposer()         # the one whose queue goes in the next block
+    pool = node.mempool
     with pytest.raises(MempoolError, match="only the creator"):
         pool.add(token_mint(bob, tid, bob.address, 1, 0, FEE, CID))
     with pytest.raises(MempoolError, match="only the creator"):
@@ -266,10 +267,7 @@ def test_le_mempool_refuse_ce_que_le_bloc_refuserait():
     # an issue that waits is not counted as held: nothing rests on a block to come
     with pytest.raises(MempoolError, match="insufficient token balance"):
         pool.add(token_burn(alice, tid, 1, 5, FEE, CID))
-    for _ in range(12):               # until the node that holds them proposes a block
-        if not pool.by_sender.get(alice.address):
-            break
-        net.step()
+    net.step()                        # that node proposes: its queue is in this block
     st = net.nodes[-1].chain.state
     assert get_token(st, tid).supply == 100 - 40 + 1 and not get_token(st, tid).open
     assert not pool.by_sender.get(alice.address)              # nothing is left stuck

@@ -17,6 +17,7 @@ from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
 from .upgrades import CONTRACTS, MANDATE_LOCK, TOKENS, activation_heights, create_fees
 from . import nfts, tokens
+from .rsvm import contracts as rsvm
 from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
                           Transaction, TxError)
 
@@ -216,9 +217,15 @@ class Blockchain:
         # tx hash -> (height, receipt) of the latest contract transactions (rsvm/), for the
         # API and the explorer; a convenience, not part of the chain.
         self.receipts_rsvm: dict[bytes, tuple] = {}
-        # height -> (execution time in ms, gas of its contract transactions): what this
-        # node measured when it executed the block; a local figure, not consensus.
-        self.block_metrics: dict[int, tuple[float, int]] = {}
+        # height -> Merkle root of the contract receipts of that block, computed by every
+        # node at commit (rsvm.receipts_root). Not in the header in v0: two nodes may
+        # compare it through the API (second review, December 2026).
+        self.rsvm_roots: dict[int, bytes] = {}
+        # height -> (execution time in ms, gas of its contract transactions, how the
+        # block came: "construit" by this node, "valide" from a proposal, "rejeu" from
+        # disk at start): what this node measured; a local figure, not consensus.
+        self.block_metrics: dict[int, tuple[float, int, str]] = {}
+        self._replaying = False
         self._inbound_ok: set[bytes] = set()  # receipts whose proof was already checked
         self._pending: bytes | None = None   # block executed speculatively, not yet final
         self._pending_raw: bytes | None = None   # ... and its exact bytes: what is stored
@@ -229,9 +236,13 @@ class Blockchain:
         self.tip_votes: dict[bytes, Vote] = {}
         self.tip_round = 0
         self._refresh_validators()
-        for height in range(1, self.store.height() + 1):   # replay and re-verify
-            raw_block, raw_commit = self.store.get(height)
-            self.commit_block(Block.decode(raw_block), Commit.decode(raw_commit), persist=False)
+        self._replaying = True
+        try:
+            for height in range(1, self.store.height() + 1):   # replay and re-verify
+                raw_block, raw_commit = self.store.get(height)
+                self.commit_block(Block.decode(raw_block), Commit.decode(raw_commit), persist=False)
+        finally:
+            self._replaying = False
 
     # --------------------------------------------------------------------- views
     @property
@@ -454,10 +465,16 @@ class Blockchain:
         if hdr.receipt_root != receipt_root(st.receipts):
             raise BlockError("receipt root mismatch")
         root = st.root()
-        self.block_metrics[hdr.height] = ((time.perf_counter() - started) * 1000.0, st.block_gas_used)
+        self._record_metrics(hdr.height, started, "rejeu" if self._replaying else "valide")
+        return root
+
+    def _record_metrics(self, height: int, started: float, source: str) -> None:
+        """Keep what this node measured for a block it executed, from either path
+        (proposer or validator), bounded the same way (second review, December 2026)."""
+        self.block_metrics[height] = ((time.perf_counter() - started) * 1000.0,
+                                      self.state.block_gas_used, source)
         while len(self.block_metrics) > RECEIPTS_KEPT:
             del self.block_metrics[next(iter(self.block_metrics))]
-        return root
 
     def build_block(self, candidates, evidence, proposer: bytes, timestamp_ms: int,
                     inbound=()) -> Block:
@@ -518,7 +535,7 @@ class Blockchain:
         block = Block(header, tuple(txs), tuple(included_ev), tuple(included_in), votes)
         self._pending, self._pending_raw = block.hash, block.encode()
         # The proposer does not run _execute on its own block: it measures here.
-        self.block_metrics[height] = ((time.perf_counter() - started) * 1000.0, st.block_gas_used)
+        self._record_metrics(height, started, "construit")
         return block
 
     def execute_pending(self, block: Block) -> None:
@@ -570,6 +587,11 @@ class Blockchain:
             self.receipts_rsvm[receipt.tx_hash] = (height, receipt)
         while len(self.receipts_rsvm) > RECEIPTS_KEPT:
             del self.receipts_rsvm[next(iter(self.receipts_rsvm))]
+        # The root of this block's contract receipts, computed by every node (a block
+        # without contract transactions has the empty root).
+        self.rsvm_roots[height] = rsvm.receipts_root(self.state.receipts_rsvm)
+        while len(self.rsvm_roots) > RECEIPTS_KEPT:
+            del self.rsvm_roots[next(iter(self.rsvm_roots))]
         self.tip = block.header
         self.tip_validators, self.tip_pubkeys = voters, pubkeys
         self.tip_votes, self.tip_round = votes, commit.round

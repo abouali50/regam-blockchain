@@ -211,9 +211,11 @@ def simulate(state, sender: bytes, to: bytes, data: bytes, value: int, gas: int,
     """Run a call without a transaction and without touching the state: what a
     node answers to a read-only query. The caller says in which block the call is
     imagined (height, timestamp, epoch): the three must describe the same block.
+    Every read comes from the last final block (committed view), so the answer
+    does not depend on a proposal the node happens to be executing at that moment.
     Returns the machine Result and the logs; the gas of the Result is execution gas
     only, a transaction adds intrinsic_gas(data, False) on top of it."""
-    host = StateHost(state, height, timestamp_ms, sender, epoch)
+    host = StateHost(state, height, timestamp_ms, sender, epoch, committed=True)
     r = Machine(host).call(Message(sender, to, value, data, min(gas, MAX_TX_GAS)))
     return r, list(host.logs)
 
