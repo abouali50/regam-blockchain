@@ -19,10 +19,19 @@ the EVM does not use:
 
 Gas. Each instruction has a fixed price; the instructions that read or write
 memory add the cost of growing it, and the ones that call, store or verify add
-their own dynamic part (machine.py). The prices are those of the EVM where the work
-is the same, so the many published estimates of contract costs stay usable, and
-they are deliberately high for the heavy operations, because this reference runs
-in Python: the Rust runtime of version 1 will lower them, never raise them.
+their own dynamic part (machine.py). The prices of the heavy operations (storage,
+hashing, calls, logs, signatures) are those of the EVM, so the published estimates
+of contract costs stay usable.
+
+The cheap instructions (arithmetic, stack, jumps, environment) cost CHEAP_FACTOR
+times their EVM price. Measured on 12 December 2026 on a validator of the test
+network (Hostinger KVM 8, half a CPU per node): with the EVM prices, a block of
+7.6 M gas of such instructions took 2.4 s to execute, more than the 2 s block
+time, and the chain slowed to 7 s per block; a block of SSTOREs took 16 ms. The
+EVM prices assume an interpreter fifty to a hundred times faster than this Python
+reference. Decided by Aziz Mernissi the same day: factor 8, limits unchanged. The
+Rust runtime of version 1 may bring the factor down by a rule with an activation
+height; changing it is a change of consensus.
 
 Author: Aziz Mernissi
 """
@@ -59,15 +68,19 @@ TRANSFER, PQVERIFY, TOKENBAL, TOKENSEND = 0xB0, 0xB1, 0xB2, 0xB3
 CALL, RETURN, REVERT = 0xF1, 0xF3, 0xFD
 
 # Gas constants shared with machine.py and contracts.py.
-GAS_ZERO, GAS_BASE, GAS_VERYLOW, GAS_LOW, GAS_MID, GAS_HIGH = 0, 2, 3, 5, 8, 10
-GAS_EXP_BYTE = 50          # per byte of the exponent
+CHEAP_FACTOR = 8           # the cheap instructions, times their EVM price (see above)
+GAS_ZERO = 0
+GAS_BASE, GAS_VERYLOW, GAS_LOW, GAS_MID, GAS_HIGH = (2 * CHEAP_FACTOR, 3 * CHEAP_FACTOR,
+                                                     5 * CHEAP_FACTOR, 8 * CHEAP_FACTOR,
+                                                     10 * CHEAP_FACTOR)
+GAS_JUMPDEST = 1 * CHEAP_FACTOR
+GAS_EXP_BYTE = 50          # per byte of the exponent (pow runs in C)
 GAS_HASH, GAS_HASH_WORD = 30, 6
 GAS_BALANCE = 400
-GAS_COPY_WORD = 3
+GAS_COPY_WORD = 3          # per word copied (a slice, in C)
 GAS_SLOAD = 200
 GAS_SSTORE_SET = 20_000    # zero -> non-zero: a new record in the state
 GAS_SSTORE_RESET = 5_000   # any other change, including deleting
-GAS_JUMPDEST = 1
 GAS_LOG, GAS_LOG_TOPIC, GAS_LOG_BYTE = 375, 375, 8
 GAS_CALL = 700
 GAS_CALL_VALUE = 9_000

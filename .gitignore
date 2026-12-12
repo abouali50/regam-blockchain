@@ -11,3 +11,7 @@ key.json
 node_key.json
 faucet.json
 sign_state.json
+
+# Construction du paquet (pip wheel / build) : jamais dans le depot
+build/
+dist/

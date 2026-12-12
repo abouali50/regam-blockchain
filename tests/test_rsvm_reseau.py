@@ -34,7 +34,7 @@ def test_assembler_et_executer_sans_reseau(tmp_path):
     assert out.splitlines()[0] == "60005460010160005560005460005260206000f3"
     assert "SSTORE" in out and "RETURN" in out
     out = regam("rsvm-run", "--code", str(src), "--gas", "100000").stdout
-    assert "résultat : succès" in out and "gas utilisé : 20 430 sur 100 000" in out
+    assert "résultat : succès" in out and "gas utilisé : 20 619 sur 100 000" in out
     assert "(= 1)" in out
     out = regam("rsvm-run", "--code", str(src), "--gas", "1000").stdout
     assert "résultat : échec" in out and "OutOfGas" in out
@@ -79,11 +79,11 @@ def test_deployer_et_appeler_un_contrat_en_ligne_de_commande(tmp_path, procs):
     # A read-only call sees the next value and writes nothing.
     out = regam("contract", "--rpc", url, "--address", addr, "--call", "").stdout
     assert "appel (lecture seule) : succès" in out and "(= 2)" in out
-    assert "gas d'exécution 5 430 ; en transaction : 26 430 au total (dont 21 000 de départ)" in out
+    assert "gas d'exécution 5 619 ; en transaction : 26 619 au total (dont 21 000 de départ)" in out
     assert json.loads(get(rpc, f"/contract/{addr}/storage/{'0' * 64}")[2])["value"] == ONE
     r = json.loads(get(rpc, "/contract/call", {"to": addr, "data": ""})[2])
     assert r["success"] and r["output"] == "0" * 63 + "2"
-    assert (r["gas_used"], r["gas_intrinsic"], r["gas_total"]) == (5_430, 21_000, 26_430)
+    assert (r["gas_used"], r["gas_intrinsic"], r["gas_total"]) == (5_619, 21_000, 26_619)
     assert r["output_truncated"] is False and r["output_size"] == 32
     assert r["context"]["height"] >= receipt["height"] + 1 and "epoch" in r["context"]
     assert receipt["receipt_hash"] and receipt["output_truncated"] is False
