@@ -268,6 +268,24 @@ regam contract-call   --rpc http://127.0.0.1:8545 --key ma-cle.json --to RG… -
 regam contract        --rpc http://127.0.0.1:8545 --address RG… --call ""
 ```
 
+### Un testnet RSVM sur un serveur
+
+`deploy/testnet-rsvm.sh` installe sur un serveur Linux (root, systemd) un réseau d'essai de
+4 validateurs avec les contrats actifs, et y déploie les deux exemples. Il vit entièrement à
+côté du mainnet et ne le touche pas : code dans `/opt/regam-rsvm`, données dans
+`/var/lib/regam-rsvm`, services `rsvm-node@1…4`, ports 27600 à 27607, commande `rsvm`. Il
+refuse de tourner depuis `/opt/regam`.
+
+```
+git clone -b fonction/rsvm-v0 https://github.com/abouali50/regam-blockchain /opt/regam-rsvm
+bash /opt/regam-rsvm/deploy/testnet-rsvm.sh
+```
+
+Ensuite : `rsvm status`, `rsvm contract --address RG… --call ""`,
+`rsvm contract-call --key /var/lib/regam-rsvm/faucet.json --to RG… --gas 100000`.
+Relancer le script après un `git pull` met le code à jour en gardant la chaîne d'essai ;
+`RSVM_RESET=1` devant repart d'une nouvelle genèse.
+
 API : `GET /contract/<adresse>`, `GET /contract/<adresse>/code`,
 `GET /contract/<adresse>/storage/<clé>`, `GET /receipt/<hash>`,
 `POST /contract/call {"to": "RG…", "data": "<hex>"}` (exécution en lecture seule, rien n'est

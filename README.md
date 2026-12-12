@@ -529,6 +529,7 @@ mainnet ne l'a pas** et ne l'aura qu'après une longue période sur un réseau d
 regam rsvm-run --code compteur.rasm --gas 100000          # bac à sable, sans réseau
 regam contract-deploy --key ma-cle.json --runtime compteur.rasm --gas 300000
 regam contract-call   --key ma-cle.json --to RG… --gas 100000
+bash deploy/testnet-rsvm.sh                                 # testnet RSVM sur un serveur, à côté du mainnet
 ```
 
 ## Architecture

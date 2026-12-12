@@ -1329,6 +1329,11 @@ def token_show(rpc: str, token: str, address: str | None) -> None:
 
 # ----------------------------------------------------------------- RSVM (contrats)
 
+def _n(x: int) -> str:
+    """A whole number with French thousands separators: 2 000 000."""
+    return f"{x:,}".replace(",", " ")
+
+
 def _read_code(text: str) -> bytes:
     """`text` is hex bytecode, a .bin file (raw bytes) or a .rasm file (assembly)."""
     from .rsvm import AsmError, assemble
@@ -1378,7 +1383,7 @@ def rsvm_run(source: str, data: str, gas: int, amount: str) -> None:
     print(listing(code))
     print(f"\nrésultat : {'succès' if r.success else 'échec'}"
           + (f" ({_fr(r.error)})" if r.error else ""))
-    print(f"gas utilisé : {gas - r.gas_left:,} sur {gas:,}".replace(",", " "))
+    print(f"gas utilisé : {_n(gas - r.gas_left)} sur {_n(gas)}")
     if r.output:
         print(f"retour : 0x{r.output.hex()}" + (f" (= {to_word(r.output)})" if len(r.output) == 32 else ""))
     for lg in host.logs:
@@ -1419,7 +1424,7 @@ def contract_deploy_cmd(rpc: str, key_path: str, runtime: str, init: str | None,
     print(f"contrat envoyé : {len(code)} octets de code"
           + (f", {len(init_code)} octets d'init" if init_code else "")
           + (f", dotation {_amount(value)}" if value else "")
-          + f"\ngas autorisé : {allowed:,} (frais maximum {_amount(fee)})".replace(",", " ")
+          + f"\ngas autorisé : {_n(allowed)} (frais maximum {_amount(fee)})"
           + f"\nadresse du contrat : {format_address(contract_address(kp.address, nonce))}"
           + f"\ntransaction {tx_hash}\nreçu : {rpc.rstrip('/')}/receipt/{tx_hash}")
 
@@ -1440,7 +1445,7 @@ def contract_call_cmd(rpc: str, key_path: str, to: str, data: str, amount: str, 
                        chain_id, gas, value)
     tx_hash = _submit(rpc, tx)
     print(f"appel envoyé à {to}" + (f" avec {_amount(value)}" if value else "")
-          + f"\ngas autorisé : {allowed:,} (frais maximum {_amount(fee)})".replace(",", " ")
+          + f"\ngas autorisé : {_n(allowed)} (frais maximum {_amount(fee)})"
           + f"\ntransaction {tx_hash}\nreçu : {rpc.rstrip('/')}/receipt/{tx_hash}")
 
 
@@ -1456,7 +1461,7 @@ def contract_show(rpc: str, address: str, call: str | None, sender: str | None) 
         r = _rpc(rpc, "/contract/call", body)
         print(f"  appel (lecture seule) : {'succès' if r['success'] else 'échec'}"
               + (f" ({_fr(r['error'])})" if r["error"] else "")
-              + f", gas {r['gas_used']:,}".replace(",", " "))
+              + f", gas {_n(r['gas_used'])}")
         if r["output"]:
             out = bytes.fromhex(r["output"])
             print(f"  retour : 0x{r['output']}" + (f" (= {to_word(out)})" if len(out) == 32 else ""))
