@@ -1,0 +1,15 @@
+; Compteur — exemple RSVM (Aziz Mernissi)
+; La case de stockage 0 augmente de 1 à chaque appel ; la nouvelle valeur est renvoyée.
+PUSH 0
+SLOAD
+PUSH 1
+ADD
+PUSH 0
+SSTORE
+PUSH 0
+SLOAD
+PUSH 0
+MSTORE
+PUSH 32
+PUSH 0
+RETURN

@@ -14,12 +14,16 @@ from __future__ import annotations
 from .shard import shard_of
 from .state import State, apply_tx
 from . import nfts, tokens
-from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, NFT_BURN, NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
-                          TRANSFER, Transaction)
+from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_KINDS, NFT_BURN, NFT_MINT,
+                          NFT_TRANSFER, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_MINT,
+                          TOKEN_TRANSFER, TRANSFER, Transaction)
 
 
 _TICKETS = b"regam/tickets"   # every mining ticket appends to the epoch's shared list
 _OUTBOX = b"regam/outbox/"    # receipts sent to one shard are numbered one after another
+# A smart contract may read or write any account or record: a contract transaction
+# is a barrier, run after everything before it and before everything after it.
+BARRIER = b"regam/rsvm"
 
 
 def touched(tx: Transaction, shard_count: int = 1, shard_id: int = 0) -> tuple:
@@ -53,15 +57,21 @@ def touched(tx: Transaction, shard_count: int = 1, shard_id: int = 0) -> tuple:
     # been added earlier in the same block.
     if tx.kind in (NFT_TRANSFER, NFT_BURN):
         return (tx.sender, nfts.collection_key(tx.payload[:32]), tx.payload)
+    if tx.kind in CONTRACT_KINDS:
+        return (tx.sender, BARRIER)
     return (tx.sender,)
 
 
 def schedule_waves(txs, shard_count: int = 1, shard_id: int = 0) -> list[list[Transaction]]:
     last_wave: dict[bytes, int] = {}
     waves: list[list[Transaction]] = []
+    barrier = -1                      # the wave of the last contract transaction
     for tx in txs:
         keys = touched(tx, shard_count, shard_id)
-        wave = 1 + max(last_wave.get(k, -1) for k in keys)
+        wave = 1 + max(barrier, *(last_wave.get(k, -1) for k in keys))
+        if BARRIER in keys:
+            wave = len(waves)         # alone in its wave, after everything so far
+            barrier = wave
         if wave == len(waves):
             waves.append([])
         waves[wave].append(tx)

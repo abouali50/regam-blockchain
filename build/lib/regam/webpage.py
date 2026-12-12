@@ -1,0 +1,381 @@
+"""Explorer served by a node at GET /. Self-contained: no external file.
+
+Everything shown comes from the node's own read-only JSON API (/status, /h/<n>,
+/account/<address>, /validators) and is written into the page as text, never as
+HTML. Pages are chosen by the part after "#": #/bloc/<n>, #/adresse/<RG...>.
+Author: Aziz Mernissi.
+"""
+
+from .logo import LOGO_DATA_URI
+
+STATUS_PAGE = """<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>REGAM Blockchain — Explorateur</title>
+<link rel="icon" href="__LOGO__">
+<style>
+:root { --bg:#f5f6f8; --card:#ffffff; --text:#14171c; --muted:#5d6878; --line:#e3e6eb;
+        --ok:#0a7d5a; --okbg:#e3f5ee; --bad:#b42318; --badbg:#fde8e6; --link:#1f5fbf; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0e1116; --card:#161b22; --text:#e7eaef; --muted:#93a0b1; --line:#262d38;
+          --ok:#45d6a0; --okbg:#10291f; --bad:#ff8a7c; --badbg:#33161a; --link:#7fb0ff; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text);
+       font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
+header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+h1 { font-size:20px; margin:0; letter-spacing:.02em; }
+h1 a { color:inherit; text-decoration:none; }
+h1 img { width:34px; height:34px; border-radius:50%; vertical-align:middle; margin-right:8px; }
+h1 span { color:var(--muted); font-weight:400; }
+a { color:var(--link); text-decoration:none; }
+a:hover { text-decoration:underline; }
+.pill { font-size:13px; font-weight:600; padding:4px 12px; border-radius:999px;
+        background:var(--okbg); color:var(--ok); }
+.pill.bad { background:var(--badbg); color:var(--bad); }
+form { display:flex; gap:8px; margin:18px 0 4px; }
+input { flex:1; min-width:0; font:inherit; font-size:15px; padding:10px 14px; border-radius:10px;
+        border:1px solid var(--line); background:var(--card); color:var(--text); }
+button { font:inherit; font-size:15px; padding:10px 16px; border-radius:10px; border:0;
+         background:var(--text); color:var(--bg); cursor:pointer; }
+.hero { margin:16px 0 12px; padding:20px; background:var(--card); border:1px solid var(--line);
+        border-radius:12px; }
+.label { font-size:13px; color:var(--muted); }
+.height { font-size:56px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+.stat { padding:14px 16px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+.stat b { display:block; font-size:20px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+h2 { font-size:15px; margin:28px 0 10px; }
+.scroll { overflow-x:auto; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+table { width:100%; border-collapse:collapse; font-size:14px; font-variant-numeric:tabular-nums; }
+th, td { text-align:left; padding:10px 14px; border-bottom:1px solid var(--line); white-space:nowrap; }
+th { font-size:12px; color:var(--muted); font-weight:600; }
+tr:last-child td { border-bottom:0; }
+.mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }
+p.mono { overflow-wrap:anywhere; }
+.muted { color:var(--muted); }
+dl { display:grid; grid-template-columns:minmax(120px,max-content) 1fr; gap:10px 18px; margin:0;
+     padding:18px 20px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+dt { font-size:13px; color:var(--muted); }
+dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.msg { padding:18px 20px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+footer { margin-top:24px; font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><a href="#/"><img src="__LOGO__" alt="">REGAM Blockchain</a> <span id="net">— Explorateur</span></h1>
+    <span><a href="/portefeuille">Portefeuille</a> &nbsp; <span id="pill" class="pill bad">connexion…</span></span>
+  </header>
+  <form id="search">
+    <input id="q" placeholder="Numéro de bloc ou adresse RG…" autocomplete="off" spellcheck="false">
+    <button type="submit">Chercher</button>
+  </form>
+  <div id="view"></div>
+  <footer id="footer"></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const UNIT = 1000000000n;   // 9 decimals
+const KINDS = {1: 'Transfert', 2: 'Dépôt', 3: 'Retrait de dépôt', 4: 'Ticket de minage',
+  5: 'Création de jeton', 6: 'Envoi de jeton', 7: 'Émission de jeton', 8: 'Destruction de jeton',
+  9: 'Fermeture d\u2019émission', 10: 'Création de collection', 11: 'Nouvelle pièce',
+  12: 'Don d\u2019une pièce', 13: 'Destruction d\u2019une pièce', 14: 'Fermeture de collection'};
+// Kinds that name a recipient, and kinds whose amount counts REGAM.
+const TO_KINDS = [1, 6, 7, 11, 12], REGAM_KINDS = [1, 2, 3];
+// What a transaction moves, in words: REGAM, units of a token (its own decimals are
+// on its record, not here), or a piece of a collection.
+function moved(tx) {
+  if (REGAM_KINDS.includes(tx.kind)) return amount(tx.amount) + ' RGC';
+  if (tx.token) return (tx.kind === 9 ? '' : BigInt(tx.amount).toLocaleString('fr-FR') + ' unités · ') + 'jeton ' + short(tx.token, 6);
+  if (tx.collection) return 'collection ' + short(tx.collection, 6) + (tx.piece ? ' · n° ' + tx.piece : '');
+  return '—';
+}
+const KEEP = 10;
+const blocks = new Map();
+let status = null, lastStamp = 0, route = '', validators = null, validatorsAt = 0;
+
+function amount(v, decimals) {
+  const n = BigInt(v);
+  let text = (n / UNIT).toLocaleString('fr-FR');
+  const frac = (n % UNIT).toString().padStart(9, '0').slice(0, decimals ?? 9).replace(/0+$/, '');
+  if (frac) text += ',' + frac;
+  return text;
+}
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined && text !== null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function link(href, text, cls) { const a = el('a', text, cls); a.href = href; return a; }
+function short(s, n) { return s.length > 2 * n + 1 ? s.slice(0, n) + '…' + s.slice(-n) : s; }
+function addrLink(a) { return link('#/adresse/' + a, short(a, 10), 'mono'); }
+function td(row, content, cls) {
+  const c = el('td', null, cls);
+  if (content instanceof Node) c.appendChild(content); else c.textContent = content;
+  row.appendChild(c);
+}
+function table(heads) {
+  const wrap = el('div', null, 'scroll'), t = el('table'), head = el('thead'), tr = el('tr');
+  for (const h of heads) tr.appendChild(el('th', h));
+  head.appendChild(tr); t.appendChild(head);
+  const body = el('tbody'); t.appendChild(body); wrap.appendChild(t);
+  return [wrap, body];
+}
+function facts(pairs) {
+  const dl = el('dl');
+  for (const [k, v] of pairs) {
+    dl.appendChild(el('dt', k));
+    const dd = el('dd');
+    if (v instanceof Node) dd.appendChild(v); else dd.textContent = v;
+    dl.appendChild(dd);
+  }
+  return dl;
+}
+function setPill(text, ok) {
+  $('pill').textContent = text;
+  $('pill').className = ok ? 'pill' : 'pill bad';
+}
+async function getJSON(path) {
+  const r = await fetch(path, {cache: 'no-store'});
+  const body = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((body && body.error) || ('erreur ' + r.status));
+  // An empty answer (204) is not the node's: a filter between the reader and the
+  // node answered in its place. It is a failure, never an empty object.
+  if (body === null || typeof body !== 'object') throw new Error('réponse vide');
+  return body;
+}
+// Some ad and threat filters block an address by its shape: every address holding
+// the word "block", or a letter followed by a number. The node answers the same
+// block under three names; the page keeps the first one that gets through.
+const BLOCK_PATHS = ['/h/', '/bloc/', '/block/'];
+let blockPath = 0;
+async function getBlock(h) {
+  let last;
+  for (let i = 0; i < BLOCK_PATHS.length; i++) {
+    const k = (blockPath + i) % BLOCK_PATHS.length;
+    try {
+      const b = await getJSON(BLOCK_PATHS[k] + h);
+      if (typeof b.height !== 'number') throw new Error('réponse vide');
+      blockPath = k;
+      return b;
+    } catch (e) {
+      last = e;
+      if (/no such block/.test(e.message)) throw e;   // the node did answer
+    }
+  }
+  throw last;
+}
+
+// ------------------------------------------------------------------ home page
+function homeView() {
+  const v = $('view'); v.textContent = '';
+  const hero = el('section', null, 'hero');
+  hero.append(el('div', 'Hauteur de la chaîne', 'label'), el('div', '—', 'height'),
+              el('div', '\\u00a0', 'label'));
+  hero.children[1].id = 'height'; hero.children[2].id = 'last';
+  v.appendChild(hero);
+  const grid = el('section', null, 'grid');
+  for (const [id, label] of [['validators', 'Comité de validateurs'], ['peers', 'Nœuds connectés'],
+      ['epoch', 'Époque'], ['tickets', 'Tickets de minage (époque)'],
+      ['reward', 'Récompense par bloc (RGC)'], ['pool', 'Pool des mineurs (RGC)'],
+      ['supply', 'RGC en circulation'], ['minted', 'RGC minés'], ['burned', 'RGC brûlés']]) {
+    const s = el('div', null, 'stat');
+    s.append(el('span', label, 'label'), el('b', '—'));
+    s.lastChild.id = id;
+    grid.appendChild(s);
+  }
+  v.appendChild(grid);
+  v.appendChild(el('h2', 'Derniers blocs'));
+  const [wrap, body] = table(['Bloc', 'Heure', 'Transactions', 'Tickets', 'Signatures', 'Tour', 'Hash']);
+  body.id = 'blocks'; v.appendChild(wrap);
+  v.appendChild(el('h2', 'Comité de validateurs'));
+  const [vwrap, vbody] = table(['Adresse', 'Dépôt (RGC)', 'Voix']);
+  vbody.id = 'committee'; v.appendChild(vwrap);
+  drawHome();
+}
+function drawHome() {
+  if (route !== '' || !status) return;
+  const st = status;
+  $('height').textContent = st.height.toLocaleString('fr-FR');
+  $('validators').textContent = st.validators + ' · ' + st.votes + ' voix' +
+    (st.excluded ? ' · ' + st.excluded + ' écarté' + (st.excluded > 1 ? 's' : '') : '');
+  $('peers').textContent = st.peers;
+  $('epoch').textContent = st.epoch + ' · bloc ' + st.epoch_block + '/' + st.epoch_blocks;
+  $('tickets').textContent = st.tickets;
+  $('reward').textContent = amount(st.block_reward, 4);
+  $('pool').textContent = amount(st.ticket_pool, 2);
+  $('supply').textContent = amount(st.total_supply, 0);
+  $('minted').textContent = amount(st.minted, 2);
+  $('burned').textContent = amount(st.burned, 4);
+  const age = lastStamp ? Math.max(0, Math.round((Date.now() - lastStamp) / 1000)) : null;
+  $('last').textContent = age === null ? '' : 'Dernier bloc il y a ' + age + ' s';
+  const body = $('blocks'); body.textContent = '';
+  for (const h of [...blocks.keys()].sort((a, b) => b - a).slice(0, KEEP)) {
+    const b = blocks.get(h), row = el('tr');
+    td(row, link('#/bloc/' + b.height, '#' + b.height.toLocaleString('fr-FR')));
+    td(row, new Date(b.timestamp_ms).toLocaleTimeString('fr-FR'));
+    td(row, String(b.txs.length - b.tickets));
+    td(row, String(b.tickets));
+    td(row, String(b.signers.length));
+    td(row, String(b.commit_round));
+    td(row, b.hash.slice(0, 16) + '…', 'mono muted');
+    body.appendChild(row);
+  }
+  const vb = $('committee'); vb.textContent = '';
+  for (const m of (validators ? validators.validators : [])) {
+    const row = el('tr');
+    td(row, addrLink(m.address)); td(row, amount(m.deposit, 2)); td(row, String(m.votes));
+    vb.appendChild(row);
+  }
+}
+
+// ------------------------------------------------------------------ block page
+async function blockView(h) {
+  const v = $('view'); v.textContent = '';
+  v.appendChild(el('h2', 'Bloc #' + h.toLocaleString('fr-FR')));
+  let b;
+  try { b = await getBlock(h); } catch (e) {
+    v.appendChild(el('div', 'Bloc introuvable : ' + e.message, 'msg')); return;
+  }
+  if (route !== 'bloc/' + h) return;
+  const nav = el('p');
+  if (b.height > 1) nav.appendChild(link('#/bloc/' + (b.height - 1), '← bloc précédent'));
+  if (status && b.height < status.height) {
+    nav.append(' · ', link('#/bloc/' + (b.height + 1), 'bloc suivant →'));
+  }
+  v.appendChild(nav);
+  v.appendChild(facts([
+    ['Hauteur', b.height.toLocaleString('fr-FR')],
+    ['Heure', new Date(b.timestamp_ms).toLocaleString('fr-FR')],
+    ['Hash', el('span', b.hash, 'mono')],
+    ['Bloc parent', b.height > 1 ? link('#/bloc/' + (b.height - 1), b.parent_hash, 'mono')
+                                 : el('span', b.parent_hash, 'mono')],
+    ['Proposé par', addrLink(b.proposer)],
+    ['Racine d\\u2019état', el('span', b.state_root, 'mono')],
+    ['Frais de base', amount(b.base_fee) + ' RGC'],
+    ['Tour de vote', String(b.commit_round)],
+    ['Signatures', String(b.signers.length)],
+  ]));
+  v.appendChild(el('h2', 'Transactions (' + b.txs.length + ')'));
+  if (!b.txs.length) v.appendChild(el('div', 'Aucune transaction dans ce bloc.', 'msg'));
+  else {
+    const [wrap, body] = table(['Type', 'De', 'Vers', 'Montant', 'Hash']);
+    for (const tx of b.txs) {
+      const row = el('tr');
+      td(row, KINDS[tx.kind] || ('type ' + tx.kind));
+      td(row, addrLink(tx.from));
+      td(row, TO_KINDS.includes(tx.kind) ? addrLink(tx.to) : '—');
+      td(row, moved(tx));
+      td(row, short(tx.hash, 8), 'mono muted');
+      body.appendChild(row);
+    }
+    v.appendChild(wrap);
+  }
+  v.appendChild(el('h2', 'Validateurs qui ont signé'));
+  const [swrap, sbody] = table(['Adresse']);
+  for (const s of b.signers) { const row = el('tr'); td(row, addrLink(s)); sbody.appendChild(row); }
+  v.appendChild(swrap);
+}
+
+// ---------------------------------------------------------------- address page
+async function addressView(addr) {
+  const v = $('view'); v.textContent = '';
+  v.appendChild(el('h2', 'Adresse'));
+  v.appendChild(el('p', addr, 'mono'));
+  let a;
+  try { a = await getJSON('/account/' + encodeURIComponent(addr)); } catch (e) {
+    v.appendChild(el('div', 'Adresse invalide : ' + e.message, 'msg')); return;
+  }
+  if (route !== 'adresse/' + addr) return;
+  const pairs = [
+    ['Solde', amount(a.balance) + ' RGC'],
+    ['Disponible', amount(a.spendable) + ' RGC'],
+    ['Bloqué (déblocage progressif)', amount(a.locked) + ' RGC'],
+    ['Dépôt (mise en jeu)', amount(a.deposit) + ' RGC'],
+    ['Au comité', a.in_committee ? 'oui · ' + a.votes + ' voix' : 'non'],
+    ['Ticket de minage cette époque', a.has_ticket ? 'oui' : 'non'],
+    ['Transactions envoyées', String(a.nonce)],
+  ];
+  for (const u of a.unbonding) {
+    pairs.push(['Retrait en attente', amount(u.amount) + ' RGC, rendu au bloc ' +
+                Number(u.release_height).toLocaleString('fr-FR')]);
+  }
+  if (a.excluded_until_epoch) pairs.push(['Écarté du comité', 'jusqu\\u2019à l\\u2019époque ' + a.excluded_until_epoch]);
+  if (a.jailed) pairs.push(['Sanction', 'dépôt confisqué (double vote)']);
+  v.appendChild(facts(pairs));
+  let hist;
+  try { hist = await getJSON('/history/' + encodeURIComponent(addr)); } catch (e) { return; }
+  if (route !== 'adresse/' + addr) return;
+  v.appendChild(el('h2', 'Dernières transactions'));
+  if (!hist.txs.length) { v.appendChild(el('div', 'Aucune transaction.', 'msg')); return; }
+  const [wrap, body] = table(['Bloc', 'Heure', 'Type', 'De', 'Vers', 'Montant']);
+  for (const t of hist.txs) {
+    const row = el('tr');
+    td(row, link('#/bloc/' + t.height, '#' + t.height.toLocaleString('fr-FR')));
+    td(row, new Date(t.timestamp_ms).toLocaleString('fr-FR'));
+    td(row, KINDS[t.kind] || ('type ' + t.kind));
+    td(row, t.from === addr ? 'cette adresse' : addrLink(t.from));
+    td(row, !t.to ? '—' : t.to === addr ? 'cette adresse' : addrLink(t.to));
+    td(row, moved(t));
+    body.appendChild(row);
+  }
+  v.appendChild(wrap);
+}
+
+// --------------------------------------------------------------------- routing
+function show() {
+  route = location.hash.replace(/^#\\/?/, '');
+  let m;
+  if ((m = route.match(/^bloc\\/(\\d+)$/))) blockView(Number(m[1]));
+  else if ((m = route.match(/^adresse\\/(RG[0-9a-fA-F]+)$/))) addressView(m[1]);
+  else { route = ''; homeView(); }
+  window.scrollTo(0, 0);
+}
+$('search').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const q = $('q').value.trim().replace(/\\s+/g, '').replace(/^#/, '');
+  if (/^\\d+$/.test(q)) location.hash = '#/bloc/' + Number(q);
+  else if (/^RG[0-9a-fA-F]+$/.test(q)) location.hash = '#/adresse/' + q;
+  else { $('q').value = ''; $('q').placeholder = 'Tape un numéro de bloc ou une adresse RG…'; }
+});
+window.addEventListener('hashchange', show);
+
+async function tick() {
+  try {
+    status = await getJSON('/status');
+    $('net').textContent = '— Explorateur · réseau ' + status.chain_id;
+    $('footer').textContent = 'Réseau ' + status.chain_id + ' · shard ' + (status.shard + 1) +
+      ' sur ' + status.shards + ' · genèse ' + status.genesis_hash;
+    const wanted = [];
+    for (let h = status.height; h > Math.max(0, status.height - KEEP); h--) if (!blocks.has(h)) wanted.push(h);
+    // A block that fails to load is fetched again at the next second.
+    const fresh = await Promise.all(wanted.map(h => getBlock(h).catch(() => null)));
+    for (const b of fresh) if (b) blocks.set(b.height, b);
+    for (const h of [...blocks.keys()]) if (h <= status.height - KEEP) blocks.delete(h);
+    const top = blocks.get(status.height);
+    if (top) lastStamp = top.timestamp_ms;
+    if (Date.now() - validatorsAt > 30000) {
+      validatorsAt = Date.now();
+      validators = await getJSON('/validators').catch(() => validators);
+    }
+    const age = lastStamp ? Math.max(0, Math.round((Date.now() - lastStamp) / 1000)) : null;
+    if (status.height > 0 && blocks.size === 0) setPill('blocs arrêtés par un filtre du navigateur', false);
+    else if (age !== null && age > 15) setPill('aucun nouveau bloc', false);
+    else setPill('en marche', true);
+    drawHome();
+  } catch (e) {
+    setPill('nœud injoignable', false);
+  }
+}
+show();
+tick();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>
+""".replace("__LOGO__", LOGO_DATA_URI)

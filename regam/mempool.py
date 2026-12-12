@@ -14,11 +14,13 @@ from .shard import shard_of
 from .state import mandate_backing
 from .upgrades import MANDATE_LOCK
 from . import nfts, tokens
-from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_MINT,
-                          NFT_TRANSFER, STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_KINDS,
-                          TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
+from .rsvm import contracts as rsvm
+from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CONTRACT_DEPLOY,
+                          CONTRACT_KINDS, NFT_BURN, NFT_KINDS,
+                          NFT_MINT, NFT_TRANSFER, STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE,
+                          TOKEN_KINDS, TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
                           Transaction, TxError)
-from .upgrades import TOKENS
+from .upgrades import CONTRACTS, TOKENS
 
 
 class MempoolError(Exception):
@@ -80,7 +82,8 @@ class Mempool:
         chain = self.chain
         p = chain.params
         try:
-            tx.check_static(p, chain.state.rule(TOKENS, chain.height + 1))
+            tx.check_static(p, chain.state.rule(TOKENS, chain.height + 1),
+                            chain.state.rule(CONTRACTS, chain.height + 1))
         except TxError as e:
             raise MempoolError(str(e)) from e
         if tx.chain_id != p.chain_id:
@@ -129,6 +132,21 @@ class Mempool:
                     raise MempoolError("insufficient token balance")
         if tx.kind in NFT_KINDS and tx.kind != COLLECTION_CREATE:
             self._check_piece(tx, sender, others)
+        if tx.kind in CONTRACT_KINDS:
+            # What apply_tx would refuse for sure is refused now, so a transaction
+            # that can never run does not sit in the queue: a call to an address
+            # without a contract (as of the last final block), or a fee that does
+            # not even buy the gas the transaction needs before its first instruction.
+            if tx.kind == CONTRACT_CALL and \
+                    chain.state.committed_record(rsvm.code_key(tx.to)) is None:
+                raise MempoolError("no contract at this address")
+            if tx.kind == CONTRACT_DEPLOY:
+                runtime = rsvm.parse_deploy(tx.payload)[1]
+                needed = rsvm.intrinsic_gas(tx.payload, True, len(runtime))
+            else:
+                needed = rsvm.intrinsic_gas(tx.payload, False)
+            if rsvm.gas_limit_of(tx.fee, chain.next_base_fee()) < needed:
+                raise MempoolError("the fee does not cover the gas of the transaction")
         if tx.kind == UNSTAKE and \
                 acc.stake < tx.amount + sum(t.amount for t in others if t.kind == UNSTAKE):
             raise MempoolError("insufficient deposit")
@@ -282,4 +300,6 @@ def _cost(tx: Transaction, created: int) -> int:
     creation fee of the next block (State.create_fee)."""
     if tx.kind in (TOKEN_CREATE, COLLECTION_CREATE):
         return tx.fee + created
-    return tx.fee + (tx.amount if tx.kind in (TRANSFER, STAKE) else 0)
+    # A contract transaction may spend its whole fee (block fee plus all its gas)
+    # and sends its amount along.
+    return tx.fee + (tx.amount if tx.kind in (TRANSFER, STAKE) or tx.kind in CONTRACT_KINDS else 0)

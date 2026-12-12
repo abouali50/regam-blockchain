@@ -1,0 +1,387 @@
+# REGAM Smart Virtual Machine (RSVM) — version 0
+
+Auteur : Aziz Mernissi — décisions du 11 décembre 2026.
+
+La RSVM est la machine virtuelle qui exécute les contrats intelligents sur REGAM
+Blockchain. Un contrat est un programme inscrit dans l'état de la chaîne ; chaque nœud
+l'exécute de la même manière, instruction par instruction, et en tire le même résultat.
+Cette version 0, en Python, est **l'implémentation de référence** : elle fixe le jeu
+d'instructions, le prix de chaque opération, la forme du stockage et les règles d'un
+appel. La version 1, en Rust, devra donner exactement les mêmes résultats sur les mêmes
+programmes ; la version Python restera son juge.
+
+## Ce qui est décidé
+
+| Point | Décision |
+|---|---|
+| Nom | REGAM Smart Virtual Machine, abrégée RSVM |
+| Version 0 | Python, dans le dépôt (`regam/rsvm/`), avec tests ; sert de référence |
+| Version 1 | Rust, pour les validateurs, quand le design est stable ; mêmes résultats que la v0 |
+| Mainnet | **jamais** avant une longue période sur un réseau de test ; la règle `CONTRACTS` n'a pas de hauteur sur le mainnet (`upgrades.py`) |
+| Post-quantique | l'instruction `PQVERIFY` vérifie une signature ML-DSA-65 (FIPS 204), celle de la chaîne |
+| Réentrance | interdite par construction : un contrat en cours d'exécution ne peut pas être rappelé |
+| Nombres | entiers non signés de 256 bits, jamais de virgule flottante |
+| Gas | 1 unité de gas = 1 nano-REGAM ; au plus 2 000 000 de gas par transaction, 8 000 000 par bloc (v0) |
+
+## Pourquoi une machine à nous
+
+L'EVM d'Ethereum (reprise par BNB Chain) a dix ans. Sa force est son écosystème, pas sa
+conception : elle hache avec Keccak, ses jetons sont des contrats que chaque auteur
+réécrit, la réentrance y est possible et a coûté des centaines de millions, et rien n'y est
+post-quantique. La RSVM garde ce qui est bon (pile, mémoire, stockage, gas, numérotation
+des instructions là où le sens est le même, pour que tout développeur EVM s'y retrouve) et
+change ce qui doit l'être :
+
+- **Pas de réentrance.** Un appel vers un contrat déjà sur la pile d'appels répond 0, sans
+  rien faire. L'attaque de The DAO (2016) est impossible, au lieu d'être laissée à la
+  vigilance de chaque auteur.
+- **Payer n'est pas appeler.** `TRANSFER` envoie des REGAM sans exécuter de code chez le
+  destinataire.
+- **Les jetons natifs sont dans la machine.** `TOKENBAL` et `TOKENSEND` lisent et déplacent
+  les jetons de REGAM (`docs/JETONS.md`) ; un contrat n'a pas à réinventer un jeton.
+- **Post-quantique.** `PQVERIFY` vérifie une signature ML-DSA-65 : portefeuilles à
+  plusieurs signatures, ordres délégués, preuves de consentement, sans courbe elliptique.
+- **Hachage de la chaîne.** `HASH` est BLAKE2b-256, comme partout dans REGAM.
+- **Déterminisme strict.** Entiers seulement, pas d'heure réelle (seul l'horodatage du
+  bloc), pas de hasard, pas de réseau, pas de fichiers.
+
+## Architecture
+
+```
+regam/rsvm/
+  opcodes.py     le jeu d'instructions et le gas de chacune
+  machine.py     l'interpréteur : cadre d'exécution, pile, mémoire, appels
+  host.py        ce que la machine voit de la chaîne (soldes, enregistrements, code),
+                 avec le journal qui annule un appel qui échoue
+  contracts.py   les contrats comme transactions : déploiement, appel, gas et frais
+  assembler.py   texte → bytecode (.rasm) et bytecode → texte
+```
+
+Une transaction de contrat crée un **hôte** au-dessus de l'état de la chaîne. Tout ce que
+le contrat écrit va dans une surcouche, avec un journal : un appel qui échoue ou qui
+`REVERT` reprend ses propres écritures et rien d'autre ; seule une transaction qui se
+termine bien est écrite dans l'état, en une fois. Avant cela, l'état n'a pas bougé : la
+règle de `apply_tx` (une transaction refusée ne touche à rien) reste vraie.
+
+### Le cadre d'exécution
+
+| Élément | Règle |
+|---|---|
+| Mot | entier non signé de 256 bits ; une adresse, un hachage, une clé de stockage tiennent dans un mot |
+| Pile | 1 024 mots au plus ; `DUP1..16`, `SWAP1..16` |
+| Mémoire | octets, agrandie par mots de 32 octets ; l'agrandissement se paie (3 gas par mot, plus une part quadratique) |
+| Stockage | clé de 32 octets → valeur de 32 octets, par contrat ; une valeur nulle ne laisse aucun enregistrement |
+| Code | 24 576 octets au plus ; un saut ne peut atterrir que sur un `JUMPDEST` |
+| Profondeur d'appel | 64 |
+| Données d'appel | 4 096 octets au plus |
+
+### Le stockage dans l'état
+
+Le code et le stockage d'un contrat sont des enregistrements de l'état, dans le même arbre
+de Merkle que les comptes et les jetons natifs, donc engagés dans la racine d'état de chaque
+bloc :
+
+| Enregistrement | Clé |
+|---|---|
+| code | `h("regam/rsvm-code", contrat)` |
+| case de stockage | `h("regam/rsvm-st", contrat ‖ clé)` |
+
+L'adresse d'un contrat est `h("regam/contract", déployeur ‖ nonce)` : unique, impossible à
+choisir, et jamais confondue avec l'adresse d'une clé (autre étiquette de domaine).
+
+## Les instructions
+
+Numérotation de l'EVM là où le sens est identique ; les instructions propres à REGAM ont des
+numéros que l'EVM n'utilise pas.
+
+| Code | Nom | Pile (dépile → empile) | Gas | Sens |
+|---|---|---|---|---|
+| 00 | STOP | | 0 | fin normale, sans retour |
+| 01 | ADD | a b → a+b | 3 | modulo 2²⁵⁶ |
+| 02 | MUL | a b → a×b | 5 | |
+| 03 | SUB | a b → a−b | 3 | |
+| 04 | DIV | a b → a÷b | 5 | 0 si b = 0 |
+| 06 | MOD | a b → a mod b | 5 | 0 si b = 0 |
+| 08 | ADDMOD | a b m → (a+b) mod m | 8 | |
+| 09 | MULMOD | a b m → (a×b) mod m | 8 | |
+| 0A | EXP | a e → aᵉ | 10 + 50/octet de e | |
+| 10 | LT | a b → a<b | 3 | |
+| 11 | GT | a b → a>b | 3 | |
+| 14 | EQ | a b → a=b | 3 | |
+| 15 | ISZERO | a → a=0 | 3 | |
+| 16 | AND | a b → a∧b | 3 | |
+| 17 | OR | a b → a∨b | 3 | |
+| 18 | XOR | a b → a⊕b | 3 | |
+| 19 | NOT | a → ¬a | 3 | |
+| 1A | BYTE | i x → octet i de x | 3 | compté depuis la gauche |
+| 1B | SHL | s x → x≪s | 3 | |
+| 1C | SHR | s x → x≫s | 3 | |
+| 20 | HASH | off len → h | 30 + 6/mot | **BLAKE2b-256** de la mémoire |
+| 30 | ADDRESS | → adresse du contrat | 2 | |
+| 31 | BALANCE | a → solde de a | 400 | en nano-REGAM |
+| 32 | ORIGIN | → expéditeur de la transaction | 2 | |
+| 33 | CALLER | → appelant | 2 | |
+| 34 | CALLVALUE | → REGAM reçus | 2 | |
+| 35 | CALLDATALOAD | i → mot i des données | 3 | complété de zéros |
+| 36 | CALLDATASIZE | → taille des données | 2 | |
+| 37 | CALLDATACOPY | dst src len → | 3 + 3/mot | |
+| 38 | CODESIZE | → taille du code | 2 | |
+| 39 | CODECOPY | dst src len → | 3 + 3/mot | |
+| 3D | RETURNDATASIZE | → taille du dernier retour | 2 | |
+| 3E | RETURNDATACOPY | dst src len → | 3 + 3/mot | |
+| 42 | TIMESTAMP | → horodatage du bloc (ms) | 2 | |
+| 43 | HEIGHT | → hauteur du bloc | 2 | |
+| 44 | EPOCH | → époque du bloc | 2 | **REGAM** |
+| 46 | CHAINID | → identifiant de chaîne | 2 | |
+| 47 | SELFBALANCE | → solde du contrat | 5 | |
+| 50 | POP | a → | 2 | |
+| 51 | MLOAD | off → mot | 3 | |
+| 52 | MSTORE | off x → | 3 | |
+| 53 | MSTORE8 | off x → | 3 | |
+| 54 | SLOAD | clé → valeur | 200 | |
+| 55 | SSTORE | clé valeur → | 20 000 (nouvelle case) / 5 000 (changement) / 200 (inchangée) | |
+| 56 | JUMP | dest → | 8 | |
+| 57 | JUMPI | dest cond → | 10 | |
+| 58 | PC | → position | 2 | |
+| 59 | MSIZE | → taille mémoire | 2 | |
+| 5A | GAS | → gas restant | 2 | |
+| 5B | JUMPDEST | | 1 | |
+| 60–7F | PUSH1–PUSH32 | → constante | 3 | |
+| 80–8F | DUP1–DUP16 | | 3 | |
+| 90–9F | SWAP1–SWAP16 | | 3 | |
+| A0–A4 | LOG0–LOG4 | off len [sujets] → | 375 + 375/sujet + 8/octet | événement |
+| B0 | TRANSFER | à montant → 1/0 | 9 000 | **REGAM** : paie sans exécuter de code |
+| B1 | PQVERIFY | pub_off pub_len msg_off msg_len sig_off sig_len → 1/0 | 50 000 | **REGAM** : ML-DSA-65 |
+| B2 | TOKENBAL | jeton détenteur → solde | 400 | **REGAM** : jeton natif |
+| B3 | TOKENSEND | jeton à montant → 1/0 | 10 000 | **REGAM** : jeton natif du contrat |
+| F1 | CALL | gas à valeur in_off in_len out_off out_len → 1/0 | 700 (+ 9 000 avec valeur) | réentrance refusée |
+| F3 | RETURN | off len → | 0 | |
+| FD | REVERT | off len → | 0 | annule, rend le gas restant |
+
+Une faute (pile vide, saut invalide, instruction inconnue, mémoire hors limites, gas
+épuisé) arrête le cadre et **consomme tout son gas** ; un `REVERT` annule le cadre et
+**garde le gas non utilisé**. Dans les deux cas la transaction est incluse et payée : seul ce
+qu'elle a tenté est annulé.
+
+Pour `CALL`, le gas transmis est **exactement** `min(gas demandé, g − g ÷ 64)` où `g` est
+le gas restant après le prix du `CALL` lui-même et de l'agrandissement de la mémoire, et `÷`
+la division entière (arrondie vers le bas). Exemple : avec `g = 9 276`, l'appelant transmet
+au plus `9 276 − 144 = 9 132`, et non `⌊63 × 9 276 ÷ 64⌋ = 9 131`. Cette formule est
+normative : la version Rust doit la reproduire telle quelle, et la changer serait un
+changement de consensus. L'appelant garde ainsi toujours de quoi finir. Appeler une adresse
+sans code transfère simplement la valeur.
+
+## Les contrats comme transactions
+
+Deux nouveaux genres de transactions, qui n'existent que là où la règle `CONTRACTS` est
+active (`upgrades.py`) :
+
+| Genre | `to` | `amount` | `payload` |
+|---|---|---|---|
+| `CONTRACT_DEPLOY` (15) | adresse zéro | dotation créditée au contrat | code d'init ‖ code du contrat ‖ arguments, chacun précédé de sa longueur |
+| `CONTRACT_CALL` (16) | le contrat | REGAM envoyés avec l'appel | données d'appel |
+
+Le **code d'init** s'exécute une fois, au déploiement, avec les arguments comme données
+d'appel : il peut écrire le stockage initial. Le **code du contrat** est ce qui est
+enregistré et répondra ensuite aux appels. S'il n'y a pas d'init, le contrat est enregistré
+tel quel. Si l'init échoue ou annule, rien n'est enregistré ; la transaction est quand même
+incluse et son gas payé.
+
+**Taille réellement déployable en v0.** Le code enregistré peut faire 24 576 octets au plus
+(limite de l'état), mais le gas de départ d'un déploiement est `21 000 + 32 000 + 16 × octets
+de payload + 200 × octets de code`, et une transaction ne peut pas dépasser 2 000 000 de gas :
+sans init ni arguments, le plus grand code déployable est donc de **9 013 octets**
+(`MAX_DEPLOYABLE_CODE_V0`). Un déploiement qui ne pourrait jamais payer son gas de départ est
+refusé avant d'être signé (`contract_deploy`), puis par `check_static` s'il arrivait quand
+même. La version Rust, avec un plafond de gas par transaction plus haut, rendra le reste de
+la limite accessible sans changer aucun prix.
+
+### Gas et frais
+
+REGAM a des frais fixes par transaction ; un contrat y ajoute le gas qu'il consomme, à
+**1 nano-REGAM le gas** (un million de gas = 0,001 RGC). Le champ `fee` d'une transaction
+signifie déjà « le plus que j'accepte de payer » : rien ne change de forme.
+
+```
+gas autorisé = (fee − frais du bloc) ÷ prix du gas, au plus 2 000 000
+payé         = frais du bloc + gas utilisé × prix du gas   (jamais plus)
+```
+
+Le gas non utilisé ne coûte rien. La même part du total est détruite que pour n'importe
+quels frais (50 % jusqu'à l'année 10). Un bloc n'accepte pas plus de 8 000 000 de gas de
+contrats (v0, pour que cette référence en Python tienne dans 2 secondes ; la v1 Rust
+relèvera ces plafonds).
+
+Gas payé avant la première instruction : 21 000 + 16 par octet de payload ; un déploiement
+ajoute 32 000 + 200 par octet de code enregistré.
+
+### Ce qui est refusé avant d'exécuter
+
+Comme pour toute transaction, tout ce qui peut être refusé l'est **avant** que quoi que ce
+soit bouge : mauvais nonce, frais sous les frais du bloc, gas autorisé sous le gas de
+départ, solde insuffisant pour `frais + gas autorisé + montant`, appel d'une adresse sans
+contrat, bloc sans gas restant, payload trop grand. Une fois le code lancé, la transaction
+est incluse quoi qu'il fasse.
+
+### Reçus
+
+Chaque transaction de contrat produit un reçu : succès ou non, gas utilisé, données de
+retour, erreur, événements (`LOG`), adresse du contrat créé. Le nœud garde les 20 000
+derniers pour l'API (`GET /receipt/<hash>`).
+
+Les données de retour conservées dans un reçu sont **tronquées à 4 096 octets** ; le reçu
+porte aussi `output_size` (la taille complète), `output_truncated` et `output_hash`
+(BLAKE2b-256 de la totalité), rien n'est donc perdu pour la vérification.
+
+Chaque reçu a une **forme canonique** (`Receipt.encode()`) : hachage de la transaction,
+succès, gas utilisé, hachage et taille des données de retour, contrat créé, événements
+(adresse, sujets, données). Le texte d'erreur n'en fait pas partie (c'est un message pour les
+humains). `receipts_root()` calcule la racine de Merkle des reçus d'un bloc, dans l'ordre du
+bloc. En version 0, cette racine est calculée par chaque nœud mais **pas encore écrite dans
+l'en-tête** : l'y mettre change la forme des blocs, ce sera une règle avec une hauteur
+d'activation (v0.1). Jusque-là, deux implémentations peuvent en théorie donner le même état et
+des reçus différents (par exemple un événement en plus) sans que le consensus le voie ; les
+vecteurs de référence des tests (`test_vecteurs_de_reference_*`) servent précisément à
+comparer les reçus complets, pas seulement l'état.
+
+### Ordonnancement
+
+Un contrat peut lire ou écrire n'importe quel compte : dans l'ordonnancement par vagues
+(`executor.py`), une transaction de contrat est une **barrière**, exécutée après tout ce
+qui la précède et avant tout ce qui la suit. Les contrats ne sont pas disponibles sur un
+réseau à plusieurs shards (comme les jetons natifs).
+
+## Essayer
+
+Un programme s'écrit en assembleur `.rasm` : une instruction par ligne, `;` pour un
+commentaire, `PUSH <nombre>` choisit la taille, `etiquette:` pose un `JUMPDEST`,
+`PUSH @etiquette` en donne l'adresse.
+
+```
+; compteur : la case 0 augmente de 1 à chaque appel et renvoie sa valeur
+PUSH 0
+SLOAD
+PUSH 1
+ADD
+PUSH 0
+SSTORE
+PUSH 0
+SLOAD
+PUSH 0
+MSTORE
+PUSH 32
+PUSH 0
+RETURN
+```
+
+Deux exemples complets sont dans `docs/exemples-rsvm/` : `compteur.rasm`, et un **coffre**
+(`coffre-init.rasm` + `coffre.rasm`) où tout le monde peut déposer des REGAM et où seul le
+propriétaire, fixé par le code d'init, peut retirer. Les tests les assemblent et les font
+tourner, ils restent donc toujours justes.
+
+Sans réseau, dans un bac à sable :
+
+```
+regam rsvm-assemble --source compteur.rasm
+regam rsvm-run --code compteur.rasm --gas 100000
+```
+
+Sur un réseau où la règle `CONTRACTS` est active (tout réseau créé par `regam init` ; le
+mainnet ne l'est pas) :
+
+```
+regam contract-deploy --rpc http://127.0.0.1:8545 --key ma-cle.json --runtime compteur.rasm --gas 300000
+regam contract-call   --rpc http://127.0.0.1:8545 --key ma-cle.json --to RG… --gas 100000
+regam contract        --rpc http://127.0.0.1:8545 --address RG… --call ""
+```
+
+### Un testnet RSVM sur un serveur
+
+`deploy/testnet-rsvm.sh` installe sur un serveur Linux (root, systemd) un réseau d'essai de
+4 validateurs avec les contrats actifs, et y déploie les deux exemples. Il vit entièrement à
+côté du mainnet et ne le touche pas : code dans `/opt/regam-rsvm`, données dans
+`/var/lib/regam-rsvm`, services `rsvm-node@1…4`, ports 27600 à 27607, commande `rsvm`. Il
+refuse de tourner depuis `/opt/regam`.
+
+```
+git clone -b fonction/rsvm-v0 https://github.com/abouali50/regam-blockchain /opt/regam-rsvm
+bash /opt/regam-rsvm/deploy/testnet-rsvm.sh
+```
+
+Ensuite : `rsvm status`, `rsvm contract --address RG… --call ""`,
+`rsvm contract-call --key /var/lib/regam-rsvm/faucet.json --to RG… --gas 100000`.
+Relancer le script après un `git pull` met le code à jour en gardant la chaîne d'essai ;
+`RSVM_RESET=1` devant repart d'une nouvelle genèse.
+
+API : `GET /contract/<adresse>`, `GET /contract/<adresse>/code`,
+`GET /contract/<adresse>/storage/<clé>`, `GET /receipt/<hash>`,
+`POST /contract/call {"to": "RG…", "data": "<hex>"}` (exécution en lecture seule, rien n'est
+écrit, aucuns frais). `GET /status` dit si les contrats existent sur le réseau (`"contracts"`).
+
+**Contexte d'une exécution en lecture seule.** L'appel est imaginé dans le **bloc suivant** :
+`HEIGHT` = hauteur du dernier bloc + 1, `EPOCH` = l'époque de cette hauteur, `TIMESTAMP` =
+horodatage du dernier bloc + intervalle minimal entre deux blocs. La réponse le dit
+(`context`). Un contrat qui dépend de l'heure exacte peut donc répondre autrement dans sa
+vraie transaction : c'est inhérent à toute simulation.
+
+**Gas d'une exécution en lecture seule.** La réponse sépare `gas_used` (ce que la machine a
+consommé), `gas_intrinsic` (ce qu'une transaction paie avant la première instruction :
+21 000 + 16 par octet de données) et `gas_total`, leur somme : c'est `gas_total` qu'il faut
+autoriser pour la vraie transaction. Le premier appel du compteur coûte 20 430 dans la
+machine et 41 430 en transaction.
+
+**Vérifier une signature post-quantique dans un contrat.** Une clé publique ML-DSA-65 fait
+1 953 octets et une signature 3 309 : les deux ne tiennent pas dans les 4 096 octets de données
+d'appel. La disposition réaliste est de **mettre la clé publique dans le code du contrat**
+(après les instructions, lue par `CODECOPY`) et d'envoyer message et signature en données
+d'appel (test `test_pqverify_dans_une_vraie_transaction`).
+
+En Python :
+
+```python
+from regam.rsvm import assemble, Machine, MemoryHost, Message
+
+host = MemoryHost()
+host.set_code(b"\x01" * 32, assemble(open("compteur.rasm").read()))
+host.flush()
+r = Machine(host).call(Message(b"\x02" * 32, b"\x01" * 32, 0, b"", 100_000))
+print(r.success, int.from_bytes(r.output, "big"), 100_000 - r.gas_left)
+```
+
+## Tests
+
+`tests/test_rsvm.py` couvre chaque instruction, le gas, la mémoire, le stockage, les appels
+(formule exacte du gas transmis), le refus de la réentrance, `TRANSFER`, `PQVERIFY` avec une
+vraie signature ML-DSA-65 (dans la machine et dans une vraie transaction), les jetons natifs,
+l'assembleur, des **vecteurs de référence** (programmes fixes → sorties, gas, enregistrements,
+reçu canonique et racine d'état fixés, l'oracle de la version Rust), puis les contrats comme
+transactions (frais,
+remboursement du gas, init, échecs, refus avant exécution, limite de gas du bloc, barrière
+d'ordonnancement, bloc rejoué à l'identique par deux nœuds, réseau local de 4 validateurs).
+`tests/test_rsvm_reseau.py` déploie et appelle un contrat sur un vrai réseau local par la
+ligne de commande et l'API.
+
+## Feuille de route
+
+| Étape | Contenu |
+|---|---|
+| v0 (faite) | machine, hôte, transactions, assembleur, API, ligne de commande, tests |
+| v0.1 | racine des reçus (`receipts_root`, déjà calculée) écrite dans l'en-tête de bloc, par une règle avec hauteur d'activation ; événements dans l'explorateur et l'historique ; mesures de performance réelles avant de retoucher les plafonds de gas ; arithmétique signée si un besoin réel apparaît |
+| v0.2 | un langage de haut niveau simple (REGAM Script) compilé vers le bytecode RSVM, avec un vérificateur de types ; outillage portefeuille (appeler un contrat depuis le portefeuille web) |
+| réseau de test | ouverture des contrats sur un testnet public pendant plusieurs mois ; aucune hauteur sur le mainnet avant la fin de cette période et une relecture complète du code |
+| v1 | réécriture de la machine en Rust pour les validateurs ; la v0 Python reste l'oracle : mêmes programmes, mêmes résultats, mêmes reçus ; plafonds de gas relevés |
+
+## Limites de la version 0
+
+- Les reçus et événements ne sont pas engagés dans l'en-tête de bloc : deux nœuds qui
+  divergent seulement sur un reçu (un événement, des données de retour) ne le voient pas par
+  le consensus. Une divergence de gas, elle, change les soldes et donc la racine d'état. La
+  racine des reçus est déjà calculée et attend sa règle d'activation.
+- Les plafonds de gas (2 M par transaction, 8 M par bloc) sont un objectif de performance
+  (un bloc en 2 secondes en Python), pas encore une mesure : à vérifier en charge sur le
+  testnet avant toute activation.
+- Le code réellement déployable en v0 est de 9 013 octets au plus (voir plus haut).
+- Pas de création de contrat par un contrat (`CREATE`), pas d'appel délégué
+  (`DELEGATECALL`), pas d'arithmétique signée : volontairement, pour une surface minimale.
+- La vérification de la machine est faite par les tests et la relecture, pas encore par une
+  preuve formelle.

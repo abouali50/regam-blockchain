@@ -11,7 +11,13 @@
   GET  /portefeuille           the wallet page (keys made and kept in the browser)
   GET  /block/<height>         block header, transaction ids, finality signatures
   GET  /peers                  connected peers, known addresses, banned addresses (counts)
+  GET  /contract/<address>              a smart contract: size and hash of its code, balance
+  GET  /contract/<address>/code         its bytecode (hex)
+  GET  /contract/<address>/storage/<k>  one 32-byte storage slot (k: 64 hex characters)
+  GET  /receipt/<tx hash>               what a recent contract transaction did
   POST /tx  {"tx": "<hex>"}    submit a signed transaction
+  POST /contract/call {"to": "RG…", "data": "<hex>", "from": "RG…", "amount": "0", "gas": 2000000}
+                               run a contract without a transaction (nothing is written)
 
 Each client address is rate limited (HTTP 429 beyond it). Behind a reverse proxy on
 the same machine (Caddy), the client is the last address of X-Forwarded-For.
@@ -35,12 +41,13 @@ import os
 
 from .block import Block, Commit
 from .config import block_reward, epoch_of
-from .crypto import ZERO_ADDR, format_address, parse_address
+from .crypto import ZERO_ADDR, format_address, h, parse_address
 from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from . import nfts, tokens
-from .upgrades import TOKENS
+from .upgrades import CONTRACTS, TOKENS
+from . import rsvm
 from .transaction import (COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_TRANSFER, TICKET, TOKEN_CREATE,
                           TOKEN_KINDS, Transaction, TxError)
 from .wallet_page import WALLET_HEADERS, wallet_page
@@ -55,6 +62,9 @@ TX_RATE, TX_BURST = 10, 50          # transactions per second and per client
 # A public gateway: one transaction per second and per client, small bodies only.
 PUBLIC_TX_RATE, PUBLIC_TX_BURST = 1, 5
 HISTORY_PAGE = 50
+# Gas of a read-only contract call (POST /contract/call): it runs in the node's own
+# loop, so it stays short; a public gateway allows less. Counted at the transaction rate.
+SIMULATE_GAS, PUBLIC_SIMULATE_GAS = 500_000, 150_000
 ASSETS_PAGE = 100                     # tokens, and pieces, listed for one address
 HISTORY_CACHE_BYTES = 32 << 20        # blocks kept decoded for the history pages, in bytes
 WRITE_TIMEOUT = 10.0                  # a client that does not read its answer is dropped
@@ -240,6 +250,8 @@ class RpcServer:
                 "chain_id": p.chain_id,
                 # Do native tokens and collections exist in the next block? (upgrades.py)
                 "tokens": chain.state.rule(TOKENS, chain.height + 1),
+                # Do smart contracts (rsvm/) exist in the next block? (upgrades.py)
+                "contracts": chain.state.rule(CONTRACTS, chain.height + 1),
                 "create_fee": chain.state.create_fee(chain.height + 1),
                 "shard": chain.shard_id,
                 "shards": p.shard_count,
@@ -303,6 +315,70 @@ class RpcServer:
             holder = parse_address(parts[2])
             return 200, {"token": info, "address": parts[2],
                          "balance": str(tokens.balance_of(chain.state, tid, holder, committed=True))}
+        if method == "GET" and len(parts) in (2, 3, 4) and parts[0] == "contract":
+            addr = parse_address(parts[1])
+            code = chain.state.committed_record(rsvm.code_key(addr))
+            if code is None:
+                return 404, {"error": "no contract at this address"}
+            if len(parts) == 2:
+                return 200, {"address": parts[1], "code_size": len(code),
+                             "code_hash": h(b"regam/rsvm-hash", code).hex(),
+                             "balance": str(chain.state.committed(addr).balance)}
+            if parts[2] == "code" and len(parts) == 3:
+                return 200, {"address": parts[1], "code": code.hex()}
+            if parts[2] == "storage" and len(parts) == 4:
+                try:
+                    key = bytes.fromhex(parts[3])
+                except ValueError:
+                    key = b""
+                if len(key) != 32:
+                    return 400, {"error": "a storage key is 64 hex characters"}
+                value = chain.state.committed_record(rsvm.storage_key(addr, key)) or bytes(32)
+                return 200, {"address": parts[1], "key": key.hex(), "value": value.hex()}
+            return 404, {"error": "unknown route"}
+        if method == "GET" and len(parts) == 2 and parts[0] == "receipt":
+            try:
+                found = chain.receipts_rsvm.get(bytes.fromhex(parts[1]))
+            except ValueError:
+                found = None
+            if found is None:
+                return 404, {"error": "no receipt for this transaction (unknown, or too old)"}
+            height, receipt = found
+            return 200, {"height": height, **receipt.to_json()}
+        if method == "POST" and parts == ["contract", "call"]:
+            # A read-only run against the latest state: nothing is written, no fee.
+            # The call is imagined in the next block: its height, its epoch, and the
+            # earliest time that block may carry (the chain's minimum block interval).
+            req = json.loads(body)
+            to = parse_address(req["to"])
+            data = bytes.fromhex(req.get("data", "") or "")
+            sender = parse_address(req["from"]) if req.get("from") else ZERO_ADDR
+            amount = int(req.get("amount", 0) or 0)
+            most = PUBLIC_SIMULATE_GAS if self.public else SIMULATE_GAS
+            gas = min(int(req.get("gas", most) or most), most)
+            if len(data) > rsvm.MAX_CALLDATA or amount < 0 or gas < 0:
+                return 400, {"error": "bad call"}
+            if chain.state.committed_record(rsvm.code_key(to)) is None:
+                return 404, {"error": "no contract at this address"}
+            height = chain.height + 1
+            result, logs = rsvm.simulate(chain.state, sender, to, data, amount, gas, height,
+                                         chain.tip.timestamp_ms + chain.params.block_time_ms,
+                                         epoch_of(chain.params, height))
+            execution = gas - result.gas_left
+            intrinsic = rsvm.intrinsic_gas(data, False)
+            return 200, {
+                "success": result.success, "output": result.output[:rsvm.MAX_OUTPUT].hex(),
+                "output_size": len(result.output),
+                "output_truncated": len(result.output) > rsvm.MAX_OUTPUT, "error": result.error,
+                # What the machine used, what a transaction adds before the first
+                # instruction, and the two together: the gas to allow for a real call.
+                "gas_used": execution, "gas_intrinsic": intrinsic,
+                "gas_total": execution + intrinsic, "gas_limit": gas,
+                "context": {"height": height, "epoch": epoch_of(chain.params, height)},
+                "logs": [{"address": format_address(lg.address),
+                          "topics": [t.hex() for t in lg.topics], "data": lg.data.hex()}
+                         for lg in logs],
+            }
         if method == "GET" and len(parts) == 2 and parts[0] == "assets":
             # What the address holds now. The index only says where to look (what it
             # ever received); balances and owners are read from the state.

@@ -30,6 +30,11 @@ Rules:
                 collections of unique pieces (nfts.py), exist from this height. Before it they are unknown
                 transactions, refused exactly as they were before this rule existed.
 
+  CONTRACTS     Smart contracts run by the REGAM Smart Virtual Machine (rsvm/):
+                the transactions CONTRACT_DEPLOY and CONTRACT_CALL exist from this
+                height. Not scheduled on the mainnet: the machine must first live
+                for months on a test network (decided 11 December 2026).
+
 A rule that a listed network does not name is NOT active on it (NEVER): a running
 network takes a new rule only at a height written here, never by default.
 
@@ -44,8 +49,9 @@ from __future__ import annotations
 
 MANDATE_LOCK = "mandate_lock"
 TOKENS = "tokens"
+CONTRACTS = "contracts"
 
-RULES = (MANDATE_LOCK, TOKENS)
+RULES = (MANDATE_LOCK, TOKENS, CONTRACTS)
 NEVER = 1 << 62
 
 # "<genesis hash, hex>": {rule: first height where it applies}
@@ -61,6 +67,9 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         # 167: all four validators must run this version before then. Decided by
         # Aziz Mernissi on 10 December 2026, after the replay of blocks 1 to 208 251.
         TOKENS: 300_601,
+        # CONTRACTS (docs/RSVM.md) is deliberately absent: never on the mainnet
+        # until the RSVM has run on a test network long enough and a height is
+        # chosen here.
     },
 }
 
