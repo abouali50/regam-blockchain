@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
 from .block import PRECOMMIT, Block, Commit, Evidence, Header, Vote
+from .codec import CodecError
 from .config import CHAIN_FORMAT, MAX_SHARDS, Params, epoch_of, is_epoch_start
 from .consensus import ConsensusError, is_equivocation, quorum, verify_commit
 from .crypto import (ALGORITHMS, EMPTY_ROOT, PUB_LEN, ZERO_ADDR, address_from_pub, format_address, h,
@@ -16,7 +17,7 @@ from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
 from .upgrades import CONTRACTS, MANDATE_LOCK, TOKENS, activation_heights, create_fees
-from . import nfts, tokens
+from . import checkpoint, nfts, tokens
 from .rsvm import contracts as rsvm
 from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
                           Transaction, TxError)
@@ -202,7 +203,7 @@ class Blockchain:
     their blocks are final); a network with a single shard needs none."""
 
     def __init__(self, genesis: Genesis, store=None, shard_id: int = 0,
-                 cross: CrossShard | None = None) -> None:
+                 cross: CrossShard | None = None, checkpoint_path: str | None = None) -> None:
         self.params = genesis.params
         self.shard_id = shard_id
         self.cross = cross
@@ -236,13 +237,84 @@ class Blockchain:
         self.tip_votes: dict[bytes, Vote] = {}
         self.tip_round = 0
         self._refresh_validators()
+        # Fast restart (checkpoint.py): a picture of the state at a final block, so
+        # that only the blocks after it are replayed. Never trusted on its own: it
+        # is checked against the blocks on disk, or ignored.
+        self.checkpoint_path = checkpoint_path
+        self.resumed_at = 0                 # height the picture stood at, 0 if none was used
+        self.resume_note = ""               # why a picture was not used, for the log
+        first = self._resume() + 1 if checkpoint_path else 1
         self._replaying = True
         try:
-            for height in range(1, self.store.height() + 1):   # replay and re-verify
+            for height in range(first, self.store.height() + 1):   # replay and re-verify
                 raw_block, raw_commit = self.store.get(height)
                 self.commit_block(Block.decode(raw_block), Commit.decode(raw_commit), persist=False)
         finally:
             self._replaying = False
+
+    # ------------------------------------------------------------- fast restart
+    def _resume(self) -> int:
+        """Load the picture at checkpoint_path if it describes exactly a final block
+        of this chain; returns its height, or 0 when there is no usable picture
+        (the chain then starts from the genesis, as it always did)."""
+        try:
+            pic = checkpoint.read(self.checkpoint_path)
+        except checkpoint.CheckpointError as e:
+            self.resume_note = f"point de reprise ignoré : {e}"
+            return 0
+        if pic is None:
+            return 0
+        try:
+            height = pic["height"]
+            if pic["genesis_hash"] != self.genesis_hash or pic["shard_id"] != self.shard_id:
+                raise checkpoint.CheckpointError("il vient d'un autre réseau")
+            if not 1 <= height <= self.store.height():
+                raise checkpoint.CheckpointError(
+                    f"il est au bloc {height}, le disque s'arrête au bloc {self.store.height()}")
+            if self.store.indexed() < height:
+                # The history index lags: only a replay from the hole fills it.
+                raise checkpoint.CheckpointError("l'index des adresses est en retard sur lui")
+            raw_block, raw_commit = self.store.get(height)
+            block, commit = Block.decode(raw_block), Commit.decode(raw_commit)
+            if block.hash != pic["tip_hash"]:
+                raise checkpoint.CheckpointError(f"le bloc {height} sur le disque n'est pas celui qu'il décrit")
+            st = State(self.params, self.shard_id)
+            st.activations, st.create_fees = self.state.activations, self.state.create_fees
+            st.accounts, st.queue, st.records = pic["accounts"], pic["queue"], pic["records"]
+            for name in ("total_supply", "burned", "minted", "ticket_pool", "epoch_seed",
+                         "committee", "committee_votes", "committee_missed", "excluded_votes",
+                         "epoch", "tickets", "candidates", "exported", "imported", "outbox", "inbox"):
+                setattr(st, name, pic[name])
+            st._dirty, st._dirty_records = set(st.accounts), set(st.records)
+            if st.root() != block.header.state_root:
+                raise checkpoint.CheckpointError(
+                    f"sa racine d'état n'est pas celle de l'en-tête du bloc {height}")
+            votes = verify_commit(commit, block.hash, height, self.params.chain_id, self.shard_id,
+                                  pic["tip_validators"], pic["tip_pubkeys"])
+        except (checkpoint.CheckpointError, ConsensusError, CodecError, KeyError, ValueError) as e:
+            self.resume_note = f"point de reprise ignoré ({e}) : relecture complète"
+            return 0
+        self.state = st
+        self.tip = block.header
+        self.tip_validators, self.tip_pubkeys = pic["tip_validators"], pic["tip_pubkeys"]
+        self.tip_votes, self.tip_round = votes, commit.round
+        self.outgoing = dict(pic["outgoing"])
+        self._refresh_validators()
+        self.resumed_at = height
+        return height
+
+    def save_checkpoint(self) -> bool:
+        """Write the picture of the current (committed) state; False if the chain has
+        no checkpoint path, is in the middle of a block, or the write failed."""
+        if not self.checkpoint_path or self._pending is not None or self.height == 0:
+            return False
+        if self.store.indexed() < self.height:
+            return False
+        try:
+            checkpoint.write(self, self.checkpoint_path)
+        except (OSError, checkpoint.CheckpointError):
+            return False
+        return True
 
     # --------------------------------------------------------------------- views
     @property
@@ -602,3 +674,5 @@ class Blockchain:
                              self._assets_received(block))
         except Exception:
             pass   # the history index is only a convenience; the next start rebuilds it
+        if self.checkpoint_path and height % checkpoint.CHECKPOINT_EVERY == 0:
+            self.save_checkpoint()

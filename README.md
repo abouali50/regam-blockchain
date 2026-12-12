@@ -85,8 +85,9 @@ python -m regam balance RG…
 
 `init` écrit `genesis.json`, la clé du fonds communauté (`faucet.json`), celles des autres
 fonds (`fonds/`) et un dossier par nœud : `key.json` (identité du validateur), `node_key.json`
-(identité réseau), `config.json`. Chaque nœud y ajoute `chain.db` (blocs) et
-`sign_state.json` (ce qu'il a déjà signé). Sans `key.json`, un nœud est un observateur.
+(identité réseau), `config.json`. Chaque nœud y ajoute `chain.db` (blocs),
+`sign_state.json` (ce qu'il a déjà signé) et `reprise.ckpt` (le point de reprise, voir
+« Redémarrage »). Sans `key.json`, un nœud est un observateur.
 
 Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 RGC`.
 
@@ -550,7 +551,9 @@ regam/
   consensus.py    quorum des 2/3, choix du proposeur
   chain.py        genèse, construction / validation / validation finale des blocs
   mempool.py      transactions en attente
-  storage.py      stockage SQLite (bloc + certificat), relecture complète au démarrage
+  storage.py      stockage SQLite (bloc + certificat)
+  checkpoint.py   point de reprise : image de l'état à un bloc final, vérifiée contre
+                  l'en-tête de ce bloc, pour ne relire que la suite au démarrage
   node.py         un nœud : règles de vote, preuves de double vote, ticket du nœud,
                   reprise après un redémarrage
   driver.py       consensus sur réseau réel : tours, délais, rattrapage de tour
@@ -584,6 +587,20 @@ Redémarrage : avant qu'un vote quitte le nœud, ce vote est écrit sur disque
 muet : il répète ce qu'il avait signé, ce qui laisse le tour se terminer même si tous les
 validateurs redémarrent en même temps. Sans ces fichiers (disque perdu), un validateur
 risquerait un double vote : ils se sauvegardent avec la clé.
+
+Reprise rapide (`checkpoint.py`, décembre 2026) : toutes les 300 blocs et à l'arrêt propre,
+le nœud écrit `reprise.ckpt`, une image de l'état final (comptes, file de sortie des dépôts,
+jetons, pièces, contrats, compteurs) avec la hauteur et le hash du bloc où elle a été prise.
+Au démarrage, il la charge, reconstruit l'arbre de Merkle à partir d'elle et compare la racine
+obtenue à celle de l'en-tête du bloc correspondant sur le disque ; si tout concorde, seuls les
+blocs suivants sont relus (quelques secondes au lieu de la chaîne entière). À la moindre
+différence (fichier altéré, autre réseau, image en avance sur les blocs du disque, racine qui
+ne correspond pas, index des adresses en retard), l'image est ignorée et la chaîne est relue
+depuis la genèse comme avant : le fichier n'est jamais cru sur parole. Le journal du nœud dit
+ce qui s'est passé (« reprise rapide : état repris au bloc N » ou « point de reprise ignoré »).
+Les reçus de contrats et les mesures des blocs antérieurs à l'image ne sont pas reconstruits
+(ce sont des commodités de l'API, pas la chaîne). L'écriture est atomique (fichier temporaire
+puis renommage) : une coupure pendant l'écriture laisse l'image précédente intacte.
 
 Vie d'une époque : au premier bloc, la graine du puzzle devient le hash du dernier bloc de
 l'époque précédente, que personne ne peut connaître à l'avance → chaque identité résout son
@@ -665,8 +682,9 @@ qu'un réseau réel atteindra.
   s'exécutent l'une après l'autre ; le white paper prévoit un cœur en Rust ou en Go.
 - Le proposeur est connu un bloc à l'avance ; un proposeur qui publie deux blocs n'est pas
   encore puni ; une identité exclue ne peut pas revenir.
-- Redémarrage = relecture de toute la chaîne (pas d'instantanés d'état). La reprise après
-  l'arrêt de tous les validateurs est testée sur une seule machine, pas entre serveurs.
+- Redémarrage : reprise rapide depuis `reprise.ckpt` (voir « Redémarrage »), sinon relecture
+  de toute la chaîne. La reprise après l'arrêt de tous les validateurs est testée sur une
+  seule machine, pas entre serveurs.
 - **Shards : simulés seulement.** Le réseau réel tourne sur un seul shard ; voir la section
   « Shards » pour ce qui manque.
 - **Post-quantique (version 0.9), avec deux réserves** : les clés réseau des nœuds restent en

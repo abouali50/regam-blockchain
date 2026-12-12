@@ -52,14 +52,15 @@ class NodeService:
             # coins sent to another shard would never arrive.
             raise ValueError("this version runs several shards in the local simulator only")
         self.home = home
-        store = sign_path = None
+        store = sign_path = ckpt_path = None
         node_key = noise.generate_key()   # used as is when the node has no home directory
         if home:
             os.makedirs(home, exist_ok=True)
             store = SqliteStore(os.path.join(home, "chain.db"))
             sign_path = os.path.join(home, "sign_state.json")
+            ckpt_path = os.path.join(home, "reprise.ckpt")   # fast restart (checkpoint.py)
             node_key = load_or_create_node_key(os.path.join(home, "node_key.json"))
-        self.node = Node(genesis, keypair, store, name, sign_path)
+        self.node = Node(genesis, keypair, store, name, sign_path, checkpoint_path=ckpt_path)
         block_time = self.node.chain.params.block_time_ms / 1000
         self.timing = timing or Timing(block_interval=block_time)
         self.mine = mine and keypair is not None   # a node with an identity mines its ticket
@@ -106,6 +107,7 @@ class NodeService:
         await self.p2p.stop()
         with self.driver.block_execution():
             self.node.chain.drop_pending()
+        self.node.chain.save_checkpoint()   # the next start resumes from here
         self.node.chain.store.close()
 
     async def _tick(self) -> None:

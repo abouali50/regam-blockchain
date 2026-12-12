@@ -1065,6 +1065,7 @@ def run_node(home: str, genesis_path: str | None) -> None:
         print(time.strftime("%H:%M:%S"), msg, flush=True)
 
     async def serve() -> None:
+        started = time.monotonic()
         svc = NodeService(genesis, key, home=home, host=cfg.get("listen_host", "127.0.0.1"),
                           p2p_port=cfg["p2p_port"], rpc_port=cfg["rpc_port"],
                           rpc_host=cfg.get("rpc_host", "127.0.0.1"), peers=peers,
@@ -1074,6 +1075,13 @@ def run_node(home: str, genesis_path: str | None) -> None:
                           target_peers=int(cfg.get("target_peers", 8)),
                           discover=cfg.get("discover", True),
                           public_gateway=cfg.get("public_gateway", False))
+        chain = svc.node.chain
+        if chain.resumed_at:
+            log(f"reprise rapide : état repris au bloc {chain.resumed_at}, "
+                f"{chain.height - chain.resumed_at} bloc(s) relu(s) en {time.monotonic() - started:.1f} s")
+        else:
+            log((chain.resume_note + " ; " if chain.resume_note else "")
+                + f"chaîne relue depuis la genèse : {chain.height} bloc(s) en {time.monotonic() - started:.1f} s")
         await svc.start()
         role = "validateur" if svc.node.is_validator else "observateur"
         log(f"nœud démarré ({role}) hauteur={svc.node.chain.height} "

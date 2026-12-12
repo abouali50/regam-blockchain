@@ -23,6 +23,10 @@ class MemoryStore:
     def height(self) -> int:
         return len(self._blocks)
 
+    def indexed(self) -> int:
+        """Last height whose addresses are in the history index."""
+        return self._indexed
+
     def append(self, height: int, block: bytes, commit: bytes) -> None:
         if height != len(self._blocks) + 1:
             raise ValueError("non-contiguous block height")
@@ -80,6 +84,10 @@ class SqliteStore:
 
     def height(self) -> int:
         return self.db.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0]
+
+    def indexed(self) -> int:
+        """Last height whose addresses are in the history index."""
+        return self._indexed
 
     def append(self, height: int, block: bytes, commit: bytes) -> None:
         if height != self.height() + 1:
