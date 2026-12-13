@@ -8,8 +8,8 @@
 //! and the scalars. A state rebuilt here from a picture written by the Python
 //! node must give the root written in the block header, byte for byte.
 //!
-//! The rules that change the state (transactions, epochs, the committee) come
-//! with the second part of step 4.
+//! The rules that change the state (transactions, epochs, the committee) are in
+//! `exec.rs`.
 
 use crate::codec::{CodecError, Reader, Writer};
 use crate::crypto::{h, leaf_hash, node_hash, Address, Hash, ZERO_HASH};
@@ -206,6 +206,13 @@ pub struct State {
     pub imported: u128,
     pub outbox: Vec<u64>,
     pub inbox: Vec<u64>,
+    // --- the block being executed, for smart contracts; not in the root
+    /// What a contract reads as TIMESTAMP.
+    pub block_timestamp_ms: u64,
+    /// Gas of the contract transactions of the block so far.
+    pub block_gas_used: u64,
+    /// What each contract transaction of the block did.
+    pub receipts_rsvm: Vec<crate::rsvm::Receipt>,
     // --- machinery
     tree: StateTree,
     buckets: HashMap<usize, BTreeMap<[u8; 32], Hash>>,
@@ -236,6 +243,9 @@ impl State {
             imported: 0,
             outbox: vec![0; shard_count],
             inbox: vec![0; shard_count],
+            block_timestamp_ms: 0,
+            block_gas_used: 0,
+            receipts_rsvm: Vec::new(),
             tree: StateTree::new(),
             buckets: HashMap::new(),
             dirty: HashSet::new(),

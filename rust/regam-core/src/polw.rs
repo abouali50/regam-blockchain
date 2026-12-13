@@ -210,3 +210,29 @@ pub fn solve2(puzzle_log_n: u32, seed: &Hash, address: &Address, start: u64) -> 
         counter += 1;
     }
 }
+
+// ------------------------------------------------------------ version 1: scrypt
+
+const SALT: &[u8] = b"regam/polw/1";
+
+/// A version 1 ticket (before the rule POLW2): scrypt of seed | public key | nonce
+/// must start with `puzzle_bits` zero bits. Memory-hard, fixed difficulty.
+pub fn verify(p: &crate::params::Params, seed: &Hash, public: &[u8], nonce: &[u8]) -> bool {
+    if nonce.len() != 8 || p.puzzle_log_n == 0 || p.puzzle_log_n > 30 || p.puzzle_bits > 64 {
+        return false;
+    }
+    let Ok(params) = scrypt::Params::new(p.puzzle_log_n as u8, p.puzzle_r, 1) else {
+        return false;
+    };
+    let mut input = seed.to_vec();
+    input.extend_from_slice(public);
+    input.extend_from_slice(nonce);
+    let mut digest = [0u8; 32];
+    if scrypt::scrypt(&input, SALT, &params, &mut digest).is_err() {
+        return false;
+    }
+    if p.puzzle_bits == 0 {
+        return true;
+    }
+    u64::from_be_bytes(digest[..8].try_into().expect("8 bytes")) >> (64 - p.puzzle_bits) == 0
+}

@@ -6,6 +6,8 @@
 //!                                            -> part de la graine du tirage (hex)
 //!   outil racine <reprise.ckpt>              -> lit un point de reprise d'un nœud Python et
 //!                                               recalcule la racine d'état de son bloc
+//!   outil genese <genesis.json>              -> l'empreinte du réseau et ses règles, depuis le
+//!                                               même fichier genesis que le nœud Python
 //!   outil boucle <gas>                       -> vitesse de la machine RSVM sur une boucle
 //!   outil mesure <fichier de vecteurs>       -> vitesses : hachage, signatures, blocs, puzzle
 
@@ -67,6 +69,31 @@ fn main() {
                 }
             }
         }
+        Some("genese") if args.len() == 3 => {
+            let text = std::fs::read_to_string(&args[2]).expect("genesis file");
+            let made = regam_core::genesis::Genesis::from_json(&text).and_then(|g| regam_core::chain::Chain::new(&g));
+            match made {
+                Ok(chain) => {
+                    let never = |h: u64| if h >= regam_core::rules::NEVER { "jamais".to_string() } else { h.to_string() };
+                    let r = &chain.rules;
+                    println!("genese {}", hex(&chain.genesis_hash));
+                    println!("mainnet {}", if chain.genesis_hash == regam_core::rules::MAINNET_GENESIS { "oui" } else { "non" });
+                    println!("comptes {}", chain.state.accounts.len());
+                    println!("en_circulation {}", chain.state.total_supply);
+                    println!("validateurs {}", chain.validators.len());
+                    println!("regle mandate_lock {}", never(r.mandate_lock));
+                    println!("regle tokens {}", never(r.tokens));
+                    println!("regle contracts {}", never(r.contracts));
+                    println!("regle contract_receipts {}", never(r.contract_receipts));
+                    println!("regle polw2 {}", never(r.polw2));
+                    println!("regle call_tokens {}", never(r.call_tokens));
+                }
+                Err(e) => {
+                    eprintln!("genesis refusé : {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("boucle") if args.len() == 3 => {
             use regam_core::rsvm::{Env, Host, Machine, MemoryBase, Message};
             // PUSH1 0; JUMPDEST; PUSH1 1; ADD; DUP1; POP; PUSH1 2; JUMP : until the gas ends
@@ -123,7 +150,7 @@ fn main() {
             println!("verifier_equihash_us {:.2}", t.elapsed().as_secs_f64() * 1e6 / 2000.0);
         }
         _ => {
-            eprintln!("usage : outil signe|mine|part|mesure … (voir l'en-tête de rust/regam-core/examples/outil.rs)");
+            eprintln!("usage : outil signe|mine|part|racine|genese|boucle|mesure … (voir l'en-tête de rust/regam-core/examples/outil.rs)");
             std::process::exit(2);
         }
     }

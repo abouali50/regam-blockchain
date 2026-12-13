@@ -98,3 +98,28 @@ def test_rust_rebuilds_the_state_root_from_a_python_checkpoint(tmp_path):
     assert made.returncode == 0, made.stderr
     done = run(cargo, "test", "--release", "--quiet", "--test", "etat", REGAM_VECTEURS_ETAT=fresh)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_rust_rules_agree_with_the_python_node(tmp_path):
+    # whole chains replayed from their genesis (the same state root at every block) and
+    # thousands of transactions, good and bad: accepted with the same result, or
+    # refused with the same words. Fresh keys, traffic and transactions each run.
+    fresh = str(tmp_path / "regles.json.gz")
+    made = subprocess.run([sys.executable, os.path.join(RUST, "vecteurs_regles.py"), "--sortie", fresh,
+                           "--essais", "0.2", "--graine", str(random.randrange(1 << 30))],
+                          capture_output=True, text=True, timeout=900)
+    assert made.returncode == 0, made.stderr
+    done = run(cargo, "test", "--release", "--quiet", "--test", "regles", REGAM_VECTEURS_REGLES=fresh)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_rust_refuses_a_network_whose_rules_it_does_not_have(tmp_path):
+    from regam import Blockchain, LocalNetwork
+    net, _, genesis = LocalNetwork.create([10 * Params().min_deposit] * 3, {bytes(range(32)): 5})
+    path = tmp_path / "genesis.json"
+    path.write_text(genesis.to_json())
+    done = run(cargo, "run", "--release", "--quiet", "--example", "outil", "--", "genese", str(path))
+    # a new network takes every rule from its first block, CALL_TOKENS included, which
+    # the Rust code does not have yet: it says so and builds no chain
+    assert done.returncode == 1 and "CALL_TOKENS" in done.stderr
+    assert Blockchain(genesis).state.rule("call_tokens", 1)
