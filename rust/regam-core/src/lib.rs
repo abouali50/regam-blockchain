@@ -8,10 +8,12 @@
 
 pub mod beacon;
 pub mod block;
+pub mod checkpoint;
 pub mod codec;
 pub mod crypto;
 pub mod polw;
 pub mod rsvm;
+pub mod state;
 pub mod tx;
 
 pub use block::{Block, Commit, Evidence, Header, Vote};
