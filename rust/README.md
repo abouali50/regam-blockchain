@@ -16,7 +16,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 4b | Les règles : transactions, époques, comité, jetons, pièces, contrats (`exec`, `chain`, `genesis`) | des chaînes entières rejouées depuis leur genesis : même racine d'état à chaque bloc ; des milliers de transactions acceptées ou refusées comme Python, avec le même motif | **fait** |
 | 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
-| 5b | L'API et la file des transactions | les mêmes réponses que le nœud Python | à faire |
+| 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** en local ; comparaison des deux API sur le testnet puis le mainnet : à lancer |
 | 5c | Le consensus : proposer et voter | testnet seulement | à faire |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
@@ -32,6 +32,7 @@ python3 rust/vecteurs.py                 # refaire les vecteurs depuis le code P
 python3 rust/vecteurs_rsvm.py            # refaire les scénarios de la machine RSVM
 python3 rust/vecteurs_regles.py          # refaire les chaînes et les transactions d'essai
 python3 rust/vecteurs_reseau.py          # refaire les vecteurs du transport chiffré
+python3 rust/vecteurs_file.py            # refaire les vecteurs de la file des transactions
 python3 -m pytest tests/test_rust.py     # vecteurs neufs + signature Rust vérifiée par Python
 python3 -m pytest tests/test_rust_reseau.py   # le nœud Rust en direct avec des nœuds Python
 ```
@@ -314,7 +315,84 @@ Sur une chaîne longue il part du point de reprise du nœud, sinon du genesis
 ### Ce que ce nœud ne fait pas encore
 
 - Il garde tout l'état en mémoire et n'écrit rien sur disque : chaque lancement repart du
-  genesis ou d'un point de reprise.
+  genesis ou d'un point de reprise, et il ne connaît que les blocs reçus depuis.
 - Il parle à un seul pair, qu'on lui désigne ; il n'en cherche pas d'autres et n'accepte
   aucune connexion entrante.
-- Il n'a ni API, ni file de transactions (étape 5b), ni consensus (étape 5c).
+- Il n'a pas de consensus (étape 5c) : il ne propose pas et ne vote pas.
+
+## Étape 5b : la file des transactions et l'API
+
+### La file (`regam-core/src/mempool.rs`)
+
+La file d'attente des transactions du nœud Python (`regam/mempool.py`), reprise contrôle par
+contrôle, dans le même ordre et avec les mêmes mots : numéro d'ordre déjà utilisé ou trop
+loin, frais sous les frais courants, solde dépassé par tout ce que le compte a déjà en
+attente, jeton, pièce ou dépôt demandés deux fois, appel d'un contrat qui n'existe pas,
+ticket d'une autre époque ou faux, remplacement qui ne paie pas plus, signature fausse, file
+pleine. La sortie vers un bloc suit la même règle : premier arrivé, premier servi, chaque
+compte dans l'ordre de ses numéros.
+
+Cette file ne décide rien de la chaîne : un bloc est vérifié en entier, d'où qu'il vienne.
+Elle décide de ce qu'un nœud garde et de ce qu'un validateur proposera (étape 5c) ; c'est
+pour cela qu'elle doit dire la même chose que celle de Python.
+
+**Ce qui le prouve.** `rust/vecteurs_file.py` fait vivre deux réseaux Python (l'un avec
+toutes les règles et les tickets version 2, l'autre comme le mainnet d'aujourd'hui) et note
+tout ce qui est présenté à la file d'un nœud, avec sa réponse ; à chaque bloc il y ajoute des
+transactions faites pour être refusées. Une seconde file de dix places reçoit les mêmes et
+déborde. Rust rejoue le tout (`tests/file.rs`) : dans le jeu du dépôt, 2 611 transactions
+présentées à deux files, 55 motifs de refus différents, puis après chacun des 30 blocs ce
+qui reste en file, l'ordre de sortie et le prochain numéro de chaque compte. Les essais
+croisés refont un jeu neuf à chaque lancement. 52 mutations de la file (un contrôle retiré
+ou déplacé à la fois) : voir plus bas ce qu'il en reste.
+
+Deux refus de la file Python ne sont pas dans les vecteurs, faute de pouvoir être provoqués :
+le compte d'un autre fragment (le code Rust ne connaît qu'un fragment) et le jeton qui
+dépasserait la plus grande quantité possible (2^128 − 1 unités).
+
+### L'API (`regam-noeud/src/api.rs`)
+
+Le nœud Rust répond aux mêmes questions qu'un nœud Python (`regam/rpc.py`), avec les mêmes
+champs dans le même ordre et le même texte :
+
+| Route | Réponse |
+| --- | --- |
+| `GET /status` | où en est la chaîne |
+| `GET /account/<adresse>` | solde, numéro d'ordre, dépôt, retraits en cours |
+| `GET /validators` | le comité, les membres mis à l'écart |
+| `GET /mining/<adresse>` | ce qu'il faut à un mineur pour son ticket |
+| `GET /block/<hauteur>` (aussi `/h/`, `/bloc/`) | un bloc que le nœud détient |
+| `GET /peers` | à qui le nœud est relié |
+| `POST /tx` | une transaction signée ; refusé (403) sauf si le nœud est lancé avec `--tx oui` |
+
+```bash
+cd rust && cargo run --release -p regam-noeud -- observe genesis.json 127.0.0.1:26600 --api 127.0.0.1:26700
+```
+
+Les transactions que le pair annonce entrent dans la file du nœud Rust si elle les accepte.
+Avec `--tx oui`, une transaction donnée à l'API entre dans la file puis est remise au pair,
+qui la diffuse : elle arrive dans un bloc comme si elle avait été donnée à un nœud Python.
+Sans cette option, le nœud ne fait que lire ; c'est ainsi que le script de serveur le lance.
+
+**Ce qui le prouve** (`tests/test_rust_reseau.py`). Un réseau de quatre validateurs Python
+et un nœud Rust qui en suit un : une transaction donnée au nœud Rust est incluse par les
+validateurs ; puis la chaîne est arrêtée, et les mêmes questions sont posées aux deux nœuds.
+Comptes, minage, comité, refus : mêmes octets, en-têtes HTTP compris. État de la chaîne et
+tous les blocs depuis le premier : mêmes champs, mêmes valeurs, sauf ce qui dépend du nœud
+(s'il est validateur, ses pairs, les durées qu'il mesure). Une transaction donnée à l'un est
+entendue de l'autre, et les deux files comptent la même chose.
+
+Ce que l'API Python a et que celle-ci n'a pas encore : jetons, collections, contrats, pools,
+historique d'une adresse, appel d'un contrat en lecture, pages du portefeuille et de
+l'explorateur. Ces routes répondent « not available on this node yet » (501), jamais une
+réponse inventée. Pas de limite de débit par client non plus : cette API n'est à ouvrir que
+sur le serveur lui-même (127.0.0.1), pas sur Internet.
+
+### Sur un serveur
+
+`deploy/observer-rust.sh` (plus haut) fait maintenant les deux : pendant que le nœud Rust
+suit le nœud Python, il ouvre son API en lecture seule sur le serveur, et
+`deploy/comparer-api-rust.py` pose aux deux nœuds les mêmes questions (état, comité, comptes
+et minage des validateurs et des comptes vus dans les derniers blocs, trente derniers
+blocs). La chaîne avance pendant ce temps : une série de questions ne compte que si les deux
+nœuds étaient au même bloc au début et à la fin.

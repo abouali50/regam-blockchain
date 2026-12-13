@@ -12,10 +12,15 @@ import sys
 import pytest
 
 from regam import UNIT, KeyPair, LocalNetwork, Params, checkpoint, format_address, noise, stake, transfer, unstake
+from regam import nfts, tokens
 from regam.block import Block, Commit
 from regam.codec import Reader, Writer
 from regam.noise import NoiseXX
 from regam.p2p import MSG_BLOCKS, MSG_GET_BLOCKS, MSG_HELLO, MSG_STATUS, RECORD, Peer
+from regam.rsvm.host import contract_address
+from regam.rsvm.script import compile_script
+from regam.transaction import (collection_create, contract_call_token, contract_deploy, nft_mint, nft_transfer,
+                               token_create)
 from test_network import FEE, P, heights, launch, make_genesis, wait_until
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -180,6 +185,25 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
             nodes[1].submit_tx(transfer(bob, vkeys[0].address, 7 * UNIT, 0, FEE, P.chain_id))
             await wait_until(lambda: nodes[0].node.chain.state.committed(alice.address).nonce == 1)
             nodes[0].submit_tx(unstake(alice, P.min_deposit, 1, FEE, P.chain_id))
+            # ... a token, a collection and a piece that changes hands, a contract, and a call
+            # that brings tokens with it: every kind of line a block can show
+            state = nodes[0].node.chain.state
+            base = nodes[0].node.chain.next_base_fee()
+
+            async def send(make, *args, then=(FEE, P.chain_id), **kw):
+                nonce = nodes[0].node.mempool.pending_nonce(alice.address)
+                nodes[0].submit_tx(make(alice, *args, nonce, *then, **kw))
+                await wait_until(lambda: state.committed(alice.address).nonce == nonce + 1)
+                return nonce
+            tid = tokens.token_id(alice.address, await send(token_create, 5_000, 0, "ESSAI", "Jeton d'essai"))
+            cid = nfts.collection_id(alice.address, await send(collection_create, "ART", "Collection"))
+            await send(nft_mint, cid, alice.address, label="pièce")
+            await send(nft_transfer, cid, 1, bob.address)
+            counter = compile_script(open(os.path.join(ROOT, "docs", "exemples-rsvm", "compteur.rsc")).read())
+            where = contract_address(alice.address, await send(contract_deploy, counter.runtime, init=counter.init,
+                                                               then=(base * 2, P.chain_id, 600_000)))
+            await send(contract_call_token, where, tid, 3, counter.call_data("increment"),
+                       then=(base * 2, P.chain_id, 150_000))
             await wait_until(lambda: min(heights(nodes)) >= 25 and not len(nodes[0].node.mempool))
             rust = await asyncio.create_subprocess_exec(
                 noeud, "observe", str(tmp_path / "genesis.json"), f"127.0.0.1:{nodes[0].p2p.port}",
@@ -259,9 +283,9 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
             assert rs_status["mempool"] == 2 and rs_status["is_validator"] is False and rs_status["peers"] == 1
 
             measured = {"exec_ms", "gas_used", "exec_source"}        # timings a node takes for itself
-            seen_txs = 0
-            for height in list(range(top - 12, top)) + [top]:
-                for word in ("block", "h", "bloc"):
+            kinds, tickets, late = set(), 0, 0
+            for height in range(1, top + 1):                         # every block of the chain
+                for word in ("block", "h", "bloc") if height > top - 3 else ("block",):
                     py, rs = await ask(here, f"/{word}/{height}"), await ask(there, f"/{word}/{height}")
                     py_block, rs_block = json.loads(py[2]), json.loads(rs[2])
                     assert py[:2] == rs[:2] and list(py_block) == list(rs_block), height
@@ -270,8 +294,12 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
                     assert {k: v for k, v in py_block.items() if k not in measured} == \
                            {k: v for k, v in rs_block.items() if k not in measured}, height
                     assert all(rs_block[k] is None for k in measured)
-                seen_txs += len(rs_block["txs"])
-            assert seen_txs >= 1
+                kinds |= {tx["kind"] for tx in rs_block["txs"]}
+                tickets += rs_block["tickets"]
+                late += len(rs_block.get("signers", ())) == 4
+            # not an empty comparison: transfers, deposits, withdrawals, tickets; blocks whose
+            # fourth vote came late and is read from the block after
+            assert kinds >= {1, 2, 3, 4, 5, 10, 11, 12, 15, 17} and tickets >= 4 and late >= 1
 
             # what is refused is refused in the same words
             for body in ({"tx": bad.encode().hex()}, {"tx": b.encode().hex()}, {"tx": "00"}):

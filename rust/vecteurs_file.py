@@ -39,7 +39,8 @@ from regam.crypto import h, verify                                    # noqa: E4
 from regam.mempool import Mempool, MempoolError                       # noqa: E402
 from regam.transaction import (Transaction, collection_close, collection_create, contract_call,  # noqa: E402
                                contract_call_token, nft_burn, nft_mint, nft_transfer, stake, ticket,
-                               token_close, token_create, token_mint, token_transfer, transfer, unstake)
+                               token_burn, token_close, token_create, token_mint, token_transfer, transfer,
+                               unstake)
 from regam.upgrades import MANDATE_LOCK, NEVER, POLW2                  # noqa: E402
 
 # What the queue must have said at least once, whatever the seed.
@@ -76,6 +77,7 @@ class Recorder:
         self.small = Mempool(self.chain, *small)
         self.sizes = [[self.node.mempool.max_size, self.node.mempool.max_per_sender], list(small)]
         self.recent = []
+        self.waiting = None                        # (key, nonce) of a transaction to replace a block later
         self._add = self.node.mempool.add
         self.node.mempool.add = self.offered       # what the network hands to this node
 
@@ -182,14 +184,24 @@ class Recorder:
         if acc(u).nonce:
             self.offer(transfer(u, b.address, 1, acc(u).nonce - 1, fee, cid))
 
-        # the same transaction twice, then a replacement at the same fee, then at a higher one
+        # the same transaction twice, then a replacement at the same fee, then at a higher
+        # one: at once, or a block later, when others have arrived in between (it keeps the
+        # turn of the one it replaces)
+        if self.waiting is not None:
+            v, n = self.waiting
+            if n in mp.by_sender.get(v.address, {}):
+                self.offer(transfer(v, b.address, 3, n, fee, cid))
+            self.waiting = None
         v = users[(height + 1) % 6]
         n = nonce(v)
         first = transfer(v, b.address, 2, n, base, cid)
         if self.offer(first):
             self.offer(first)
             self.offer(transfer(v, b.address, 3, n, base, cid))
-            self.offer(transfer(v, b.address, 3, n, base + 1, cid))
+            if height % 3 == 0:
+                self.offer(transfer(v, b.address, 3, n, base + 1, cid))
+            else:
+                self.waiting = (v, n)
 
         # three transfers of a third of what the account holds: with the fees, the third does not fit
         w = users[(height + 2) % 6]
@@ -222,6 +234,22 @@ class Recorder:
                 self.offer(token_transfer(users[5], tid, b.address, held - 1, nonce(users[5]), fee, cid))
                 self.offer(token_transfer(users[5], tid, other, 2, nonce(users[5]), fee, cid))
             self.offer(token_transfer(a, h(b"regam/test", b"jeton"), b.address, 1, nonce(a), fee, cid))
+            # whoever holds the most: units destroyed and sent, or sent and joined to a call,
+            # that fit one by one and not together
+            rich = max(users, key=lambda k: tokens.balance_of(chain.state, tid, k.address))
+            most = tokens.balance_of(chain.state, tid, rich.address)
+            turn = height % 3 if contracts_on and sim.guichet else 0
+            joined = GUICHET.call_data("deposit")
+            if most > 3 and turn == 0:
+                self.offer(token_burn(rich, tid, most // 2 + 1, nonce(rich), fee, cid))
+                self.offer(token_transfer(rich, tid, other, most // 2 + 1, nonce(rich), fee, cid))
+            elif most > 3 and turn == 1:
+                self.offer(token_transfer(rich, tid, b.address, most - 1, nonce(rich), fee, cid))
+                self.offer(contract_call_token(rich, sim.guichet, tid, 2, joined, nonce(rich), base, cid, 150_000))
+            elif most > 3:
+                self.offer(contract_call_token(rich, sim.guichet, tid, most - 1, joined, nonce(rich), base, cid,
+                                               150_000))
+                self.offer(token_transfer(rich, tid, b.address, 2, nonce(rich), fee, cid))
             if height % 9 == 0:                        # the issue closed while it waits: no more units
                 self.offer(token_close(creator, tid, nonce(creator), fee, cid))
                 self.offer(token_mint(creator, tid, b.address, 1, nonce(creator), fee, cid))
@@ -263,9 +291,6 @@ class Recorder:
                 self.offer(contract_call_token(a, sim.guichet, sim.token, held + 1, call, nonce(a), base, cid, 150_000))
                 self.offer(contract_call_token(a, sim.guichet, h(b"regam/test", b"jeton"), 1, call, nonce(a), base,
                                                cid, 150_000))
-                if held > 1:                           # sent and joined to a call: together they do not fit
-                    self.offer(token_transfer(a, sim.token, b.address, held - 1, nonce(a), fee, cid))
-                    self.offer(contract_call_token(a, sim.guichet, sim.token, 2, call, nonce(a), base, cid, 150_000))
 
     def tickets(self):
         """After the miners of the block: what a queue refuses of a ticket."""

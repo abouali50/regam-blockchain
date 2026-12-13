@@ -11,6 +11,11 @@
 # tiers du comité), chaque signature, chaque règle, puis exécute le bloc et compare la racine
 # d'état obtenue à celle de l'en-tête. Un seul bloc refusé et il s'arrête en disant lequel.
 #
+# Pendant l'observation, le nœud Rust ouvre son API en lecture seule, sur ce serveur
+# uniquement (127.0.0.1), et le script pose les mêmes questions aux deux nœuds : état de la
+# chaîne, comité, comptes, derniers blocs. Les réponses doivent être les mêmes. Le nœud Rust
+# n'accepte aucune transaction.
+#
 #   cd /opt/regam && git fetch -q origin main && git show FETCH_HEAD:deploy/observer-rust.sh | bash -s main
 #
 # Une autre chaîne que celle du validateur (le testnet RSVM, par exemple) : donner le
@@ -55,7 +60,8 @@ if [ -z "${OBSERVATEUR_TRAVAIL:-}" ]; then
     mkdir -p "$TOOL"
     rm -rf "$TOOL/code-observateur"
     mkdir "$TOOL/code-observateur"
-    git -C "$CODE" archive FETCH_HEAD rust deploy/observer-rust.sh | tar -x -C "$TOOL/code-observateur"
+    git -C "$CODE" archive FETCH_HEAD rust deploy/observer-rust.sh deploy/comparer-api-rust.py |
+      tar -x -C "$TOOL/code-observateur"
     OBSERVATEUR_TRAVAIL=1 OBSERVATEUR_VERSION="$BRANCHE (${GOT:0:12})" REGAM_HOME="$NODE_HOME" \
       setsid nohup bash "$TOOL/code-observateur/deploy/observer-rust.sh" "$BRANCHE" > "$LOG" 2>&1 < /dev/null &
     PID=$!
@@ -63,7 +69,7 @@ if [ -z "${OBSERVATEUR_TRAVAIL:-}" ]; then
   fi
   # suivre le journal jusqu'à la fin de l'essai ; fermer le terminal n'arrête que cet affichage
   tail --pid="$PID" -n +1 -f "$LOG" || true
-  grep -q "^RÉUSSI" "$LOG"
+  grep -q "^== terminé" "$LOG"
   exit $?
 fi
 
@@ -71,16 +77,21 @@ fi
 echo "== version : ${OBSERVATEUR_VERSION:-$BRANCHE}"
 
 # Où le nœud écoute, et où il en est. Sa configuration et sa base sont seulement LUES.
-read -r HOTE PORT HAUT < <(python3 -I - "$NODE_HOME" <<'PY'
+read -r HOTE PORT HAUT API_PYTHON < <(python3 -I - "$NODE_HOME" <<'PY'
 import json, sqlite3, sys
 
 home = sys.argv[1]
 cfg = json.load(open(f"{home}/config.json"))
-host = cfg.get("listen_host", "127.0.0.1")
-if host in ("0.0.0.0", "::", ""):
-    host = "127.0.0.1"
+
+
+def local(host):
+    return "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+
+
 db = sqlite3.connect(f"file:{home}/chain.db?mode=ro", uri=True)
-print(host, int(cfg["p2p_port"]), db.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0])
+api = f"{local(cfg.get('rpc_host', '127.0.0.1'))}:{int(cfg['rpc_port'])}" if cfg.get("rpc_port") else "-"
+print(local(cfg.get("listen_host", "127.0.0.1")), int(cfg["p2p_port"]),
+      db.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0], api)
 PY
 )
 echo "== nœud observé : $NODE_HOME, à l'écoute sur $HOTE:$PORT, bloc $HAUT dans sa base"
@@ -131,7 +142,7 @@ find "$TOOL/code-observateur/rust" -name '*.rs' -exec touch {} +
    --locked --quiet -p regam-noeud -j 2)
 NOEUD="$TOOL/target/release/regam-noeud"
 
-OPTIONS=(--duree "$DUREE")
+OPTIONS=(--duree "$DUREE" --api 127.0.0.1:0)      # l'API du nœud Rust : lecture seule, ce serveur seulement
 [ -z "${REGAM_REGLES:-}" ] || OPTIONS+=(--regles "$REGAM_REGLES")
 DEPART="${REGAM_DEPART:-}"
 if [ -z "$DEPART" ]; then
@@ -147,13 +158,31 @@ else
 fi
 
 echo "== observation pendant $DUREE secondes (une ligne par bloc reçu en direct)"
-rm -f "$TOOL/resultat-observateur"
+rm -f "$TOOL/resultat-observateur" "$TOOL/api-observateur"
 set +e
-nice -n 15 "$NOEUD" observe "$GENESIS" "$HOTE:$PORT" "${OPTIONS[@]}" | tee "$TOOL/resultat-observateur"
-STATUS=("${PIPESTATUS[@]}")
+nice -n 15 "$NOEUD" observe "$GENESIS" "$HOTE:$PORT" "${OPTIONS[@]}" > "$TOOL/resultat-observateur" 2>&1 &
+OBSERVATEUR=$!
+tail --pid="$OBSERVATEUR" -n +1 -f "$TOOL/resultat-observateur" &
+SUIVI=$!
+# Dès que le nœud Rust suit en direct : les mêmes questions aux deux nœuds.
+API=2
+for _ in $(seq 1 240); do
+  grep -q "en direct" "$TOOL/resultat-observateur" && break
+  kill -0 "$OBSERVATEUR" 2>/dev/null || break
+  sleep 0.5
+done
+API_RUST="$(awk '/^api /{print $2; exit}' "$TOOL/resultat-observateur")"
+if [ "$API_PYTHON" != "-" ] && [ -n "$API_RUST" ] && kill -0 "$OBSERVATEUR" 2>/dev/null; then
+  python3 -I "$TOOL/code-observateur/deploy/comparer-api-rust.py" "http://$API_PYTHON" "http://$API_RUST" \
+    > "$TOOL/api-observateur" 2>&1
+  API=$?
+fi
+wait "$OBSERVATEUR"
+STATUS=$?
+wait "$SUIVI" 2>/dev/null
 set -e
 rm -f "$TOOL/reprise-observateur.ckpt"
-if [ "${STATUS[0]}" != 0 ] || ! grep -q "^RÉUSSI" "$TOOL/resultat-observateur"; then
+if [ "$STATUS" != 0 ] || ! grep -q "^RÉUSSI" "$TOOL/resultat-observateur"; then
   echo "== l'observation n'a pas abouti : voir la ligne ÉCHEC ci-dessus"; exit 1
 fi
 
@@ -170,4 +199,13 @@ PY
 if [ "$BASE" != "$POINTE $EMPREINTE" ]; then
   echo "ÉCHEC : le bloc $POINTE suivi par Rust n'est pas celui de la base du nœud"; exit 1
 fi
-echo "== terminé : Rust a suivi le nœud Python en direct jusqu'au bloc $POINTE, le même bloc que dans sa base"
+echo "== Rust a suivi le nœud Python en direct jusqu'au bloc $POINTE, le même bloc que dans sa base"
+if [ -s "$TOOL/api-observateur" ]; then
+  sed 's/^/== /' "$TOOL/api-observateur"
+else
+  echo "== API : pas de comparaison (le nœud Python n'a pas d'API joignable sur ce serveur)"
+fi
+if [ "$API" = 1 ]; then
+  echo "ÉCHEC : le nœud Rust et le nœud Python ne répondent pas la même chose"; exit 1
+fi
+echo "== terminé"
