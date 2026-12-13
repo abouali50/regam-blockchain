@@ -209,9 +209,10 @@ bas de chaque fiche.
 
 - **Trier et chercher dans la liste.** Elle va du plus récent au plus ancien. La trier par
   durée de cadenas ou par liquidité, ou y chercher un jeton, demande d'autres index.
-- **Une adresse en https pour le testnet.** Le portefeuille ne s'ouvre que sur une adresse
-  sûre (https, ou la machine elle-même) : ouverte par une adresse en chiffres, la fiche se
-  lit, mais n'offre pas les boutons et le dit.
+- **Sans https, pas d'achat.** Le portefeuille ne s'ouvre que sur une adresse sûre (https,
+  ou la machine elle-même) : ouverte par une adresse en chiffres, la fiche se lit, mais
+  n'offre pas les boutons et le dit. `deploy/testnet-rsvm-https.sh <nom>` donne au testnet
+  un nom en https (`docs/RSVM.md`).
 - **D'autres langues que le français** : les textes sont regroupés dans la page pour être
   traduits.
 
@@ -413,6 +414,7 @@ nomment ces transactions : « Appel de contrat » et « Appel de contrat avec je
   qui bouge entre le devis et la transaction (le contrat refuse, tout reste), la vente d'un
   jeton à deux décimales, les refus avant signature (solde, jetons, pool qui ne vend plus),
   un lien vers un contrat qui imite le pool, un lien mal écrit, une adresse sans https.
+  Un second essai passe par une passerelle publique, comme le testnet en HTTPS.
 - `tests/test_liste_pools.py` : l'index des pools (16 tests) sur un vrai réseau en mémoire
   et sur une base SQLite : seuls les pools y entrent, les quatre validateurs ont le même,
   lecture par pages, base remplie avant l'index complétée au démarrage, aucun bloc relu

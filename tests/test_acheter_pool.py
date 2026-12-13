@@ -231,3 +231,96 @@ def test_buy_and_sell_from_the_sheet_through_the_wallet(tmp_path, procs):
         other.locator("#got", has_text="Tu reçois").wait_for()
         assert other.locator("#buy").is_hidden() and other.locator("#how").count() == 0
         browser.close()
+
+
+def test_buy_through_the_public_gateway_of_the_test_network(tmp_path, procs):
+    """Le testnet en HTTPS (deploy/testnet-rsvm-https.sh) : les pages ne viennent pas d'un
+    validateur mais d'une passerelle publique, un observateur sans clé qui accepte les
+    transactions signées avec des limites strictes. Ici le même montage : le réseau est
+    créé comme par deploy/testnet-rsvm.sh, la passerelle par la même commande, et le
+    navigateur s'annonce comme derrière le serveur web (X-Forwarded-For)."""
+    net = str(tmp_path / "net")
+    base = free_base_port(12)
+    regam("init", "--dir", net, "--validators", "4", "--host", "127.0.0.1", "--listen", "127.0.0.1",
+          "--base-port", str(base), "--public-status", "--block-time-ms", "300")
+    for i in range(1, 5):
+        start_node(procs, os.path.join(net, f"node{i}"))
+    configs = [json.load(open(os.path.join(net, f"node{i}", "config.json"))) for i in range(1, 5)]
+    # le nœud qui prend les transactions de la ligne de commande : pas celui de la page publique
+    direct = next(c["rpc_port"] for c in configs if c.get("rpc_allow_tx", True))
+    assert any(not c.get("rpc_allow_tx", True) for c in configs)
+    wait_for(lambda: json.loads(get(direct, "/status")[2])["height"] >= 3, timeout=60)
+    gw = str(tmp_path / "public")
+    regam("passerelle", "--from", os.path.join(net, "node1"), "--home", gw,
+          "--p2p-port", str(base + 10), "--rpc-port", str(base + 11))
+    start_node(procs, gw)
+    rpc = base + 11
+    assert json.load(open(os.path.join(gw, "config.json")))["public_gateway"] is True
+    wait_for(lambda: get(rpc, "/status")[0] == 200 and json.loads(get(rpc, "/status")[2])["height"] >= 3, timeout=60)
+    cli, url = f"http://127.0.0.1:{direct}", f"http://127.0.0.1:{rpc}"
+    faucet = os.path.join(net, "faucet.json")
+    source = os.path.join(EXAMPLES, "pool.rsc")
+    read = lambda path: json.loads(get(rpc, path)[2])     # noqa: E731  (lu sur la passerelle)
+
+    def receipt(out: str) -> dict:
+        tx_hash = re.search(r"transaction ([0-9a-f]{64})", out).group(1)
+        wait_for(lambda: get(rpc, f"/receipt/{tx_hash}")[0] == 200, timeout=60)
+        return read(f"/receipt/{tx_hash}")
+
+    out = regam("token-create", "--rpc", cli, "--key", faucet, "--symbol", "ATLAS",
+                "--name", "Atlas Coin", "--supply", "1 000 000", "--decimals", "0").stdout
+    tid = re.search(r"identifiant du jeton : ([0-9a-f]{64})", out).group(1)
+    wait_for(lambda: get(rpc, f"/token/{tid}")[0] == 200, timeout=60)
+    until = int(time.time() * 1000) + 90 * 86_400_000
+    out = regam("contract-deploy", "--rpc", cli, "--key", faucet, "--runtime", source,
+                "--args", f"0x{tid} {until}", "--gas", "1500000").stdout
+    pool = re.search(r"adresse du contrat : (RG[0-9a-f]+)", out).group(1)
+    assert receipt(out)["success"] is True
+    regam("token-send", "--rpc", cli, "--key", faucet, "--token", tid, "--to", pool, "--amount", "600 000")
+    held = lambda who: int(read(f"/token/{tid}/{who}")["balance"])        # noqa: E731
+    wait_for(lambda: held(pool) == 600_000, timeout=60)
+    assert receipt(regam("contract-call", "--rpc", cli, "--key", faucet, "--to", pool, "--script", source,
+                         "--fn", "open", "--params", "600000", "--amount", "2000",
+                         "--gas", "300000").stdout)["success"] is True
+    # la passerelle a suivi la chaîne : elle liste le pool et donne sa fiche
+    wait_for(lambda: read("/pool/list")["count"] == 1, timeout=60)
+    assert read(f"/pool/{pool}")["state"] == "open"
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:                       # no browser on this machine
+            pytest.skip(f"Chromium absent: {e}")
+        context = browser.new_context(locale="fr-FR", extra_http_headers={"X-Forwarded-For": "203.0.113.9"})
+        page = context.new_page()
+        errors, dialogs, refused = [], [], []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
+        page.on("response", lambda r: refused.append(r.url) if r.status == 429 else None)
+        page.goto(url + "/pools")
+        page.wait_for_selector(".list .item")
+        page.click(".list .item")
+        page.wait_for_selector(".lock h2")
+        page.fill("#pay", "10")
+        page.locator("#got", has_text="Tu reçois").wait_for()
+        page.click("#buy")
+        page.click("text=Créer un portefeuille")
+        me = page.locator("p.mono").inner_text().strip()
+        page.check("#copied")
+        page.click("text=Continuer")
+        page.fill("input >> nth=0", "mot-de-passe-solide")
+        page.fill("input >> nth=1", "mot-de-passe-solide")
+        page.click("text=Enregistrer dans ce navigateur")
+        page.wait_for_selector("#pool-go")
+        regam("send", "--rpc", cli, "--key", faucet, "--to", me, "--amount", "50")
+        wait_for(lambda: int(read(f"/account/{me}")["balance"]) == 50 * UNIT, timeout=60)
+        quote = int(read(f"/pool/{pool}/buy/{10 * UNIT}")["out"])
+        page.click("#pool-go")
+        page.locator("#pool .msg.ok", has_text="Acheté").wait_for(timeout=90_000)
+        assert len(dialogs) == 1 and "Acheter au pool" in dialogs[0]
+        assert held(me) == quote and held(pool) == 600_000 - quote
+        # le validateur qui ne prend pas de transactions n'a rien eu à faire : tout est passé
+        # par la passerelle, sans qu'elle refuse une requête pour excès de demandes
+        assert not refused, refused
+        assert not errors, errors
+        browser.close()

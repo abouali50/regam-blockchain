@@ -26,6 +26,12 @@ VALIDATORS=4
 RUN_USER=regam
 UNIT=/etc/systemd/system/rsvm-node@.service
 CMD=/usr/local/bin/rsvm
+# La passerelle publique du testnet, si elle a ete installee (deploy/testnet-rsvm-https.sh) :
+# elle sert les pages en HTTPS. Elle suit les mises a jour et les remises a zero d'ici.
+PUBLIC_DIR="${RSVM_PUBLIC_DATA:-/var/lib/regam-rsvm-public}"
+PUBLIC_UNIT=/etc/systemd/system/rsvm-public.service
+PUBLIC_P2P="${RSVM_PUBLIC_P2P_PORT:-27620}"
+PUBLIC_RPC="${RSVM_PUBLIC_RPC_PORT:-27621}"
 
 step() { printf '\n== %s\n' "$*"; }
 die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }
@@ -97,6 +103,13 @@ echo "ok"
 step "3/6 Reseau d'essai (contrats actifs des le premier bloc)"
 if [ "${RSVM_RESET:-0}" = 1 ] && [ -d "$DATA_DIR" ]; then
   for i in $(seq 1 $VALIDATORS); do systemctl stop "rsvm-node@$i" 2>/dev/null || true; done
+  if [ -f "$PUBLIC_UNIT" ]; then
+    # The gateway follows the old chain: keep its ports, drop its copy of that chain.
+    systemctl stop rsvm-public 2>/dev/null || true
+    PORTS="$(python3 -c "import json; c = json.load(open('$PUBLIC_DIR/config.json')); print(c['p2p_port'], c['rpc_port'])" 2>/dev/null || true)"
+    [ -z "$PORTS" ] || { PUBLIC_P2P="${PORTS% *}"; PUBLIC_RPC="${PORTS#* }"; }
+    rm -rf "$PUBLIC_DIR"
+  fi
   rm -rf "$DATA_DIR"
   echo "ancienne chaine d'essai effacee"
 fi
@@ -177,6 +190,16 @@ for i in $NODES; do
     sleep 2
   fi
 done
+if [ -f "$PUBLIC_UNIT" ]; then
+  if [ ! -e "$PUBLIC_DIR/config.json" ]; then        # after a reset: a gateway for the new chain
+    (cd "$CODE_DIR" && python3 -m regam passerelle --from "$DATA_DIR/node${NODES%% *}" --home "$PUBLIC_DIR" \
+       --p2p-port "$PUBLIC_P2P" --rpc-port "$PUBLIC_RPC") || die "la passerelle du testnet n'a pas pu etre recreee"
+    chown -R "$RUN_USER:$RUN_USER" "$PUBLIC_DIR"
+    chmod 700 "$PUBLIC_DIR"
+  fi
+  systemctl restart rsvm-public
+  echo "passerelle publique du testnet relancee (rsvm-public, pages en HTTPS)"
+fi
 if [ -n "$STATUS_PORT" ]; then
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow "$STATUS_PORT/tcp" >/dev/null && echo "pare-feu ufw : port $STATUS_PORT ouvert (page en direct)"
