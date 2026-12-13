@@ -30,16 +30,23 @@ The language, in short (docs/REGAM-SCRIPT.md has the whole of it):
   functions   `pub fn` callable from outside (selector: first 4 bytes of the
               BLAKE2b-256 of "name(t1,t2)"), plain `fn` internal only; `payable`
               accepts REGAM, `view` may not change anything; `init(...)` runs once,
-              `receive { }` runs for a call without data (it accepts REGAM)
+              `receive { }` runs for a call without data (it accepts REGAM);
+              `token_payable` accepts units of a native token joined to the call
+              (rule CALL_TOKENS): the function reads them with `token_in` (the id
+              of the token) and `token_value` (the units), and must look at
+              `token_in`, or any token would be taken for the right one
   statements  let, assignment (=, +=, -=, *=), if / else, while, return,
               require(cond, "message"), revert("message"), emit Event(...)
   safety      + - * revert on overflow, / and % revert on division by zero;
-              a function that does not accept REGAM refuses them; a `bool`
+              a function that does not accept REGAM refuses them; in a contract
+              that has a `token_payable` function, every other function refuses
+              joined tokens; a `bool`
               argument other than 0 or 1 is refused; `transfer(...)` and
               `token_send(...)` used as statements revert if the payment fails;
               internal functions may not call themselves, even indirectly
   built-ins   caller, value, self, origin, height, epoch, timestamp, chain_id,
-              self_balance; balance(a), transfer(to, amount), token_balance(t, a),
+              self_balance, token_in, token_value; balance(a), transfer(to, amount),
+              token_balance(t, a),
               token_send(t, to, amount), hash(x, ...), address(x), u256(x);
               `5 rgc` is 5 REGAM in the smallest unit (10^9)
 
@@ -86,8 +93,10 @@ _TOKEN = re.compile(r"""
   | (?P<op>=>|->|==|!=|<=|>=|&&|\|\||\+=|-=|\*=|[-+*/%<>=!(){}\[\];:,])
 """, re.VERBOSE)
 KEYWORDS = {"contract", "storage", "map", "event", "const", "init", "receive", "pub", "fn",
-            "payable", "view", "let", "if", "else", "while", "return", "require", "revert",
-            "emit", "true", "false"}
+            "payable", "view", "token_payable", "let", "if", "else", "while", "return",
+            "require", "revert", "emit", "true", "false"}
+# The values a contract reads about the tokens joined to a call (rule CALL_TOKENS).
+TOKEN_VALUES = ("token_in", "token_value")
 
 
 @dataclass
@@ -227,6 +236,7 @@ class Function:
     payable: bool = False
     view: bool = False
     line: int = 0
+    token_payable: bool = False     # accepts native tokens joined to the call
 
     @property
     def signature(self) -> str:
@@ -352,12 +362,14 @@ class Parser:
                                      line=tok.line)
             else:
                 public = self.accept("pub")
-                payable = view = False
+                payable = view = token_payable = False
                 while True:
                     if self.accept("payable"):
                         payable = True
                     elif self.accept("view"):
                         view = True
+                    elif self.accept("token_payable"):
+                        token_payable = True
                     else:
                         break
                 tok = self.take("fn")
@@ -368,8 +380,12 @@ class Parser:
                     self.error("une fonction ne peut pas être à la fois payable et view", tok)
                 if payable and not public:
                     self.error("seule une fonction pub peut être payable", tok)
+                if token_payable and view:
+                    self.error("une fonction ne peut pas être à la fois token_payable et view", tok)
+                if token_payable and not public:
+                    self.error("seule une fonction pub peut être token_payable", tok)
                 c.functions[name] = Function(name, params, returns, self.block(), public,
-                                             payable, view, tok.line)
+                                             payable, view, tok.line, token_payable)
         if self.cur.kind != "end":
             self.error("rien n'est attendu après la fin du contrat")
         return c
@@ -536,6 +552,8 @@ BUILTIN_VALUES = {
     "height": ("u256", ["HEIGHT"]), "epoch": ("u256", ["EPOCH"]),
     "timestamp": ("u256", ["TIMESTAMP"]), "chain_id": ("u256", ["CHAINID"]),
     "self_balance": ("u256", ["SELFBALANCE"]),
+    # the native token joined to the call and its units, 0 and 0 if none (rule CALL_TOKENS)
+    "token_in": ("u256", ["TOKENID"]), "token_value": ("u256", ["TOKENVALUE"]),
 }
 # name -> (argument types, result type, opcode, changes state)
 BUILTIN_FUNCS = {
@@ -585,6 +603,7 @@ class Codegen:
         self.next_mem = SCRATCH
         self._vtypes: dict = {}               # (function, memory offset) -> type
         self.check_calls()
+        self.joins_tokens = self.check_tokens()
 
     def label(self, hint: str) -> str:
         self.labels += 1
@@ -610,6 +629,60 @@ class Codegen:
 
         for name in graph:
             visit(name, [])
+
+    def check_tokens(self) -> bool:
+        """Does the contract take native tokens joined to a call (rule CALL_TOKENS)?
+        It does as soon as one function is `token_payable`; its other entry points
+        then refuse joined tokens, which would otherwise stay in the contract for
+        nothing. A contract that has none compiles exactly as before the rule, with
+        none of its instructions, and runs on a network that does not have it.
+
+        Two mistakes are refused here: reading the joined tokens where none can come
+        (init, or a contract without a `token_payable` function), and a
+        `token_payable` function that never looks at `token_in`, which would take
+        any token for the one it expects."""
+        c = self.c
+        takers = [f for f in c.functions.values() if f.token_payable]
+        if c.init and self._mentions(c.init.body, TOKEN_VALUES, set()):
+            raise ScriptError("init ne reçoit pas de jetons : token_in et token_value n'y ont "
+                              "pas de sens", c.init.line)
+        if not takers:
+            for f in list(c.functions.values()) + ([c.receive] if c.receive else []):
+                if self._mentions(f.body, TOKEN_VALUES, set()):
+                    raise ScriptError("token_in et token_value demandent une fonction "
+                                      "token_payable dans le contrat", f.line)
+            return False
+        for f in takers:
+            if not self._mentions(f.body, ("token_in",), set()):
+                raise ScriptError(f"{f.name} est token_payable mais ne vérifie pas token_in : "
+                                  "n'importe quel jeton serait accepté", f.line)
+        return True
+
+    def _mentions(self, stmts, names: tuple, seen: set) -> bool:
+        """Is one of the built-in values `names` read in these statements, or in an
+        internal function they call?"""
+        found = False
+
+        def walk(n) -> None:
+            nonlocal found
+            if found:
+                return
+            if isinstance(n, list):
+                for x in n:
+                    walk(x)
+            elif isinstance(n, Name):
+                if n.name in names:
+                    found = True
+            elif isinstance(n, Node):
+                if isinstance(n, Call) and n.name in self.c.functions and n.name not in seen:
+                    seen.add(n.name)
+                    walk(self.c.functions[n.name].body)
+                for v in vars(n).values():
+                    if isinstance(v, (Node, list)):
+                        walk(v)
+
+        walk(stmts)
+        return found
 
     def _callees(self, stmts) -> set:
         out: set = set()
@@ -647,6 +720,8 @@ class Codegen:
         u.emit(f"PUSH @{u.revert_label('unknown function')}", "JUMP")
         # a call without data
         u.emit(f"{no_data}:")
+        if self.joins_tokens:
+            u.emit("TOKENVALUE", f"PUSH @{u.revert_label('tokens not accepted')}", "JUMPI")
         if self.c.receive:
             self.frame(self.c.receive)
             self.block(u, self.c.receive, self.c.receive.body)
@@ -657,6 +732,8 @@ class Codegen:
             u.emit(f"pub_{f.name}:", "POP")
             if not f.payable:
                 u.emit("CALLVALUE", f"PUSH @{u.revert_label('not payable')}", "JUMPI")
+            if self.joins_tokens and not f.token_payable:
+                u.emit("TOKENVALUE", f"PUSH @{u.revert_label('tokens not accepted')}", "JUMPI")
             size = 4 + 32 * len(f.params)
             u.emit(f"PUSH {size}", "CALLDATASIZE", "EQ", "ISZERO",
                    f"PUSH @{u.revert_label('bad arguments')}", "JUMPI")
@@ -1098,8 +1175,12 @@ def compile_script(source: str) -> Compiled:
         "contract": c.name, "language": f"REGAM Script {VERSION}",
         "functions": {f.name: {"selector": f"{selector_of(f.signature):08x}",
                                "signature": f.signature, "params": f.params,
-                               "returns": f.returns, "payable": f.payable, "view": f.view}
+                               "returns": f.returns, "payable": f.payable, "view": f.view,
+                               "token_payable": f.token_payable}
                       for f in c.functions.values() if f.public},
+        # True: the code uses the instructions of the rule CALL_TOKENS, and runs only
+        # on a network that has it.
+        "call_tokens": gen.joins_tokens,
         "init": c.init.params if c.init else [],
         "receive": c.receive is not None,
         "events": {name: {"topic": _h(f"{name}({','.join(t for _, t in fields)})").hex(),

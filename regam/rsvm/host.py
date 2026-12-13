@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from .. import tokens
 from ..crypto import ADDR_LEN, HASH_LEN, ZERO_ADDR, h, verify
+from ..upgrades import CALL_TOKENS
 
 WORD_BYTES = 32
 
@@ -58,12 +59,15 @@ class BaseHost:
     reads (_base_record, _base_balance) and the final flush."""
 
     def __init__(self, chain_id: int, height: int, timestamp_ms: int, epoch: int,
-                 origin: bytes = ZERO_ADDR) -> None:
+                 origin: bytes = ZERO_ADDR, call_tokens: bool = False) -> None:
         self.chain_id = chain_id
         self.height = height
         self.timestamp_ms = timestamp_ms
         self.epoch = epoch
         self.origin = origin
+        # Does the rule CALL_TOKENS apply to this block? Without it the instructions
+        # TOKENID and TOKENVALUE are invalid, as they were before the rule existed.
+        self.call_tokens = call_tokens
         self._records: dict[bytes, bytes | None] = {}
         self._balances: dict[bytes, int] = {}
         self._journal: list[tuple] = []          # ("r", key, old) | ("b", addr, old)
@@ -196,7 +200,8 @@ class StateHost(BaseHost):
     def __init__(self, state, height: int, timestamp_ms: int, origin: bytes,
                  epoch: int | None = None, committed: bool = False) -> None:
         super().__init__(state.params.chain_id, height, timestamp_ms,
-                         state.epoch if epoch is None else epoch, origin)
+                         state.epoch if epoch is None else epoch, origin,
+                         state.rule(CALL_TOKENS, height))
         self.state = state
         self.committed = committed
 
@@ -225,8 +230,8 @@ class MemoryHost(BaseHost):
     """Host over dictionaries: a sandbox to run contracts without a chain."""
 
     def __init__(self, chain_id: int = 7342, height: int = 1, timestamp_ms: int = 0,
-                 epoch: int = 0, origin: bytes = ZERO_ADDR) -> None:
-        super().__init__(chain_id, height, timestamp_ms, epoch, origin)
+                 epoch: int = 0, origin: bytes = ZERO_ADDR, call_tokens: bool = False) -> None:
+        super().__init__(chain_id, height, timestamp_ms, epoch, origin, call_tokens)
         self.records: dict[bytes, bytes] = {}
         self.balances: dict[bytes, int] = {}
 

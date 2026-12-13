@@ -34,6 +34,12 @@ elsewhere they are unknown transactions.
   CONTRACT_CALL    calls the contract at `to` with the payload as call data and
                    `amount` sent along.
 The contract kinds exist only where the rule CONTRACTS is active (upgrades.py).
+  CONTRACT_CALL_TOKEN  calls the contract at `to` and joins units of one native token
+                   to the call: they move from the sender to the contract in the same
+                   transaction, and come back if the call fails. The payload is the
+                   token id (32 bytes), the number of units (8 bytes, big-endian, not
+                   zero), then the call data; `amount` is the REGAM sent along, as for
+                   CONTRACT_CALL. Exists only where the rule CALL_TOKENS is active too.
 """
 from __future__ import annotations
 
@@ -45,10 +51,15 @@ TOKEN_CREATE, TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN, TOKEN_CLOSE = 5, 6, 7, 8, 
 KINDS = (TRANSFER, STAKE, UNSTAKE, TICKET)
 COLLECTION_CREATE, NFT_MINT, NFT_TRANSFER, NFT_BURN, COLLECTION_CLOSE = 10, 11, 12, 13, 14
 CONTRACT_DEPLOY, CONTRACT_CALL = 15, 16
+CONTRACT_CALL_TOKEN = 17
 TOKEN_KINDS = (TOKEN_CREATE, TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN, TOKEN_CLOSE)
 NFT_KINDS = (COLLECTION_CREATE, NFT_MINT, NFT_TRANSFER, NFT_BURN, COLLECTION_CLOSE)
 ASSET_KINDS = TOKEN_KINDS + NFT_KINDS
-CONTRACT_KINDS = (CONTRACT_DEPLOY, CONTRACT_CALL)
+# What runs code. CONTRACT_CALL_TOKEN is one of them only where the rule CALL_TOKENS
+# applies: check_static and apply_tx refuse it elsewhere as an unknown kind.
+CONTRACT_KINDS = (CONTRACT_DEPLOY, CONTRACT_CALL, CONTRACT_CALL_TOKEN)
+CALL_KINDS = (CONTRACT_CALL, CONTRACT_CALL_TOKEN)
+CALL_TOKEN_HEAD = HASH_LEN + 8     # token id and units, before the call data
 PUBLIC, HIDDEN = 0, 1          # payload_type: readable by all, or encrypted (Hidden Mode)
 U64 = 1 << 64
 
@@ -117,6 +128,21 @@ class Transaction:
     def ticket_candidate(self) -> bool:
         return self.payload[-1] == 1
 
+    # a call that joins tokens (kind CONTRACT_CALL_TOKEN):
+    # payload = token id (32 bytes) | units (8 bytes) | call data
+    @property
+    def call_token(self) -> bytes:
+        return self.payload[:HASH_LEN]
+
+    @property
+    def call_token_amount(self) -> int:
+        return int.from_bytes(self.payload[HASH_LEN:CALL_TOKEN_HEAD], "big")
+
+    @property
+    def call_data(self) -> bytes:
+        """The call data of a contract call, with or without tokens."""
+        return self.payload[CALL_TOKEN_HEAD:] if self.kind == CONTRACT_CALL_TOKEN else self.payload
+
     # ----------------------------------------------------------------- signature
     def sign(self, kp: KeyPair) -> "Transaction":
         if kp.public != self.sender_pub:
@@ -129,14 +155,17 @@ class Transaction:
 
     # ---------------------------------------------------------------- validation
     def check_static(self, params, tokens: bool = False, contracts: bool = False,
-                     polw2: bool = False) -> None:
+                     polw2: bool = False, call_tokens: bool = False) -> None:
         """Checks that need no chain state. Raises TxError. `tokens` says whether the
         rule TOKENS applies at the height the transaction is checked for: without it
         the token kinds are unknown, as they were before the rule existed. `contracts`
         says the same for the rule CONTRACTS and the contract kinds, `polw2` for the
-        rule POLW2 and the form of a ticket."""
+        rule POLW2 and the form of a ticket, `call_tokens` for the rule CALL_TOKENS and
+        the call that joins tokens (it needs the two rules TOKENS and CONTRACTS too)."""
         if self.kind not in KINDS and not (tokens and self.kind in ASSET_KINDS) \
                 and not (contracts and self.kind in CONTRACT_KINDS):
+            raise TxError("unknown transaction kind")
+        if self.kind == CONTRACT_CALL_TOKEN and not (call_tokens and tokens):
             raise TxError("unknown transaction kind")
         if len(self.sender_pub) != PUB_LEN or len(self.to) != ADDR_LEN:
             raise TxError("malformed key or address")
@@ -170,7 +199,12 @@ class Transaction:
             else:
                 if self.to == ZERO_ADDR:
                     raise TxError("a call names the contract")
-                if len(self.payload) > MAX_CALLDATA:
+                if self.kind == CONTRACT_CALL_TOKEN:
+                    if len(self.payload) < CALL_TOKEN_HEAD:
+                        raise TxError("a call that joins tokens names a token and a number of units")
+                    if self.call_token_amount == 0:
+                        raise TxError("token amount out of range")
+                if len(self.call_data) > MAX_CALLDATA:
                     raise TxError("payload too large")
             return
         if len(self.payload) > params.max_tx_payload:
@@ -363,3 +397,15 @@ def contract_call(kp: KeyPair, to: bytes, data: bytes, nonce: int, base_fee: int
     from .rsvm.contracts import fee_for_gas
     return Transaction(chain_id, CONTRACT_CALL, kp.public, nonce, to, amount,
                        fee_for_gas(base_fee, gas), PUBLIC, data).sign(kp)
+
+
+def contract_call_token(kp: KeyPair, to: bytes, token: bytes, units: int, data: bytes, nonce: int,
+                        base_fee: int, chain_id: int, gas: int, amount: int = 0) -> Transaction:
+    """Call the contract at `to` and join `units` of the native token `token` to the
+    call (rule CALL_TOKENS); `amount` is the REGAM sent along, as for contract_call."""
+    from .rsvm.contracts import fee_for_gas
+    if len(token) != HASH_LEN or not 0 < units < U64:
+        raise TxError("a call that joins tokens names a token and a number of units")
+    payload = token + units.to_bytes(8, "big") + data
+    return Transaction(chain_id, CONTRACT_CALL_TOKEN, kp.public, nonce, to, amount,
+                       fee_for_gas(base_fee, gas), PUBLIC, payload).sign(kp)

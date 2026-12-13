@@ -70,6 +70,7 @@ Une entrée jamais écrite vaut 0 (`false`, adresse nulle).
 ```
 pub fn withdraw(amount: u256) { ... }        // appelable de l'extérieur
 pub payable fn deposit() { ... }             // accepte des REGAM (value)
+pub token_payable fn sell() { ... }          // accepte des jetons joints à l'appel (règle CALL_TOKENS)
 pub view fn balance_of(who: address) -> u256 { ... }   // ne change rien
 fn helper(x: u256) -> u256 { ... }           // interne, appelable par le contrat seul
 init(owner: address) { ... }                 // exécuté une fois, au déploiement
@@ -80,6 +81,9 @@ receive { ... }                              // appel sans données (accepte des
   `withdraw(u256)`. Les données d'un appel sont le sélecteur suivi d'un mot de 32 octets par
   argument.
 - Une fonction sans `payable` **refuse** les REGAM envoyés avec l'appel.
+- Une fonction `token_payable` reçoit des unités d'un jeton natif jointes à l'appel (voir
+  « Recevoir des jetons » plus bas). Dans un contrat qui en a une, toutes les autres
+  fonctions, et `receive`, **refusent** des jetons joints (« tokens not accepted »).
 - Une fonction `view` ne peut ni écrire l'état, ni émettre d'événement, ni payer, ni appeler
   une fonction qui n'est pas `view`.
 - Une fonction qui renvoie une valeur doit finir par `return` sur tous ses chemins.
@@ -119,15 +123,61 @@ second terme n'est pas évalué si le premier suffit).
 | `transfer(to, amount)` | bool | payer des REGAM, sans exécuter de code chez `to` |
 | `token_balance(t, a)` | u256 | le solde de `a` en jeton natif `t` |
 | `token_send(t, to, amount)` | bool | payer des unités d'un jeton natif que le contrat détient |
+| `token_in` | u256 | l'identifiant du jeton joint à l'appel, 0 si aucun (règle `CALL_TOKENS`) |
+| `token_value` | u256 | les unités de ce jeton jointes à l'appel, 0 si aucune |
 | `hash(x, ...)` | u256 | BLAKE2b-256 des valeurs (1 à 16) |
 
 Ces noms sont réservés : ils ne peuvent pas servir de nom de variable ou de paramètre.
+
+## Recevoir des jetons (règle `CALL_TOKENS`)
+
+Un contrat ne voit pas qui lui envoie des jetons par un simple envoi. Pour recevoir des
+jetons **de celui qui l'appelle**, dans la même transaction, une fonction se déclare
+`token_payable` :
+
+```
+pub token_payable fn sell(min_out: u256) -> u256 {
+    require(token_in == token, "wrong token");     // quel jeton m'arrive ?
+    let out = rgc_for(token_value);                 // combien ?
+    ...
+    transfer(caller, out);
+    return out;
+}
+```
+
+- Les jetons sont déjà dans le contrat quand la fonction commence. Si elle annule
+  (`require`, `revert`, une faute), ils **reviennent à l'appelant**.
+- `token_in` et `token_value` valent 0 quand rien n'est joint.
+- Le compilateur refuse une fonction `token_payable` qui ne regarde jamais `token_in` :
+  elle prendrait n'importe quel jeton pour celui qu'elle attend.
+- Il refuse aussi `token_in` et `token_value` dans un contrat sans fonction `token_payable`,
+  et dans `init` (aucun jeton ne se joint à un déploiement).
+- Une fonction peut être `payable` et `token_payable` à la fois : elle reçoit alors des
+  REGAM et des jetons dans le même appel.
+- Un contrat **sans** fonction `token_payable` se compile exactement comme avant, sans
+  aucune instruction de la règle : il tourne aussi sur un réseau qui ne l'a pas. Des jetons
+  joints à un de ses appels y resteraient, comme des jetons envoyés par un simple envoi.
+- Un contrat **avec** une fonction `token_payable` ne tourne que sur un réseau qui a la
+  règle (`call_tokens` dans sa description et dans `GET /status`). Ailleurs il se
+  déploierait, mais chacun de ses appels échouerait : la commande `contract-deploy` refuse
+  donc de l'y envoyer.
+
+Appeler une telle fonction en ligne de commande :
+
+```
+rsvm contract-call --key ma-cle.json --to RG…contrat --script mon-contrat.rsc --fn sell --params "0" --token <identifiant> --token-amount 500
+```
+
+La règle, la transaction et les prix : `docs/RSVM.md`, « Jetons joints à un appel ».
 
 ## La sécurité, assurée par le compilateur
 
 - **Dépassements** : `+`, `-` et `*` annulent l'appel (« overflow ») au lieu de faire le tour
   du compteur ; `/` et `%` annulent sur une division par zéro.
 - **REGAM non voulus** : une fonction sans `payable` les refuse (« not payable »).
+- **Jetons non voulus** : dans un contrat qui reçoit des jetons, une fonction sans
+  `token_payable` les refuse (« tokens not accepted ») ; une fonction `token_payable` doit
+  vérifier `token_in`.
 - **Arguments** : la taille des données d'appel doit être exacte (« bad arguments ») ; un
   `bool` autre que 0 ou 1 est refusé.
 - **Paiements** : `transfer(...)` et `token_send(...)` écrits comme instructions annulent tout
@@ -199,7 +249,7 @@ c.abi                        # fonctions, sélecteurs, événements
 | `docs/exemples-rsvm/sequestre.rsc` | séquestre acheteur / vendeur / arbitre |
 | `docs/exemples-rsvm/multisig.rsc` | portefeuille à 3 signataires, paiement à 2 approbations |
 | `docs/exemples-rsvm/vente.rsc` | vente de jetons natifs à prix fixe, limite par acheteur, arrêt et reprise des invendus |
-| `docs/exemples-rsvm/pool.rsc` | pool « un jeton contre des RGC » à liquidité bloquée jusqu'à une date (`docs/POOL.md`) |
+| `docs/exemples-rsvm/pool.rsc` | pool « un jeton contre des RGC » à liquidité bloquée jusqu'à une date, achat et vente (`docs/POOL.md`) ; demande la règle `CALL_TOKENS` |
 
 Tous sont testés (`tests/test_script.py`, et `tests/test_pool.py` pour le pool) : compilés,
 déployés, appelés, refus compris.

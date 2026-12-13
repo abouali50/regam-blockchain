@@ -9,15 +9,17 @@
 //    `tokens` jetons et ces RGC. Le premier prix est « RGC joints / tokens ».
 // 4. Chacun peut acheter : buy(min_out) en joignant des RGC. Le prix suit la règle du
 //    produit constant (x * y = k) ; 0,3 % de frais restent dans le pool.
-// 5. Avant la date, personne ne peut rien retirer, pas même le créateur. Il peut
-//    repousser la date (extend), jamais l'avancer.
-// 6. Après la date, les achats s'arrêtent (pas de cadenas, pas d'achat) et le créateur
-//    peut reprendre tout ce que le pool contient (withdraw) : le pool est alors fermé.
+// 5. Chacun peut revendre : sell(min_out) en joignant ses jetons à l'appel. Les jetons
+//    et le paiement en RGC passent dans la même transaction : personne ne peut se
+//    faire payer à la place du vendeur.
+// 6. Avant la date, personne ne peut retirer la liquidité, pas même le créateur. Il
+//    peut repousser la date (extend), jamais l'avancer.
+// 7. Après la date, les achats s'arrêtent (pas de cadenas, pas d'achat), les ventes
+//    restent possibles, et le créateur peut reprendre tout ce que le pool contient
+//    (withdraw) : le pool est alors fermé.
 //
-// Limite connue : ce contrat ne rachète pas les jetons (pas de vente au pool). Un contrat
-// REGAM ne voit pas qui lui envoie des jetons ; tant que la RSVM ne permet pas de joindre
-// des jetons à un appel, une vente ne peut pas être payée au bon vendeur à coup sûr.
-// Voir docs/POOL.md.
+// La vente demande la règle CALL_TOKENS (jetons joints à un appel, docs/RSVM.md) : ce
+// contrat ne tourne que sur un réseau qui l'a. Voir docs/POOL.md.
 contract PoolCadenas {
     storage creator: address;
     storage token: u256;            // l'identifiant du jeton natif du pool
@@ -26,8 +28,9 @@ contract PoolCadenas {
     storage reserve_rgc: u256;      // les RGC qui comptent dans le prix
     storage reserve_token: u256;    // les jetons qui comptent dans le prix
     storage opened_at: u256;        // moment de l'ouverture (ms), 0 avant
-    storage trades: u256;           // nombre d'achats
+    storage trades: u256;           // nombre d'achats et de ventes
     storage volume: u256;           // RGC payés par les acheteurs, au total
+    storage paid_back: u256;        // RGC payés aux vendeurs, au total
 
     const CREATED: u256 = 0;
     const OPEN: u256 = 1;
@@ -38,6 +41,7 @@ contract PoolCadenas {
 
     event Opened(tokens: u256, rgc: u256, until: u256);
     event Bought(buyer: address, paid: u256, tokens: u256);
+    event Sold(seller: address, tokens: u256, rgc: u256);
     event Extended(until: u256);
     event Withdrawn(tokens: u256, rgc: u256);
     event Cancelled(tokens: u256, rgc: u256);
@@ -90,6 +94,33 @@ contract PoolCadenas {
         volume += value;
         token_send(token, caller, out);
         emit Bought(caller, value, out);
+        return out;
+    }
+
+    // RGC reçus pour `sold` jetons, au prix du moment. Mêmes arrondis que pour un
+    // achat : les frais vers le haut, les RGC vers le bas.
+    view fn rgc_for(sold: u256) -> u256 {
+        let fee = (sold * FEE + BASE - 1) / BASE;
+        let net = sold - fee;
+        return reserve_rgc * net / (reserve_token + net);
+    }
+
+    // Vendre au pool les jetons joints à l'appel. Ils arrivent et les RGC repartent
+    // dans la même transaction ; si l'appel est refusé, les jetons reviennent au
+    // vendeur. Seul le jeton du pool est accepté. La vente reste ouverte après la fin
+    // du cadenas, tant que le pool n'est pas fermé : on doit toujours pouvoir sortir.
+    pub token_payable fn sell(min_out: u256) -> u256 {
+        require(step == OPEN, "pool not open");
+        require(token_in == token, "wrong token");
+        let out = rgc_for(token_value);
+        require(out > 0, "amount too small");
+        require(out >= min_out, "price moved: less than the minimum asked");
+        reserve_token += token_value;
+        reserve_rgc -= out;
+        trades += 1;
+        paid_back += out;
+        transfer(caller, out);
+        emit Sold(caller, token_value, out);
         return out;
     }
 
@@ -154,10 +185,17 @@ contract PoolCadenas {
     pub view fn token_reserve() -> u256 { return reserve_token; }
     pub view fn trade_count() -> u256 { return trades; }
     pub view fn total_paid() -> u256 { return volume; }
+    pub view fn total_paid_back() -> u256 { return paid_back; }
 
-    // Combien de jetons on recevrait maintenant pour `paid` RGC (0 si le pool n'achète pas).
+    // Combien de jetons on recevrait maintenant pour `paid` RGC (0 si le pool ne vend pas).
     pub view fn quote_buy(paid: u256) -> u256 {
         if step != OPEN || timestamp >= unlock_at { return 0; }
         return tokens_for(paid);
+    }
+
+    // Combien de RGC on recevrait maintenant pour `sold` jetons (0 si le pool est fermé).
+    pub view fn quote_sell(sold: u256) -> u256 {
+        if step != OPEN { return 0; }
+        return rgc_for(sold);
     }
 }

@@ -4,11 +4,12 @@ Auteur : Aziz Mernissi · 13 décembre 2026
 
 `docs/exemples-rsvm/pool.rsc` est un contrat REGAM Script : un pool « un jeton natif contre
 des RGC » dont la liquidité est **bloquée jusqu'à une date** choisie par le créateur du
-jeton. L'acheteur lit la date sur la chaîne avant d'acheter : il sait que le créateur ne
-peut pas partir avec la liquidité avant.
+jeton. Chacun peut y acheter le jeton avec des RGC et le revendre contre des RGC. L'acheteur
+lit la date sur la chaîne avant d'acheter : il sait que le créateur ne peut pas partir avec
+la liquidité avant.
 
-Ce contrat vit sur un réseau qui a les contrats (un testnet). **Il n'est pas sur le
-mainnet** : la règle `CONTRACTS` n'y a pas de hauteur (`docs/RSVM.md`).
+Ce contrat vit sur un réseau qui a les contrats **et la règle `CALL_TOKENS`** (un testnet).
+**Il n'est pas sur le mainnet** : ces règles n'y ont pas de hauteur (`docs/RSVM.md`).
 
 ## Le déroulement
 
@@ -20,6 +21,8 @@ mainnet** : la règle `CONTRACTS` n'y a pas de hauteur (`docs/RSVM.md`).
 | Créateur | ouvre le pool | `open(tokens)` en joignant ses RGC : premier prix = RGC joints / `tokens` |
 | Acheteur | demande le prix | `quote_buy(rgc)` : lecture gratuite |
 | Acheteur | achète | `buy(min_out)` en joignant des RGC |
+| Vendeur | demande le prix | `quote_sell(jetons)` : lecture gratuite |
+| Vendeur | vend | `sell(min_out)` en **joignant ses jetons à l'appel** : une seule transaction |
 | Créateur | repousse le cadenas | `extend(nouvelle_date)` : plus tard seulement |
 | Créateur | reprend tout, après la date | `withdraw()` : le pool est fermé |
 
@@ -31,18 +34,30 @@ ce qu'il a envoyé.
 Chaque ligne est vérifiée par un test (`tests/test_pool.py`).
 
 - **Le cadenas tient.** Avant la date, `withdraw()` est refusé à tout le monde, créateur
-  compris (« still locked »). Aucune autre fonction ne sort la liquidité du pool.
+  compris (« still locked »). Aucune autre fonction ne sort la liquidité du pool, sinon
+  l'échange au prix du pool, ouvert à tous.
 - **La date ne s'avance jamais.** `extend` n'accepte qu'une date plus tardive que
   l'actuelle, et jamais une date déjà passée.
 - **Pas de cadenas, pas d'achat.** Dès que la date est atteinte, `buy` est refusé
   (« lock ended: buying is closed ») : personne n'achète dans un pool que son créateur peut
   vider. Si le créateur repousse la date, les achats reprennent.
-- **Le prix suit le produit constant.** Jetons reçus = `réserve_jetons × net / (réserve_rgc +
-  net)`, où `net` est le paiement moins 0,3 % de frais. Les frais restent dans le pool.
-- **Les arrondis vont au pool.** Les frais sont arrondis vers le haut, les jetons vers le
-  bas : le produit des deux réserves ne baisse jamais, et personne n'achète sans frais.
-- **L'acheteur fixe son minimum.** Si le prix a bougé et qu'il recevrait moins que
-  `min_out`, tout est annulé et ses RGC lui sont rendus.
+- **On peut toujours sortir.** `sell` reste ouvert après la date, tant que le créateur n'a
+  pas fermé le pool.
+- **Le prix suit le produit constant.** Pour un achat : jetons reçus = `réserve_jetons × net
+  / (réserve_rgc + net)`. Pour une vente : RGC reçus = `réserve_rgc × net / (réserve_jetons
+  + net)`. `net` est ce qu'on apporte moins 0,3 % de frais ; les frais restent dans le pool.
+- **Les arrondis vont au pool.** Les frais sont arrondis vers le haut, ce qu'on reçoit vers
+  le bas : le produit des deux réserves ne baisse jamais, et personne n'échange sans frais.
+- **Tourner en rond ne rapporte rien.** Acheter puis tout revendre rend toujours moins que
+  ce qu'on a payé.
+- **Chacun fixe son minimum.** Si le prix a bougé et qu'on recevrait moins que `min_out`,
+  tout est annulé : les RGC de l'acheteur, ou les jetons du vendeur, lui sont rendus.
+- **Personne n'est payé pour les jetons d'un autre.** Les jetons d'une vente sont joints à
+  l'appel du vendeur : ils arrivent et le paiement repart dans la même transaction. Des
+  jetons envoyés au pool par un simple envoi ne donnent de droit à personne.
+- **Seul le jeton du pool est accepté.** `sell` refuse tout autre jeton (« wrong token »),
+  et les autres fonctions refusent des jetons joints (« tokens not accepted ») : dans les
+  deux cas ils reviennent à celui qui les a joints.
 - **Le prix ne se manipule pas par un envoi.** Le prix se calcule sur les réserves que le
   contrat compte lui-même, pas sur son solde : des jetons ou des RGC envoyés au contrat ne
   changent rien au prix. Le créateur écrit lui-même la quantité de départ (`open(tokens)`) :
@@ -55,6 +70,14 @@ Chaque ligne est vérifiée par un test (`tests/test_pool.py`).
 La date se compare à l'horodatage du bloc. Les validateurs le bornent : un bloc ne peut pas
 dater d'avant son parent, et un bloc trop en avance sur leur horloge n'obtient pas leur vote
 (`max_clock_drift_ms`). Le cadenas vaut donc ce que vaut le comité des validateurs.
+
+## Ce que le cadenas ne garantit pas
+
+Le cadenas bloque **la liquidité du pool**. Il ne bloque pas **les jetons que le créateur
+garde pour lui** : il peut les vendre au pool comme tout le monde, au prix du pool, et faire
+baisser le prix. La fiche de confiance doit donc montrer aussi ce que le créateur détient,
+et si le jeton est ouvert (il pourrait en émettre d'autres). Un cadenas pour les jetons du
+créateur (un contrat qui les retient jusqu'à une date) est l'étape suivante naturelle.
 
 ## Ce que la fiche de confiance peut afficher
 
@@ -69,8 +92,10 @@ Lu dans le contrat, gratuitement (`POST /contract/call`, ou `regam contract --sc
 | `unlock_time()` | la fin du cadenas (ms) |
 | `open_time()` | le moment de l'ouverture (ms) : la durée totale du cadenas s'en déduit |
 | `rgc_reserve()`, `token_reserve()` | la liquidité bloquée, donc le prix du moment |
-| `trade_count()`, `total_paid()` | le nombre d'achats et les RGC payés au total |
+| `trade_count()` | le nombre d'achats et de ventes |
+| `total_paid()`, `total_paid_back()` | les RGC payés par les acheteurs, et payés aux vendeurs |
 | `quote_buy(rgc)` | les jetons reçus maintenant pour ce paiement |
+| `quote_sell(jetons)` | les RGC reçus maintenant pour ces jetons |
 
 Lu dans la chaîne, sans contrat :
 
@@ -88,7 +113,9 @@ créateur ne peut pas cacher une fonction piégée dans son jeton.
 
 Ces commandes sont celles de `tests/test_pool_reseau.py`, qui les joue sur un vrai réseau
 local. Sur le testnet de Paris, la commande est `rsvm` et la clé
-`/var/lib/regam-rsvm/faucet.json`.
+`/var/lib/regam-rsvm/faucet.json`. Le testnet doit tourner avec cette version (règle
+`CALL_TOKENS`) : sinon la commande refuse de déployer le pool, en disant que le réseau ne
+permet pas de joindre des jetons à un appel.
 
 Créer un jeton sans décimales (les quantités se lisent telles quelles) :
 
@@ -127,6 +154,18 @@ Acheter pour 10 RGC, en exigeant au moins 987 jetons :
 rsvm contract-call --key /var/lib/regam-rsvm/faucet.json --to RG…pool --script docs/exemples-rsvm/pool.rsc --fn buy --params "987" --amount 10 --gas 300000
 ```
 
+Demander ce que rapportent 500 jetons :
+
+```
+rsvm contract --address RG…pool --script docs/exemples-rsvm/pool.rsc --fn quote_sell --params "500"
+```
+
+Vendre 500 jetons, joints à l'appel (ici sans minimum exigé) :
+
+```
+rsvm contract-call --key /var/lib/regam-rsvm/faucet.json --to RG…pool --script docs/exemples-rsvm/pool.rsc --fn sell --params "0" --token IDENTIFIANT --token-amount 500 --gas 300000
+```
+
 Essayer de retirer avant la date (le reçu doit dire « still locked ») :
 
 ```
@@ -140,57 +179,38 @@ vérifie que ces coûts ne sont pas dépassés :
 
 | Opération | Gas |
 |---|---|
-| Déploiement (3 081 octets de code) | 782 761 |
-| `open` | 107 452 |
-| `buy` | 61 996 à 91 996 |
-| `extend` | 30 901 |
-| `withdraw` | 62 123 |
+| Déploiement (3 805 octets de code) | 939 154 |
+| `open` | 107 572 |
+| `buy` | 62 135 à 92 135 |
+| `sell` | 71 753 à 86 753 (dont 10 000 pour les jetons joints, prix proposé) |
+| `extend` | 31 204 |
+| `withdraw` | 62 437 |
 
-Un achat coûte donc moins de 0,0001 RGC de gas.
+Un achat ou une vente coûte donc moins de 0,0001 RGC de gas.
 
-## Limites connues
-
-### Ce contrat ne rachète pas les jetons : il manque une brique à la RSVM
+## Pourquoi la vente demande une règle de la chaîne
 
 **Un contrat REGAM ne voit pas qui lui envoie des jetons.** Recevoir des jetons n'exécute
 aucun code : le contrat constate seulement que son solde a monté.
 
-Pour vendre au pool, il faudrait donc deux transactions : envoyer les jetons, puis appeler
-`sell()`. Entre les deux, n'importe qui peut appeler `sell()` le premier et se faire payer
-les RGC à la place du vrai vendeur. Aucune écriture du contrat ne ferme ce trou :
+Sans autre moyen, vendre au pool demandait deux transactions : envoyer les jetons, puis
+appeler `sell()`. Entre les deux, n'importe qui pouvait appeler `sell()` le premier et se
+faire payer les RGC à la place du vrai vendeur. Aucune écriture du contrat ne ferme ce trou :
 
 - réserver un « tour » à un vendeur : un attaquant, ou le créateur lui-même, garde le tour
   indéfiniment et plus personne ne peut vendre ;
 - comparer les soldes avant et après : un attaquant baisse son propre solde en envoyant ses
   jetons ailleurs, et réclame les jetons arrivés d'un autre.
 
-Un pool où l'on achète sans pouvoir revendre n'est pas un marché. **Ce contrat ne doit donc
-pas être proposé au public tel quel** : c'est la première moitié, sûre et testée, en
-attendant la seconde.
+La règle `CALL_TOKENS` (`docs/RSVM.md`, « Jetons joints à un appel ») ferme le trou dans la
+chaîne elle-même : un appel de contrat porte des unités d'un jeton, comme il porte déjà des
+RGC. Elles passent du vendeur au contrat dans la transaction de l'appel et reviennent s'il
+échoue. `sell` est donc **une seule transaction**, sans fenêtre pour un voleur.
 
-### La brique proposée : joindre des jetons à un appel
+Cette règle est une **proposition** : elle est à relire, ses trois prix en gas sont à
+confirmer par Aziz Mernissi, et elle n'a de hauteur sur aucun réseau qui doit durer.
 
-Un appel de contrat peut déjà porter des RGC (`value`). La proposition est qu'il puisse
-aussi porter des unités **d'un jeton natif**, déplacées du signataire vers le contrat dans
-la même transaction, et rendues si l'appel échoue. Le contrat lirait alors deux nouvelles
-valeurs (le jeton joint et sa quantité), comme il lit `value`.
-
-Vendre deviendrait **une seule transaction**, sans fenêtre pour un voleur. La même brique
-sert à ajouter de la liquidité, à échanger un jeton contre un autre et, plus tard, au pont.
-
-C'est un changement de la chaîne (format de transaction, deux instructions de la machine,
-leur prix en gas, le langage), donc une nouvelle règle avec sa propre hauteur, absente du
-mainnet, à relire avant toute fusion. **Décision à prendre par Aziz Mernissi.**
-
-Deux autres voies existent, moins bonnes ici :
-
-- une autorisation donnée au contrat de prélever des jetons (le modèle « approve » des
-  jetons Ethereum) : deux transactions au lieu d'une, et des autorisations oubliées qui
-  restent ouvertes ;
-- une transaction qui regroupe plusieurs opérations : plus général, mais un changement
-  bien plus large.
-
-### Les autres limites de cette étape
+## Limites de cette étape
 
 - **Un pool par jeton, contre des RGC seulement.** Pas d'échange direct d'un jeton contre
   un autre.
@@ -200,15 +220,22 @@ Deux autres voies existent, moins bonnes ici :
   Une part pour la plateforme est une décision à prendre.
 - **Pas de durée minimale de cadenas dans le contrat.** La date doit seulement être dans le
   futur. C'est à la fiche d'afficher clairement un cadenas court.
-- **Le contrat ne lit pas si le jeton est ouvert ou fermé.** La fiche le lit dans la chaîne.
-- **Des jetons envoyés au pool par erreur vont au créateur**, pas à celui qui les a envoyés.
+- **Le contrat ne lit pas si le jeton est ouvert ou fermé**, ni ce que détient le créateur.
+  La fiche le lit dans la chaîne.
+- **Des jetons envoyés au pool par un simple envoi vont au créateur** au retrait, pas à
+  celui qui les a envoyés. Pour vendre, on joint ses jetons à l'appel de `sell`.
+- **Le portefeuille web ne sait pas encore joindre des jetons à un appel** : la vente se
+  fait par la ligne de commande pour l'instant. Et la liste des jetons d'une adresse ne
+  montre pas encore un jeton reçu d'un contrat (un achat au pool), bien qu'il soit détenu.
 
 ## Tests
 
-- `tests/test_pool.py` : 18 tests par de vraies transactions (ouverture, achat, arrondis,
-  cadenas, prolongation, retrait, surplus, coût), dont 80 achats tirés au hasard comparés un à un
-  à la règle récrite en Python. Douze fautes introduites exprès dans le contrat (retrait
-  avant la date, retrait par un autre, frais arrondis vers le bas, cadenas avançable…) sont
-  toutes détectées par ces tests.
-- `tests/test_pool_reseau.py` : le parcours complet sur un vrai réseau local de quatre
-  validateurs, par la ligne de commande.
+- `tests/test_pool.py` : 26 tests par de vraies transactions (ouverture, achat, vente,
+  arrondis, cadenas, prolongation, retrait, surplus, coût), dont 160 achats et ventes tirés
+  au hasard, comparés un à un à la règle récrite en Python. Vingt fautes introduites exprès
+  dans le contrat (retrait avant la date, vente payée à un autre, n'importe quel jeton
+  accepté, frais arrondis vers le bas, cadenas avançable…) sont toutes détectées par ces
+  tests.
+- `tests/test_pool_reseau.py` : le parcours complet, vente comprise, sur un vrai réseau
+  local de quatre validateurs, par la ligne de commande.
+- `tests/test_jetons_joints.py` : la règle `CALL_TOKENS` elle-même (33 tests).

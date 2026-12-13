@@ -1,6 +1,7 @@
 """Le pool avec cadenas sur un vrai réseau local, par la ligne de commande : les
-commandes de docs/POOL.md, telles qu'on les tape sur un testnet. Le passage de la date
-du cadenas est vérifié dans tests/test_pool.py, où l'heure du bloc se règle à la main.
+commandes de docs/POOL.md, telles qu'on les tape sur un testnet, vente comprise (des
+jetons joints à l'appel, règle CALL_TOKENS). Le passage de la date du cadenas est
+vérifié dans tests/test_pool.py, où l'heure du bloc se règle à la main.
 Author: Aziz Mernissi"""
 import json
 import os
@@ -34,6 +35,8 @@ def test_le_pool_avec_cadenas_en_ligne_de_commande(tmp_path, procs):
     wait_for(lambda: json.loads(get(rpc, "/status")[2])["height"] >= 2, timeout=60)
     status = json.loads(get(rpc, "/status")[2])
     assert status["contracts"] is True and status["tokens"] is True
+    assert status["call_tokens"] is True                  # la vente joint des jetons à l'appel
+    assert status["gas_schedule"] == 2
     creator = os.path.join(net, "faucet.json")            # le créateur du jeton et du pool
     buyer = str(tmp_path / "acheteur.json")
     buyer_addr = regam("keygen", "--out", buyer).stdout.split()[2]
@@ -49,6 +52,10 @@ def test_le_pool_avec_cadenas_en_ligne_de_commande(tmp_path, procs):
         return _receipt(rpc, regam("contract-call", "--rpc", url, "--key", key, "--to", pool,
                                    "--script", POOL, "--fn", fn, "--params", params,
                                    "--amount", amount, "--gas", "300000").stdout)
+
+    def held(address: str) -> int:
+        status, _, body = get(rpc, f"/token/{tid}/{address}")
+        return int(json.loads(body)["balance"]) if status == 200 else 0
 
     # 1. un jeton, sans décimales pour que les quantités se lisent telles quelles
     out = regam("token-create", "--rpc", url, "--key", creator, "--symbol", "POOL",
@@ -83,10 +90,42 @@ def test_le_pool_avec_cadenas_en_ligne_de_commande(tmp_path, procs):
     assert json.loads(get(rpc, f"/contract/{pool}")[2])["balance"] == str(1_010 * 10 ** 9)
     assert read("trade_count") == 1 and read("quote_buy", "10rgc") < quote
 
-    # 5. le cadenas tient : ni retrait, ni date avancée, pas même par le créateur
+    # 5. l'acheteur revend 500 jetons, joints à son appel : une seule transaction
+    out = regam("contract", "--rpc", url, "--address", pool, "--script", POOL, "--fn", "quote_sell",
+                "--params", "500").stdout
+    quote = int(re.search(r"\(= (\d+)\)", out).group(1))
+    assert 4 * 10 ** 9 < quote < 6 * 10 ** 9              # environ 5 RGC pour 500 jetons
+    # la lecture seule imagine la vente, jetons joints, sans rien écrire
+    out = regam("contract", "--rpc", url, "--address", pool, "--script", POOL, "--fn", "sell",
+                "--params", "0", "--from", buyer_addr, "--token", tid, "--token-amount", "500").stdout
+    assert "appel (lecture seule) : succès" in out and f"(= {quote})" in out
+    assert held(buyer_addr) == 987 and held(pool) == 100_000 - 987
+    out = regam("contract-call", "--rpc", url, "--key", buyer, "--to", pool, "--script", POOL,
+                "--fn", "sell", "--params", str(quote), "--token", tid, "--token-amount", "500",
+                "--gas", "300000").stdout
+    assert "avec 500 POOL" in out
+    receipt = _receipt(rpc, out)
+    assert receipt["success"] is True and int(receipt["output"], 16) == quote
+    assert held(buyer_addr) == 487 and held(pool) == 100_000 - 487
+    assert json.loads(get(rpc, f"/contract/{pool}")[2])["balance"] == str(1_010 * 10 ** 9 - quote)
+    assert read("trade_count") == 2 and read("total_paid_back") == quote
+    # joindre des jetons à une fonction qui n'en prend pas est refusé avant tout envoi
+    bad = regam("contract-call", "--rpc", url, "--key", buyer, "--to", pool, "--script", POOL,
+                "--fn", "buy", "--params", "0", "--token", tid, "--token-amount", "5",
+                "--gas", "300000", check=False)
+    assert bad.returncode != 0 and "n'accepte pas de jetons" in bad.stderr + bad.stdout
+    # et un mauvais prix rend les jetons au vendeur
+    out = regam("contract-call", "--rpc", url, "--key", buyer, "--to", pool, "--script", POOL,
+                "--fn", "sell", "--params", str(10 ** 12), "--token", tid, "--token-amount", "100",
+                "--gas", "300000").stdout
+    assert _refused(_receipt(rpc, out), "price moved: less than the minimum asked")
+    assert held(buyer_addr) == 487
+    pool_rgc = json.loads(get(rpc, f"/contract/{pool}")[2])["balance"]
+
+    # 6. le cadenas tient : ni retrait, ni date avancée, pas même par le créateur
     assert _refused(call(creator, "withdraw"), "still locked")
     assert _refused(call(buyer, "withdraw"), "only the creator")
     assert _refused(call(creator, "extend", str(until - DAY)), "the lock can only be extended")
     assert call(creator, "extend", str(until + 30 * DAY))["success"] is True
     assert read("unlock_time") == until + 30 * DAY and read("locked") == 1
-    assert json.loads(get(rpc, f"/contract/{pool}")[2])["balance"] == str(1_010 * 10 ** 9)
+    assert json.loads(get(rpc, f"/contract/{pool}")[2])["balance"] == pool_rgc
