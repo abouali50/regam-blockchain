@@ -33,6 +33,16 @@ def test_the_wallet_calls_the_functions_of_the_published_pool():
     assert f"const POOL_BUY = '{POOL_BUY}', POOL_SELL = '{POOL_SELL}'" in page and "__POOL_" not in page
 
 
+def test_the_sheet_and_the_wallet_word_the_weight_of_a_trade_alike():
+    """La fiche et le portefeuille sont deux pages séparées : la phrase qui dit le poids
+    d'un échange est écrite dans chacune. C'est le même texte, à la lettre près."""
+    from regam.pool_page import POOL_PAGE
+    WALLET_PAGE = wallet_page(7342)
+    cut = lambda page: re.search(r"\nfunction weightOf\(side, q\) \{\n.*?\n\}\n", page, re.S).group(0)   # noqa: E731
+    assert cut(POOL_PAGE) == cut(WALLET_PAGE)
+    assert "pèse lourd dans ce pool" in cut(POOL_PAGE) and "Math.floor" in cut(POOL_PAGE)
+
+
 def test_buy_and_sell_from_the_sheet_through_the_wallet(tmp_path, procs):
     net = str(tmp_path / "net")
     base = free_base_port(10)
@@ -91,7 +101,7 @@ def test_buy_and_sell_from_the_sheet_through_the_wallet(tmp_path, procs):
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
         result = lambda kind, text: page.locator(                          # noqa: E731
-            f"#pool .msg.{kind}:not(#pool-alerts)", has_text=text)
+            f"#pool .msg.{kind}:not(#pool-alerts):not(#pool-weight)", has_text=text)
 
         # ---- la fiche : pas de bouton sans prix ; avec un prix, un lien vers le portefeuille
         page.goto(url + "/pools#/" + pool)
@@ -183,6 +193,48 @@ def test_buy_and_sell_from_the_sheet_through_the_wallet(tmp_path, procs):
         assert back - 10 ** 6 < rgc(me) - coins < back            # ce que le pool a rendu, moins les frais
         kinds = [t["kind"] for t in read(f"/history/{me}")["txs"]]
         assert kinds.count(16) == 2 and kinds.count(17) == 1      # deux achats (un refusé), une vente
+        # ---- le poids de l'échange dans le pool : dit sous le devis, puis dans la question
+        def poids(side: str, amount: int) -> tuple[str, str]:
+            q = read(f"/pool/{pool}/{side}/{amount}")
+            bp = q["impact_bp"]
+            lost = str(bp // 100) if bp >= 1000 else f"{bp // 10 / 10:.1f}".replace(".", ",")
+            return q["impact"], f"tu reçois {lost} % de moins qu’au prix du moment."
+        assert page.locator("#pool-weight").is_hidden()           # 5,5 ATLAS : rien à dire
+        assert all("pèse" not in d for d in dialogs)              # ni dans les questions déjà posées
+        regam("send", "--rpc", url, "--key", faucet, "--to", me, "--amount", "700")
+        wait_for(lambda: rgc(me) > 700 * UNIT, timeout=60)
+        page.click("#pool-buy")
+        level, said = poids("buy", 150 * UNIT)
+        assert level == "warn"
+        page.fill("#pool-amount", "150")
+        page.locator("#pool-weight.msg.warn", has_text="Ton achat pèse dans ce pool : " + said).wait_for()
+        assert "moins cher par jeton" not in page.inner_text("#pool-weight")
+        level, said = poids("buy", 600 * UNIT)
+        assert level == "danger"
+        heavy = "Ton achat pèse lourd dans ce pool : " + said + " Acheter moins coûte moins cher par jeton."
+        page.fill("#pool-amount", "600")
+        page.locator("#pool-weight.msg.bad", has_text=heavy).wait_for()
+        tokens, quote = held(me), int(read(f"/pool/{pool}/buy/{600 * UNIT}")["out"])
+        page.click("#pool-go")
+        result("ok", "Acheté").wait_for(timeout=90_000)
+        assert "Je paie 600 RGC" in dialogs[-1] and heavy in dialogs[-1]
+        assert dialogs[-1].index(heavy) < dialogs[-1].index("la fiche de ce pool signale")
+        assert held(me) == tokens + quote                         # la page le dit, elle ne bloque pas
+        page.click("#pool-sell")
+        level, said = poids("sell", 5_000_000)
+        assert level == "danger"
+        page.fill("#pool-amount", "50000")                        # 5 000 000 unités
+        page.locator("#pool-weight.msg.bad", has_text="Ta vente pèse lourd dans ce pool : " + said
+                     + " Vendre moins rapporte plus par jeton.").wait_for()
+        page.fill("#pool-amount", "")                             # plus de montant : plus de ligne
+        page.locator("#pool-weight").wait_for(state="hidden")
+        page.fill("#pool-amount", "50000")
+        page.locator("#pool-weight.msg.bad").wait_for()
+        page.fill("#pool-amount", "5,5")
+        page.locator("#pool-weight").wait_for(state="hidden")
+        page.locator("#pool-quote", has_text="Tu reçois environ").wait_for()
+        assert page.locator("#pool-weight").is_hidden()
+
         # plus que ce qu'on détient : refusé avant toute signature
         asked_before = len(dialogs)
         page.fill("#pool-amount", "999999")

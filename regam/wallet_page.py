@@ -36,10 +36,12 @@ _PAGE = r"""<!doctype html>
 <link rel="icon" href="__LOGO__">
 <style>
 :root { --bg:#f5f6f8; --card:#fff; --text:#14171c; --muted:#5d6878; --line:#e3e6eb;
-        --ok:#0a7d5a; --okbg:#e3f5ee; --bad:#b42318; --badbg:#fde8e6; --accent:#14171c; }
+        --ok:#0a7d5a; --okbg:#e3f5ee; --bad:#b42318; --badbg:#fde8e6; --warn:#8f5500; --warnbg:#fbecd0;
+        --accent:#14171c; }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#0e1116; --card:#161b22; --text:#e7eaef; --muted:#93a0b1; --line:#262d38;
-          --ok:#45d6a0; --okbg:#10291f; --bad:#ff8a7c; --badbg:#33161a; --accent:#e7eaef; } }
+          --ok:#45d6a0; --okbg:#10291f; --bad:#ff8a7c; --badbg:#33161a; --warn:#f3b95a; --warnbg:#3a2a0c;
+          --accent:#e7eaef; } }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--text);
        font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
@@ -68,6 +70,8 @@ button:disabled { opacity:.5; cursor:default; }
 .grid b { display:block; font-variant-numeric:tabular-nums; }
 .msg { margin-top:12px; padding:10px 12px; border-radius:10px; font-size:14px; overflow-wrap:anywhere; }
 .msg.ok { background:var(--okbg); color:var(--ok); } .msg.bad { background:var(--badbg); color:var(--bad); }
+.msg.warn { background:var(--warnbg); color:var(--warn); }
+[hidden] { display:none !important; }
 .seed { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin:12px 0; }
 .seed span { font-family:ui-monospace,Menlo,monospace; font-size:16px; text-align:center; padding:6px 0;
              border:1px solid var(--line); border-radius:8px; }
@@ -1009,6 +1013,19 @@ function lasting(ms) {
   const d = Math.floor(ms / 86400000), h = Math.floor(ms / 3600000), m = Math.max(Math.floor(ms / 60000), 1);
   return d >= 2 ? d.toLocaleString('fr-FR') + ' jours' : h >= 2 ? h + ' heures' : m + (m > 1 ? ' minutes' : ' minute');
 }
+// The weight of a trade in its pool, as the node measured it: "impact_bp" is what the
+// trade loses against the price of the moment, in hundredths of a percent, "impact" its
+// level. Nothing is said below the first threshold. The percentage is cut, never rounded up.
+function weightOf(side, q) {
+  const bp = q.impact_bp;
+  if ((q.impact !== 'warn' && q.impact !== 'danger') || !Number.isInteger(bp) || bp < 0 || bp > 10000) return null;
+  const lost = bp >= 1000 ? Math.floor(bp / 100) + ' %'
+    : (Math.floor(bp / 10) / 10).toLocaleString('fr-FR', {minimumFractionDigits: 1}) + ' %';
+  const heavy = q.impact === 'danger';
+  return {level: q.impact, text: (side === 'buy' ? 'Ton achat' : 'Ta vente') + (heavy ? ' pèse lourd dans ce pool' : ' pèse dans ce pool') +
+    ' : tu reçois ' + lost + ' de moins qu’au prix du moment.' +
+    (heavy ? (side === 'buy' ? ' Acheter moins coûte moins cher par jeton.' : ' Vendre moins rapporte plus par jeton.') : '')};
+}
 function poolLink() {
   const m = location.hash.match(/^#\/pool\/(RG[0-9a-f]{72})\/(acheter|vendre)(?:\/(\d{1,20}))?$/);
   return m ? {address: m[1], side: m[2] === 'acheter' ? 'buy' : 'sell', amount: m[3] || ''} : null;
@@ -1034,6 +1051,11 @@ function poolForm(root, title, want, s) {
   const field = el('input', {id: 'pool-amount', inputmode: 'decimal', autocomplete: 'off'});
   const label = el('label', {for: 'pool-amount'}), held = el('p', {class: 'muted', id: 'pool-held'});
   const quote = el('p', {id: 'pool-quote'}), box = el('div'), go = el('button', {id: 'pool-go'});
+  const weight = el('div', {id: 'pool-weight', hidden: ''});
+  const weigh = q => {                   // said under the quote, orange then red
+    const w = q ? weightOf(side, q) : null;
+    weight.hidden = !w; weight.textContent = w ? w.text : ''; weight.className = w ? 'msg ' + (w.level === 'danger' ? 'bad' : 'warn') : '';
+  };
   const tol = el('select', {id: 'pool-tol'}, ...[[50, '0,5 %'], [100, '1 %'], [300, '3 %'], [500, '5 %']].map(
     ([bp, text]) => { const o = el('option', {value: String(bp)}, text); if (bp === 100) o.selected = true; return o; }));
   const tabBuy = el('button', {id: 'pool-buy', on: {click: () => mode('buy')}}, 'J’achète');
@@ -1043,12 +1065,13 @@ function poolForm(root, title, want, s) {
   const shown = (v, s2) => s2 === 'buy' ? tokenAmount(v, t.decimals) + ' ' + sym : amount(v) + ' RGC';
   async function price() {               // what the pool would give now, shown as it is typed
     const mine = ++turn;
-    quote.textContent = '';
+    quote.textContent = ''; weigh(null);
     if (!field.value.trim()) return;
     let v; try { v = read(); } catch (e) { quote.textContent = e.message; return; }
     try {
-      const q = BigInt((await api('/pool/' + want.address + '/' + side + '/' + v)).out);
+      const said = await api('/pool/' + want.address + '/' + side + '/' + v), q = BigInt(said.out);
       if (mine !== turn) return;
+      if (q > 0n) weigh(said);
       quote.textContent = q > 0n ? 'Tu reçois environ ' + shown(q, side) + ', au moins ' + shown(least(q), side) + '.'
         : (side === 'buy' ? 'Ce pool ne vend pas en ce moment, ou le montant est trop petit.' : 'Ce pool ne rachète pas en ce moment, ou le montant est trop petit.');
     } catch (e) { if (mine === turn) quote.textContent = 'Devis indisponible : ' + e.message; }
@@ -1074,9 +1097,10 @@ function poolForm(root, title, want, s) {
       if (!now.recognized) throw new Error('ce contrat n’est pas un pool reconnu, rien n’est signé');
       if (side === 'buy' ? !now.buying : !now.selling)
         throw new Error((side === 'buy' ? 'ce pool ne vend pas' : 'ce pool ne rachète pas') + ' en ce moment, rien n’est signé');
-      const q = BigInt((await api('/pool/' + want.address + '/' + side + '/' + v)).out);
+      const said = await api('/pool/' + want.address + '/' + side + '/' + v), q = BigInt(said.out);
       if (q <= 0n) throw new Error('montant trop petit pour ce pool, rien n’est signé');
-      const min = least(q);
+      const min = least(q), heavy = weightOf(side, said);
+      weigh(said);                       // the line under the quote says what the question will say
       if (side === 'buy') {
         const acc = await api('/account/' + wallet.address);
         if (BigInt(acc.spendable) < v) throw new Error('solde insuffisant : ' + amount(acc.spendable, 4) + ' RGC disponibles, rien n’est signé');
@@ -1088,6 +1112,7 @@ function poolForm(root, title, want, s) {
         (side === 'buy' ? 'Je paie ' + amount(v) + ' RGC' : 'Je vends ' + tokenAmount(v, t.decimals) + ' ' + sym) +
         '\nJe reçois environ ' + shown(q, side) + ', au moins ' + shown(min, side) +
         '\n(jeton ' + sym + ' ' + ident + ')' +
+        (heavy ? '\n\n' + heavy.text : '') +
         (alerts ? '\n\nAttention : la fiche de ce pool signale ' + (alerts > 1 ? alerts + ' alertes.' : 'une alerte.') : '') + '\n\nConfirmer ?';
       const r = side === 'buy'
         ? await contractTx(box, go, text, KINDS.CONTRACT_CALL, to, v, concat(unhex(POOL_BUY), be(min, 32)), POOL_GAS)
@@ -1120,7 +1145,7 @@ function poolForm(root, title, want, s) {
     el('div', {class: 'row'}, tabBuy, tabSell),
     label, field, held,
     el('label', {for: 'pool-tol'}, 'Écart de prix accepté'), tol,
-    quote, box, go,
+    quote, weight, box, go,
     el('p', {class: 'muted', style: 'margin-top:14px'}, 'Si le prix bouge de plus que cet écart avant que ta transaction passe, ' +
        'rien n’est échangé : tout te reste, seuls les frais sont payés.'));
   mode(side);

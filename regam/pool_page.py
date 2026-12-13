@@ -127,6 +127,13 @@ dd .with { display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .calc input { max-width:220px; }
 .calc output { font-variant-numeric:tabular-nums; font-weight:600; flex:1; }
 .calc output.muted { font-weight:400; }
+/* The weight of a trade in the pool: said under its quote, only when it matters. */
+.weight { display:flex; gap:10px; align-items:flex-start; margin:10px 0 0; padding:10px 12px; border-radius:10px;
+          font-size:15px; max-width:620px; }
+.weight .mark { width:22px; height:22px; font-size:13px; margin-top:1px; }
+.weight.warn { background:var(--warn-soft); color:var(--warn); }
+.weight.danger { background:var(--danger-soft); color:var(--danger); }
+.weight.warn .mark, .weight.danger .mark { background:transparent; border:1.5px solid currentColor; }
 .go { display:inline-block; padding:11px 20px; border-radius:10px; background:var(--violet); color:var(--bg);
       font-weight:600; font-size:16px; text-decoration:none; white-space:nowrap; }
 
@@ -402,6 +409,21 @@ function pricePart(s) {
   ]);
 }
 
+// The weight of a trade in its pool, as the node measured it: "impact_bp" is what the
+// trade loses against the price of the moment, in hundredths of a percent, "impact" its
+// level. Nothing is said below the first threshold. The percentage is cut, never rounded
+// up: a line that says 5,0 % is a trade that loses at least that.
+function weightOf(side, q) {
+  const bp = q.impact_bp;
+  if ((q.impact !== 'warn' && q.impact !== 'danger') || !Number.isInteger(bp) || bp < 0 || bp > 10000) return null;
+  const lost = bp >= 1000 ? Math.floor(bp / 100) + ' %'
+    : (Math.floor(bp / 10) / 10).toLocaleString('fr-FR', {minimumFractionDigits: 1}) + ' %';
+  const heavy = q.impact === 'danger';
+  return {level: q.impact, text: (side === 'buy' ? 'Ton achat' : 'Ta vente') + (heavy ? ' pèse lourd dans ce pool' : ' pèse dans ce pool') +
+    ' : tu reçois ' + lost + ' de moins qu’au prix du moment.' +
+    (heavy ? (side === 'buy' ? ' Acheter moins coûte moins cher par jeton.' : ' Vendre moins rapporte plus par jeton.') : '')};
+}
+
 // The calculator is built once per pool and survives the refreshes: what is typed stays.
 function makeCalc(addr) {
   let turn = 0, sheet = null, wait = null;
@@ -414,10 +436,18 @@ function makeCalc(addr) {
   // A wallet only opens on a secure address (https): elsewhere no button is offered.
   const buy = el('a', {class: 'go', id: 'buy', hidden: ''}, 'Acheter'), sold = el('a', {class: 'go', id: 'sell-go', hidden: ''}, 'Vendre');
   const links = {buy, sell: sold};
+  const notes = {buy: el('p', {class: 'weight', id: 'weight-buy', hidden: ''}), sell: el('p', {class: 'weight', id: 'weight-sell', hidden: ''})};
+  const weigh = (side, q) => {
+    const w = q ? weightOf(side, q) : null, note = notes[side];
+    note.hidden = !w; note.textContent = '';
+    if (!w) return;
+    note.className = 'weight ' + w.level;
+    note.append(el('span', {class: 'mark', 'aria-hidden': 'true'}, MARKS[w.level]), el('span', {}, w.text));
+  };
   const say = (out, text, quiet) => { out.textContent = text; out.className = quiet ? 'muted' : ''; };
   async function ask(side, input, out) {
     const mine = ++turn, s = sheet;
-    links[side].hidden = true;
+    links[side].hidden = true; weigh(side, null);
     if (!input.value.trim()) return say(out, '', true);
     const decimals = side === 'buy' ? 9 : (s.token.known ? s.token.decimals : 0);
     const amount = parseDec(input.value, decimals);
@@ -430,6 +460,7 @@ function makeCalc(addr) {
       if (mine !== turn) return;
       if (q.out === '0') return say(out, 'Montant trop petit pour ce pool.', true);
       say(out, 'Tu reçois ' + (side === 'buy' ? units(s, q.out) + ' ' + symbolOf(s) : rgc(q.out)));
+      weigh(side, q);
       if (window.isSecureContext && s.token.known) {
         links[side].href = '/portefeuille#/pool/' + addr + '/' + (side === 'buy' ? 'acheter' : 'vendre') + '/' + amount;
         links[side].hidden = false;
@@ -440,8 +471,8 @@ function makeCalc(addr) {
   function refresh() { ask('buy', pay, got).then(() => ask('sell', sell, back)); }
   pay.addEventListener('input', later); sell.addEventListener('input', later);
   const node = el('div', {class: 'calc'},
-    el('div', {}, el('label', {for: 'pay'}, 'Je paie, en RGC'), el('div', {class: 'row'}, pay, got, buy)),
-    el('div', {}, sellLabel, el('div', {class: 'row'}, sell, back, sold)),
+    el('div', {}, el('label', {for: 'pay'}, 'Je paie, en RGC'), el('div', {class: 'row'}, pay, got, buy), notes.buy),
+    el('div', {}, sellLabel, el('div', {class: 'row'}, sell, back, sold), notes.sell),
     el('p', {class: 'small muted'}, 'Le prix bouge à chaque achat et à chaque vente. Le nombre exact est fixé au moment où la transaction passe.'));
   return {node, update(s) { sheet = s; sellLabel.textContent = 'Je vends, en ' + symbolOf(s); refresh(); }};
 }

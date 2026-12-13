@@ -192,6 +192,42 @@ contrat l'alerte ne se produit pas, la fiche le vérifie quand même à chaque l
 montera. Un long cadenas sur un jeton sans valeur reste un long cadenas. La page l'écrit en
 bas de chaque fiche.
 
+### Le poids d'un échange dans le pool
+
+Le prix d'un pool bouge à chaque achat et à chaque vente, **y compris pendant l'échange
+lui-même** : plus un achat est gros par rapport au pool, plus il fait monter le prix contre
+lui. Sur un petit pool, l'acheteur peut recevoir bien moins de jetons que le « prix du
+moment » ne le laisse attendre. Le devis le dit donc, avant toute signature.
+
+À côté de ce que le pool donnerait (`"out"`), la réponse du devis porte :
+
+- `"impact_bp"` : ce que l'échange donne **de moins qu'au prix du moment**, en centièmes de
+  pour cent, arrondi vers le bas. Au prix du moment, un montant payé vaut
+  `montant × réserve reçue / réserve payée` ; le pool donne `"out"`. L'écart contient les
+  frais du pool (0,3 %) et, surtout, le prix que l'échange déplace lui-même ;
+- `"impact"` : le niveau, selon deux seuils fixes.
+
+| Niveau | Quand | Ce que disent la fiche et le portefeuille |
+|---|---|---|
+| `ok` | 5 % de moins, ou moins | rien |
+| `warn` | plus de 5 % de moins | « Ton achat pèse dans ce pool : tu reçois 7,2 % de moins qu'au prix du moment. » |
+| `danger` | plus de 15 % de moins | « Ton achat pèse lourd dans ce pool : tu reçois 64 % de moins qu'au prix du moment. Acheter moins coûte moins cher par jeton. » |
+
+Les seuils se comparent exactement, pas sur le pourcentage arrondi. Le pourcentage affiché
+est coupé, jamais arrondi vers le haut. Un devis qui vaut 0 (le pool ne vend pas, ou le
+montant est trop petit) ne porte pas ces deux valeurs. Les seuils sont une décision de la
+plateforme (`IMPACT_WARN_BP`, `IMPACT_DANGER_BP` dans `regam/pools.py`), pas de la chaîne.
+
+Exemple, relevé sur le testnet : un pool de 5,46 RGC et 91 688 jetons affiche 16 800 jetons
+pour 1 RGC. Un achat de 10 RGC n'en reçoit pas 168 000 mais 59 253 : 64,73 % de moins, parce
+qu'il pèse presque deux fois le pool.
+
+**Ce n'est pas l'« écart de prix accepté ».** Celui-ci protège contre les échanges *des
+autres*, passés entre le devis et la transaction (`min_out`, voir « Acheter et vendre depuis
+la fiche »). Le poids, lui, est l'effet de son *propre* échange : il est connu d'avance, et
+le contrat ne le refuse pas. La page ne bloque rien non plus : elle le dit, l'acheteur
+décide.
+
 ### La page
 
 - **Tout ce qui vient de la chaîne est écrit comme du texte**, jamais comme du HTML : le nom
@@ -362,7 +398,8 @@ montant** : n'importe qui peut écrire un tel lien, il ne vaut donc rien par lui
 - **Au clic, tout est relu** : le pool vend-il encore (ou rachète-t-il), le prix du moment,
   le solde en RGC ou en jetons. Si quelque chose manque, rien n'est signé.
 - **La question avant de signer** redit le pool, ce qu'on paie, ce qu'on reçoit environ et
-  **au moins**, le jeton par son identifiant, et les alertes de la fiche s'il y en a.
+  **au moins**, le jeton par son identifiant, le poids de l'échange s'il dépasse un seuil
+  (« Le poids d'un échange dans le pool »), et les alertes de la fiche s'il y en a.
 - **Le minimum est écrit dans la transaction** : `buy(min_out)` ou `sell(min_out)`, avec
   le prix lu au clic moins l'écart accepté (1 % par défaut ; 0,5 %, 3 % ou 5 % au choix).
   Si le prix a bougé davantage quand la transaction passe, le contrat refuse : rien n'est
@@ -401,20 +438,26 @@ nomment ces transactions : « Appel de contrat » et « Appel de contrat avec je
 - `tests/test_portefeuille_contrats.py` : un achat puis une vente depuis le portefeuille
   web, dans un vrai navigateur, sur un réseau local ; le jeton acheté dans l'onglet
   « Jetons », les deux appels nommés dans l'historique et dans l'explorateur.
-- `tests/test_fiche_pool.py` : la fiche (41 tests) sur un vrai état de chaîne : contrat
+- `tests/test_fiche_pool.py` : la fiche (46 tests) sur un vrai état de chaîne : contrat
   reconnu, contrat qui imite le pool, chaque seuil des signaux à une unité près, pool d'un
-  autre que le créateur du jeton, recoupement, devis. Vingt-huit fautes introduites exprès
-  dans `regam/pools.py` sont toutes détectées.
+  autre que le créateur du jeton, recoupement, devis, poids d'un échange (recalculé à part
+  en fractions exactes, seuils à une unité près, et l'achat et la vente faits sur le
+  testnet rejoués). Vingt-huit fautes introduites exprès dans `regam/pools.py`, puis
+  vingt-deux dans le calcul du poids, sont toutes détectées.
 - `tests/test_page_pool.py` : la page dans un vrai navigateur, sur un réseau local de
   quatre validateurs : la liste, un jeton au nom hostile (du HTML, un caractère qui inverse
   la lecture) affiché comme du texte, le contrat qui imite le pool, la mise à jour seule
-  après un achat, les en-têtes de sécurité.
+  après un achat, les en-têtes de sécurité, et la ligne qui dit le poids d'un échange
+  (absente, « à regarder », alerte ; un nombre anormal n'est pas affiché).
 - `tests/test_acheter_pool.py` : acheter et vendre depuis la fiche, dans un vrai navigateur
   sur un réseau local : le lien de la fiche, la création du portefeuille, l'achat, un prix
   qui bouge entre le devis et la transaction (le contrat refuse, tout reste), la vente d'un
   jeton à deux décimales, les refus avant signature (solde, jetons, pool qui ne vend plus),
-  un lien vers un contrat qui imite le pool, un lien mal écrit, une adresse sans https.
-  Un second essai passe par une passerelle publique, comme le testnet en HTTPS.
+  un lien vers un contrat qui imite le pool, un lien mal écrit, une adresse sans https,
+  et un achat qui pèse lourd : la ligne sous le devis, la même phrase dans la question,
+  l'achat qui passe quand même. Un second essai passe par une passerelle publique, comme
+  le testnet en HTTPS. Vingt et une fautes introduites exprès dans l'affichage du poids
+  (treize dans la fiche, huit dans le portefeuille) sont toutes détectées.
 - `tests/test_liste_pools.py` : l'index des pools (16 tests) sur un vrai réseau en mémoire
   et sur une base SQLite : seuls les pools y entrent, les quatre validateurs ont le même,
   lecture par pages, base remplie avant l'index complétée au démarrage, aucun bloc relu

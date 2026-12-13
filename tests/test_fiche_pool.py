@@ -9,6 +9,7 @@ Author: Aziz Mernissi
 from __future__ import annotations
 
 import os
+from fractions import Fraction
 
 import pytest
 
@@ -331,6 +332,86 @@ def test_le_devis_est_celui_du_contrat():
     after = (p.height + 1, LOCK, 0)
     assert pools.quote(p.st, p.addr, "buy", UNIT, *after)["out"] == "0"
     assert pools.quote(p.st, p.addr, "sell", 334, *after)["out"] != "0"
+
+
+# ------------------------------------------------- le poids d'un échange dans le pool
+def poids_attendu(given: int, got: int, reserve_in: int, reserve_out: int) -> tuple[int, str]:
+    """Le calcul refait à part, en fractions exactes : au prix du moment, `given` vaut
+    given * reserve_out / reserve_in ; le pool donne `got`. La part perdue, en centièmes
+    de pour cent arrondis vers le bas, et son niveau (plus de 5 %, plus de 15 %)."""
+    lost = 1 - Fraction(got) / (Fraction(given) * reserve_out / reserve_in)
+    level = "danger" if lost > Fraction(15, 100) else "warn" if lost > Fraction(5, 100) else "ok"
+    return int(lost * 10_000), level
+
+
+def test_le_devis_dit_le_poids_de_l_echange_dans_le_pool():
+    """Un achat petit pour le pool ne perd que les frais ; un achat gros fait monter le
+    prix contre lui-même, et le devis le dit avant toute signature."""
+    p = Pool()
+    p.open(tokens=100_000, rgc=1_000 * UNIT)
+    where = (p.height + 1, T0, 0)
+    seen = set()
+    for paid in (UNIT, 10 * UNIT, 60 * UNIT, 200 * UNIT, 5_000 * UNIT):
+        q = pools.quote(p.st, p.addr, "buy", paid, *where)
+        assert (q["impact_bp"], q["impact"]) == poids_attendu(paid, int(q["out"]), 1_000 * UNIT, 100_000)
+        seen.add(q["impact"])
+    assert seen == {"ok", "warn", "danger"}
+    assert pools.quote(p.st, p.addr, "buy", 10 * UNIT, *where)["impact"] == "ok"        # 1 % du pool
+    assert pools.quote(p.st, p.addr, "buy", 60 * UNIT, *where)["impact"] == "warn"      # 6 %
+    assert pools.quote(p.st, p.addr, "buy", 200 * UNIT, *where)["impact"] == "danger"   # 20 %
+    seen = set()
+    for sold in (1_000, 6_000, 20_000, 90_000):
+        q = pools.quote(p.st, p.addr, "sell", sold, *where)
+        assert (q["impact_bp"], q["impact"]) == poids_attendu(sold, int(q["out"]), 100_000, 1_000 * UNIT)
+        seen.add(q["impact"])
+    assert seen == {"ok", "warn", "danger"}
+
+
+def test_le_poids_de_l_achat_et_de_la_vente_faits_sur_le_testnet():
+    """Les deux échanges faits pour de vrai sur le testnet de Paris, rejoués : 10 RGC
+    dans un pool de 5,46 RGC donnaient 65 % de jetons en moins qu'au prix affiché."""
+    p = Pool()
+    p.open(tokens=91_688, rgc=5_457_556_485)
+    q = pools.quote(p.st, p.addr, "buy", 10 * UNIT, p.height + 1, T0, 0)
+    assert (q["out"], q["impact_bp"], q["impact"]) == ("59253", 6473, "danger")
+    assert p.call(p.alice, "buy", 0, value=10 * UNIT).success
+    q = pools.quote(p.st, p.addr, "sell", 10_000, p.height + 1, T0, 0)
+    assert (q["out"], q["impact_bp"], q["impact"]) == ("3634284592", 2374, "danger")
+
+
+def test_les_seuils_du_poids_sont_compares_exactement():
+    """« Plus de 5 % » : 5 % pile ne l'est pas, une unité de plus l'est, même quand le
+    pourcentage affiché, arrondi vers le bas, est le même."""
+    assert pools._impact(10_000, 9_500, 1, 1) == (500, "ok")             # 5 % pile
+    assert pools._impact(10_000, 9_499, 1, 1) == (501, "warn")
+    assert pools._impact(1_000_000, 949_999, 1, 1) == (500, "warn")      # 5,0001 % : affiché 5,00 %
+    assert pools._impact(10_000, 8_500, 1, 1) == (1_500, "warn")         # 15 % pile
+    assert pools._impact(10_000, 8_499, 1, 1) == (1_501, "danger")
+    assert pools._impact(1_000_000, 849_999, 1, 1) == (1_500, "danger")
+    assert pools._impact(10_000, 1, 1, 1) == (9_999, "danger")
+    # les réserves comptent dans le bon sens : 100 payés valent 300 quand le pool en a 3 pour 1
+    assert pools._impact(100, 270, 1_000, 3_000) == (1_000, "warn")
+    assert pools._impact(100, 270, 3_000, 1_000) == (0, "ok")            # jamais négatif
+    # rien à comparer : rien n'est dit
+    for given, got, r_in, r_out in ((100, 0, 5, 5), (100, 50, 0, 5), (100, 50, 5, 0)):
+        assert pools._impact(given, got, r_in, r_out) is None
+
+
+def test_un_devis_nul_ne_dit_aucun_poids():
+    """Après la date le pool ne vend plus : le devis vaut 0 et ne porte pas de poids."""
+    p = Pool()
+    p.open(tokens=100_000, rgc=1_000 * UNIT)
+    q = pools.quote(p.st, p.addr, "buy", UNIT, p.height + 1, LOCK, 0)
+    assert q["out"] == "0" and "impact" not in q and "impact_bp" not in q
+    q = pools.quote(p.st, p.addr, "sell", 334, p.height + 1, LOCK, 0)
+    assert q["out"] != "0" and q["impact"] == "ok"
+
+
+def test_les_seuils_du_poids_sont_ceux_de_la_documentation():
+    assert (pools.IMPACT_WARN_BP, pools.IMPACT_DANGER_BP) == (500, 1_500)
+    with open(os.path.join(os.path.dirname(__file__), "..", "docs", "POOL.md"), encoding="utf-8") as f:
+        doc = f.read()
+    assert "plus de 5 %" in doc and "plus de 15 %" in doc and "impact_bp" in doc
 
 
 @pytest.mark.parametrize("side, amount", [("buy", 0), ("buy", -1), ("buy", 1 << 64),

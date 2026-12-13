@@ -43,6 +43,10 @@ LOCK_SHORT_MS = 30 * DAY_MS            # less than this left: the lock is called
 LOCK_VERY_SHORT_MS = 7 * DAY_MS        # less than this left: an alert
 CREATOR_SHARE_WARN_BP = 2_000          # the creators keep more than 20 % of the supply
 CREATOR_SHARE_DANGER_BP = 5_000        # more than half
+# The weight of a trade in its pool: how much less it gives than the price of the moment
+# would, fees included. A quote above these says so before anything is signed.
+IMPACT_WARN_BP = 500                   # more than 5 % less than at the price of the moment
+IMPACT_DANGER_BP = 1_500               # more than 15 % less
 
 # A token may carry any symbol, the coin's included: the sheet says so when it does.
 COIN_SYMBOLS = frozenset({"RGC", "REGAM"})
@@ -86,6 +90,21 @@ def _over(part: int, whole: int, bp: int) -> bool:
     """Is `part` strictly more than `bp` hundredths of a percent of `whole`? Compared
     exactly, not on the rounded share: one unit above a threshold is above it."""
     return part * 10_000 > bp * whole
+
+
+def _impact(amount: int, got: int, reserve_in: int, reserve_out: int) -> tuple[int, str] | None:
+    """The weight of a trade in the pool. At the price of the moment `amount` is worth
+    amount * reserve_out / reserve_in; the pool gives `got`, which is less: its fee, and
+    above all the price the trade itself moves. Returns (the part lost, in hundredths of
+    a percent rounded down, its level), or None when there is nothing to compare.
+    Whole numbers only: both sides of the comparison are multiplied by reserve_in."""
+    worth = amount * reserve_out
+    if got <= 0 or reserve_in <= 0 or worth <= 0:
+        return None
+    lost = max(worth - got * reserve_in, 0)
+    level = ("danger" if _over(lost, worth, IMPACT_DANGER_BP)
+             else "warn" if _over(lost, worth, IMPACT_WARN_BP) else "ok")
+    return _share_bp(lost, worth), level
 
 
 def sheet(state, addr: bytes, height: int, timestamp_ms: int, epoch: int) -> dict | None:
@@ -201,7 +220,12 @@ def quote(state, addr: bytes, side: str, amount: int, height: int, timestamp_ms:
           epoch: int) -> dict | None:
     """What the pool would give now: tokens for `amount` of RGC (side "buy", smallest
     unit of RGC), or RGC for `amount` units of the token (side "sell"). "0": the pool
-    does not trade that way now. None: no contract at this address."""
+    does not trade that way now. None: no contract at this address.
+
+    With what it gives comes the weight of the trade: "impact_bp", how much less that is
+    than the price of the moment would give (hundredths of a percent, rounded down), and
+    "impact", its level ("ok", "warn", "danger"). A trade that is large for its pool
+    moves the price against itself; the buyer is told before signing."""
     found = version_of(state, addr)
     if found is None:
         return None
@@ -209,7 +233,14 @@ def quote(state, addr: bytes, side: str, amount: int, height: int, timestamp_ms:
         raise PoolError("this contract is not a recognised pool")
     if side not in ("buy", "sell") or not 0 < amount < MAX_AMOUNT:
         raise PoolError("bad quote")
+    where = (height, timestamp_ms, epoch)
     signature = "quote_buy(u256)" if side == "buy" else "quote_sell(u256)"
-    got = _read(state, addr, signature, (height, timestamp_ms, epoch), amount)
-    return {"address": format_address(addr), "side": side, "in": str(amount), "out": str(got),
-            "height": height - 1, "now_ms": timestamp_ms}
+    got = _read(state, addr, signature, where, amount)
+    out = {"address": format_address(addr), "side": side, "in": str(amount), "out": str(got),
+           "height": height - 1, "now_ms": timestamp_ms}
+    if got > 0:
+        rgc, token = _read(state, addr, "rgc_reserve()", where), _read(state, addr, "token_reserve()", where)
+        weight = _impact(amount, got, *((rgc, token) if side == "buy" else (token, rgc)))
+        if weight is not None:
+            out["impact_bp"], out["impact"] = weight
+    return out
