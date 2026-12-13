@@ -86,3 +86,15 @@ def test_the_rust_machine_agrees_with_the_python_machine(tmp_path):
     assert made.returncode == 0, made.stderr
     done = run(cargo, "test", "--release", "--quiet", "--test", "rsvm", REGAM_VECTEURS_RSVM=fresh)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_rust_rebuilds_the_state_root_from_a_python_checkpoint(tmp_path):
+    # pictures of a live network and random writes, fresh each run: the same roots
+    fresh = str(tmp_path / "etat.json")
+    made = subprocess.run([sys.executable, os.path.join(RUST, "vecteurs_etat.py"), "--sortie", fresh,
+                           "--blocs", "16", "--series", "300",
+                           "--graine", str(random.randrange(1 << 30))],
+                          capture_output=True, text=True, timeout=600)
+    assert made.returncode == 0, made.stderr
+    done = run(cargo, "test", "--release", "--quiet", "--test", "etat", REGAM_VECTEURS_ETAT=fresh)
+    assert done.returncode == 0, done.stdout + done.stderr

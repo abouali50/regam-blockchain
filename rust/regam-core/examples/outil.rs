@@ -4,6 +4,8 @@
 //!   outil mine <log_n> <graine d'époque hex> <adresse hex>   -> preuve Equihash (hex)
 //!   outil part <graine de clé hex> <époque> [<ancre> <dernière époque> <valeur hex>]
 //!                                            -> part de la graine du tirage (hex)
+//!   outil racine <reprise.ckpt>              -> lit un point de reprise d'un nœud Python et
+//!                                               recalcule la racine d'état de son bloc
 //!   outil boucle <gas>                       -> vitesse de la machine RSVM sur une boucle
 //!   outil mesure <fichier de vecteurs>       -> vitesses : hachage, signatures, blocs, puzzle
 
@@ -43,6 +45,27 @@ fn main() {
                 value: unhex(&args[6]).try_into().expect("32 bytes"),
             });
             println!("{}", hex(&beacon::part(&seed, onion.as_ref(), args[3].parse().expect("epoch"))));
+        }
+        Some("racine") if args.len() == 3 => {
+            let data = std::fs::read(&args[2]).expect("checkpoint file");
+            let t = Instant::now();
+            match regam_core::checkpoint::parse(&data) {
+                Ok(mut pic) => {
+                    println!("genese {}", hex(&pic.genesis_hash));
+                    println!("hauteur {}", pic.height);
+                    println!("bloc {}", hex(&pic.tip_hash));
+                    println!("comptes {}", pic.state.accounts.len());
+                    println!("enregistrements {}", pic.state.records.len());
+                    println!("en_circulation {}", pic.state.total_supply);
+                    println!("validateurs {}", pic.tip_validators.len());
+                    println!("racine_etat {}", hex(&pic.state.root()));
+                    println!("duree_ms {:.1}", t.elapsed().as_secs_f64() * 1e3);
+                }
+                Err(e) => {
+                    eprintln!("point de reprise refusé : {e:?}");
+                    std::process::exit(1);
+                }
+            }
         }
         Some("boucle") if args.len() == 3 => {
             use regam_core::rsvm::{Env, Host, Machine, MemoryBase, Message};
