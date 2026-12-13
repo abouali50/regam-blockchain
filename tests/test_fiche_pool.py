@@ -123,6 +123,9 @@ def test_pool_cree_mais_pas_encore_ouvert():
                              "remaining_ms": 0, "total_ms": 0}
     assert signal(sheet, "not_open")["level"] == "info"
     assert "lock" not in codes(sheet) and "lock_over" not in codes(sheet)
+    # avant l'ouverture le créateur détient encore tout : la part est dite, pas classée
+    assert signal(sheet, "creator_share") == {"code": "creator_share", "share_bp": 10_000, "level": "info"}
+    assert sheet["worst"] == "info"
     assert sheet["height"] == p.height and sheet["now_ms"] == T0
 
 

@@ -7,7 +7,13 @@ replay at start-up when it lags behind the blocks.
 
 A second index keeps, for each address, the native tokens and the unique pieces it
 has ever received (tokens.py, nfts.py). It only says where to look: what an address
-holds now is always read from the state, never from this index."""
+holds now is always read from the state, never from this index.
+
+A third index keeps the pools with a lock deployed on the chain (pools.py), in the
+order of their deployment: (height, position of the transaction) -> address of the
+contract. It too only says where to look: what a pool is worth is read from the state.
+A store filled before this index existed is completed once, at start-up
+(Blockchain._backfill_pools)."""
 from __future__ import annotations
 
 import sqlite3
@@ -18,7 +24,9 @@ class MemoryStore:
         self._blocks: list[tuple[bytes, bytes]] = []
         self._index: dict[bytes, list[tuple[int, int]]] = {}
         self._assets: dict[bytes, dict[tuple[int, bytes], None]] = {}
+        self._pools: dict[tuple[int, int], bytes] = {}
         self._indexed = 0
+        self._pools_to = 0
 
     def height(self) -> int:
         return len(self._blocks)
@@ -26,6 +34,10 @@ class MemoryStore:
     def indexed(self) -> int:
         """Last height whose addresses are in the history index."""
         return self._indexed
+
+    def pools_indexed(self) -> int:
+        """Last height up to which every pool deployed is in the index of pools."""
+        return self._pools_to
 
     def append(self, height: int, block: bytes, commit: bytes) -> None:
         if height != len(self._blocks) + 1:
@@ -35,7 +47,7 @@ class MemoryStore:
     def get(self, height: int) -> tuple[bytes, bytes]:
         return self._blocks[height - 1]
 
-    def index(self, height: int, entries, assets=()) -> None:
+    def index(self, height: int, entries, assets=(), pools=()) -> None:
         if height != self._indexed + 1:
             return   # already indexed, or a hole before it: the next start fills it in order
         for addr, idx in entries:
@@ -43,10 +55,31 @@ class MemoryStore:
         for addr, kind, ident in assets:
             self._assets.setdefault(bytes(addr), {})[(kind, bytes(ident))] = None
         self._indexed = height
+        self.add_pools(height, pools)
+        if self._pools_to == height - 1:
+            self._pools_to = height
 
     def assets(self, addr: bytes, kind: int, limit: int) -> list[bytes]:
         """Ids of the tokens (kind 0) or pieces (kind 1) `addr` ever received, oldest first."""
         return [i for k, i in self._assets.get(bytes(addr), {}) if k == kind][:limit]
+
+    def add_pools(self, height: int, pools) -> None:
+        """Pools deployed in the block at `height`: (position of the transaction, address)."""
+        for idx, addr in pools:
+            self._pools[(height, idx)] = bytes(addr)
+
+    def mark_pools_indexed(self, height: int) -> None:
+        self._pools_to = max(self._pools_to, height)
+
+    def pools(self, limit: int, before: tuple[int, int] | None = None) -> list[tuple[int, int, bytes]]:
+        """(height, position, address) of the pools deployed, latest first, after the
+        cursor `before` (a height and a position) when one is given."""
+        rows = sorted(((h, i, a) for (h, i), a in self._pools.items()
+                       if before is None or (h, i) < tuple(before)), reverse=True)
+        return rows[:limit]
+
+    def pool_count(self) -> int:
+        return len(self._pools)
 
     def history(self, addr: bytes, limit: int, before: int,
                 before_idx: int | None = None) -> list[tuple[int, int]]:
@@ -77,10 +110,15 @@ class SqliteStore:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS addr_asset (addr BLOB NOT NULL, kind INTEGER NOT NULL, "
             "id BLOB NOT NULL, PRIMARY KEY (addr, kind, id)) WITHOUT ROWID")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS pool (height INTEGER NOT NULL, idx INTEGER NOT NULL, "
+            "addr BLOB NOT NULL, PRIMARY KEY (height, idx)) WITHOUT ROWID")
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER)")
         self.db.commit()
         row = self.db.execute("SELECT value FROM meta WHERE key = 'indexed_to'").fetchone()
         self._indexed = row[0] if row else 0
+        row = self.db.execute("SELECT value FROM meta WHERE key = 'pools_to'").fetchone()
+        self._pools_to = row[0] if row else 0
 
     def height(self) -> int:
         return self.db.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0]
@@ -88,6 +126,10 @@ class SqliteStore:
     def indexed(self) -> int:
         """Last height whose addresses are in the history index."""
         return self._indexed
+
+    def pools_indexed(self) -> int:
+        """Last height up to which every pool deployed is in the index of pools."""
+        return self._pools_to
 
     def append(self, height: int, block: bytes, commit: bytes) -> None:
         if height != self.height() + 1:
@@ -103,9 +145,10 @@ class SqliteStore:
             raise KeyError(height)
         return bytes(row[0]), bytes(row[1])
 
-    def index(self, height: int, entries, assets=()) -> None:
+    def index(self, height: int, entries, assets=(), pools=()) -> None:
         """Record the addresses touched by the block at `height`, once and in order,
-        and the tokens and pieces each address received in it.
+        the tokens and pieces each address received in it, and the pools with a lock
+        deployed in it.
 
         The mark `indexed_to` only moves one height at a time: if indexing a block
         failed, the following ones wait, and the replay at the next start indexes
@@ -119,7 +162,16 @@ class SqliteStore:
             self.db.executemany("INSERT OR IGNORE INTO addr_asset VALUES (?, ?, ?)",
                                 [(bytes(a), k, bytes(i)) for a, k, i in assets])
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_to', ?)", (height,))
+            self.db.executemany("INSERT OR IGNORE INTO pool VALUES (?, ?, ?)",
+                                [(height, i, bytes(a)) for i, a in pools])
+            # The mark of the pools follows block by block; where it lags (a store
+            # filled before pools were listed), the next start completes it.
+            follows = self._pools_to == height - 1
+            if follows:
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES ('pools_to', ?)", (height,))
         self._indexed = height
+        if follows:
+            self._pools_to = height
 
     def assets(self, addr: bytes, kind: int, limit: int) -> list[bytes]:
         """Ids of the tokens (kind 0) or pieces (kind 1) `addr` ever received, in the
@@ -127,6 +179,33 @@ class SqliteStore:
         return [bytes(r[0]) for r in self.db.execute(
             "SELECT id FROM addr_asset WHERE addr = ? AND kind = ? ORDER BY id LIMIT ?",
             (bytes(addr), kind, limit))]
+
+    def add_pools(self, height: int, pools) -> None:
+        """Pools deployed in the block at `height`: (position of the transaction, address)."""
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO pool VALUES (?, ?, ?)",
+                                [(height, i, bytes(a)) for i, a in pools])
+
+    def mark_pools_indexed(self, height: int) -> None:
+        if height > self._pools_to:
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES ('pools_to', ?)", (height,))
+            self._pools_to = height
+
+    def pools(self, limit: int, before: tuple[int, int] | None = None) -> list[tuple[int, int, bytes]]:
+        """(height, position, address) of the pools deployed, latest first, after the
+        cursor `before` (a height and a position) when one is given."""
+        if before is None:
+            rows = self.db.execute("SELECT height, idx, addr FROM pool "
+                                   "ORDER BY height DESC, idx DESC LIMIT ?", (limit,))
+        else:
+            rows = self.db.execute(
+                "SELECT height, idx, addr FROM pool WHERE height < ? OR (height = ? AND idx < ?) "
+                "ORDER BY height DESC, idx DESC LIMIT ?", (before[0], before[0], before[1], limit))
+        return [(r[0], r[1], bytes(r[2])) for r in rows]
+
+    def pool_count(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM pool").fetchone()[0]
 
     def history(self, addr: bytes, limit: int, before: int,
                 before_idx: int | None = None) -> list[tuple[int, int]]:

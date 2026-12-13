@@ -474,11 +474,11 @@ def test_17_pilote_sans_bon_corps_n_avance_pas_puis_avance_quand_il_arrive():
 class _IndexFailsOnce(SqliteStore):
     fail_at = 2
 
-    def index(self, height, entries):
+    def index(self, height, entries, *more):
         if height == self.fail_at:
             self.fail_at = None
             raise OSError("index en panne")
-        super().index(height, entries)
+        super().index(height, entries, *more)
 
 
 def test_13_index_en_panne_a_h_aucun_paiement_ne_manque_apres_redemarrage(tmp_path):

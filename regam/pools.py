@@ -32,6 +32,7 @@ POOL_VERSIONS: dict[bytes, str] = {
 }
 
 DAY_MS = 86_400_000
+LIST_PAGE = 20                         # pools given at once by GET /pool/list
 UNIT = 1_000_000_000                   # one RGC, in the smallest unit
 READ_GAS = 200_000                     # far above what a read function of the pool uses
 MAX_AMOUNT = 1 << 64                   # an amount of a transaction: 8 bytes
@@ -157,8 +158,11 @@ def sheet(state, addr: bytes, height: int, timestamp_ms: int, epoch: int) -> dic
             signals.append({"level": "warn", "code": "symbol_like_coin"})
         signals.append({"level": "warn", "code": "token_open"} if token.open
                        else {"level": "ok", "code": "token_fixed"})
+        # Before the pool opens its creator still holds what will go into it: the share
+        # is said, not graded.
         signals.append({"code": "creator_share", "share_bp": kept_bp,
-                        "level": "danger" if _over(kept, token.supply, CREATOR_SHARE_DANGER_BP)
+                        "level": "info" if step == CREATED
+                        else "danger" if _over(kept, token.supply, CREATOR_SHARE_DANGER_BP)
                         else "warn" if _over(kept, token.supply, CREATOR_SHARE_WARN_BP) else "ok"})
 
     # ---- the lock
@@ -177,6 +181,20 @@ def sheet(state, addr: bytes, height: int, timestamp_ms: int, epoch: int) -> dic
     out["signals"] = signals
     out["worst"] = max((s["level"] for s in signals), key=_LEVELS.index)
     return out
+
+
+def summary(full: dict, created_height: int) -> dict:
+    """One line of the list of pools: what `sheet` found, cut down to what a list
+    shows. The whole sheet stays one request away (GET /pool/<address>)."""
+    token = full["token"]
+    levels = [s["level"] for s in full["signals"]]
+    return {
+        "address": full["address"], "version": full["version"], "created_height": created_height,
+        "state": full["state"], "buying": full["buying"],
+        "token": {k: token[k] for k in ("id", "known", "symbol", "name", "decimals") if k in token},
+        "lock": full["lock"], "rgc": full["reserves"]["rgc"],
+        "worst": full["worst"], "alerts": levels.count("danger"), "cautions": levels.count("warn"),
+    }
 
 
 def quote(state, addr: bytes, side: str, amount: int, height: int, timestamp_ms: int,
