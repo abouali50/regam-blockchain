@@ -8,6 +8,9 @@
 //! (finality certificate, votes, signatures, rules, state root) and follows the
 //! chain. It does not vote and does not propose.
 
+pub mod api;
+pub mod json;
+pub mod ledger;
 pub mod noise;
 pub mod observer;
 pub mod wire;

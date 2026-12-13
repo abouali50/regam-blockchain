@@ -113,6 +113,20 @@ def test_the_rust_rules_agree_with_the_python_node(tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
 
 
+def test_the_rust_queue_says_what_the_python_queue_says(tmp_path):
+    # everything offered to the queue of a Python node on two small networks, with what it
+    # said: Rust is offered the same, between the same blocks, and must say the same,
+    # hold the same transactions and hand them to a block in the same order. Fresh each run.
+    fresh = str(tmp_path / "file.json.gz")
+    made = subprocess.run([sys.executable, os.path.join(RUST, "vecteurs_file.py"), "--sortie", fresh,
+                           "--graine", str(random.randrange(1 << 30))],
+                          capture_output=True, text=True, timeout=900)
+    assert made.returncode == 0, made.stderr
+    for vectors in ({}, {"REGAM_VECTEURS_FILE": fresh}):          # the set of the repository, then the fresh one
+        done = run(cargo, "test", "--release", "--quiet", "-p", "regam-core", "--test", "file", **vectors)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+
 def test_rust_reads_a_genesis_file_and_names_the_same_network(tmp_path):
     from regam import Blockchain, LocalNetwork
     from regam.upgrades import RULES
