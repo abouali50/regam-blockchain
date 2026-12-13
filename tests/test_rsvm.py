@@ -25,7 +25,8 @@ from regam.state import apply_tx
 from regam.tokens import balance_of, token_id
 from regam.transaction import (CONTRACT_CALL, CONTRACT_DEPLOY, Transaction, TxError,
                                contract_call, contract_deploy, token_create, token_transfer)
-from regam.upgrades import ACTIVATIONS, CONTRACTS, NEVER, TOKENS, activation_heights
+from regam.upgrades import (ACTIVATIONS, CONTRACT_RECEIPTS, CONTRACTS, NEVER, TOKENS,
+                            activation_heights)
 
 from test_regam import CID, FEE, P, funded_state, make_net
 
@@ -1071,3 +1072,93 @@ def test_l_outil_de_charge_ne_conclut_que_sur_des_blocs_pleins_et_complets():
     assert classify(slow, [{"height": 11, "success": True}] * 4, 10, 2000, quiet)["verdict"] == "juste"
     slow[1]["exec_ms"] = 2_500.0
     assert classify(slow, [{"height": 11, "success": True}] * 4, 10, 2000, quiet)["verdict"] == "trop lent"
+
+
+# --------------------------------------------------- v0.1 : la racine des reçus dans l'en-tête
+def test_v01_l_en_tete_porte_la_racine_des_recus_et_chaque_validateur_la_verifie():
+    """RSVM v0.1 (règle CONTRACT_RECEIPTS) : le proposeur écrit la racine des reçus de
+    contrats dans l'en-tête, chaque nœud la recalcule et refuse un bloc qui ment."""
+    import dataclasses
+    from regam.block import Block, Header
+    from regam.rpc import RpcServer
+    net, vkeys, (alice, bob, _), genesis = make_net(funds=500 * UNIT)
+    for n in net.nodes:
+        n.chain.state.activations = {TOKENS: 0, CONTRACTS: 0, CONTRACT_RECEIPTS: 0}
+    deploy = contract_deploy(alice, assemble(COUNTER), 0, P.base_fee, CID, gas=200_000)
+    net.next_proposer().mempool.add(deploy)
+    block, _ = net.step()
+    rec = net.nodes[0].chain.receipts_rsvm[deploy.hash][1]
+    assert block.header.rsvm_root == receipts_root([rec]) != receipts_root([])
+    assert {n.chain.tip.rsvm_root for n in net.nodes} == {block.header.rsvm_root}
+    # L'en-tête se relit à l'identique, champ compris.
+    assert Header.decode(block.header.encode()) == block.header
+    empty, _ = net.step()                                # bloc sans contrat : racine vide
+    assert empty.header.rsvm_root == receipts_root([])
+
+    class _Service:
+        node = net.nodes[1]
+    code, body = RpcServer(_Service(), "127.0.0.1", 0)._route("GET", f"/block/{block.header.height}", b"")
+    assert code == 200 and body["rsvm_root"] == body["receipts_root_rsvm"] == rec_root(rec)
+    assert net.nodes[1].chain.state.rule(CONTRACT_RECEIPTS, net.nodes[1].chain.height + 1)
+
+    # Un proposeur qui écrit une fausse racine : le bloc est refusé à l'exécution.
+    chain = Blockchain(genesis)
+    chain.state.activations = {TOKENS: 0, CONTRACTS: 0, CONTRACT_RECEIPTS: 0}
+    good = chain.build_block([contract_deploy(alice, assemble(COUNTER), 0, P.base_fee, CID,
+                                              gas=200_000)],
+                             [], vkeys[0].address, genesis.timestamp_ms + P.block_time_ms)
+    chain.drop_pending()
+    lie = Block(dataclasses.replace(good.header, rsvm_root=receipts_root([])), good.txs)
+    other = Blockchain(genesis)
+    other.state.activations = chain.state.activations
+    other._check_static(lie)
+    other.state.snapshot()
+    with pytest.raises(BlockError, match="contract receipts root mismatch"):
+        other._execute(lie)
+    other.state.revert()
+    # Le champ absent alors que la règle s'applique : refusé avant toute exécution.
+    bare = Block(dataclasses.replace(good.header, rsvm_root=None), good.txs)
+    with pytest.raises(BlockError, match="contract receipts root"):
+        other._check_static(bare)
+    # Le bon bloc passe.
+    other._check_static(good)
+    other.state.snapshot()
+    assert other._execute(good) == good.header.state_root
+
+
+def rec_root(rec) -> str:
+    return receipts_root([rec]).hex()
+
+
+def test_v01_avant_sa_hauteur_l_en_tete_reste_celui_d_avant():
+    """Avant la hauteur de CONTRACT_RECEIPTS, l'en-tête n'a pas le champ : il est codé
+    octet pour octet comme avant la règle, donc le hash de chaque ancien bloc est
+    inchangé ; un bloc qui porterait le champ trop tôt est refusé."""
+    import dataclasses
+    from regam.block import Block, Header
+    net, vkeys, (alice, bob, _), genesis = make_net(funds=500 * UNIT)
+    for n in net.nodes:
+        n.chain.state.activations = {TOKENS: 0, CONTRACTS: 0, CONTRACT_RECEIPTS: 3}
+    b1, _ = net.step()
+    b2, _ = net.step()
+    b3, _ = net.step()
+    assert b1.header.rsvm_root is None and b2.header.rsvm_root is None
+    assert b3.header.rsvm_root == receipts_root([])
+    # Sans le champ, le codage est exactement celui de la v0 (aucun octet de plus).
+    assert len(b3.header.encode()) == len(b2.header.encode()) + 32
+    assert Header.decode(b2.header.encode()).rsvm_root is None
+    # Un bloc 1 qui porterait déjà la racine serait refusé.
+    early = Blockchain(genesis)
+    early.state.activations = {TOKENS: 0, CONTRACTS: 0, CONTRACT_RECEIPTS: 3}
+    blk = early.build_block([], [], vkeys[0].address, genesis.timestamp_ms + P.block_time_ms)
+    early.drop_pending()
+    assert blk.header.rsvm_root is None
+    forged = Block(dataclasses.replace(blk.header, rsvm_root=receipts_root([])), blk.txs)
+    with pytest.raises(BlockError, match="present before its rule"):
+        early._check_static(forged)
+
+
+def test_v01_le_mainnet_n_a_pas_la_regle():
+    heights = activation_heights(bytes.fromhex(MAINNET))
+    assert heights[CONTRACT_RECEIPTS] == NEVER and CONTRACT_RECEIPTS not in ACTIVATIONS[MAINNET]
+    assert activation_heights(b"\x01" * 32)[CONTRACT_RECEIPTS] == 0

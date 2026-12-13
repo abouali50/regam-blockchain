@@ -811,6 +811,6 @@ def test_batch_admission_rejects_bad_signatures():
     hdr = Header(CID, 0, chain.height + 1, chain.tip_hash, Block.tx_root([txs[5]]), EMPTY_ROOT,
                  EMPTY_ROOT, EMPTY_ROOT, EMPTY_ROOT, Block.votes_root(votes), bytes(32),
                  chain.tip.timestamp_ms + params.block_time_ms,
-                 block.header.proposer, chain.next_base_fee(), 1)
+                 block.header.proposer, chain.next_base_fee(), 1, rsvm_root=bytes(32))
     with pytest.raises(BlockError, match="signature"):
         chain.execute_pending(Block(hdr, (txs[5],), votes=votes))

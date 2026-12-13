@@ -1,4 +1,4 @@
-# REGAM Smart Virtual Machine (RSVM) — version 0
+# REGAM Smart Virtual Machine (RSVM) — version 0.1
 
 Auteur : Aziz Mernissi — décisions du 11 décembre 2026.
 
@@ -255,15 +255,30 @@ Chaque reçu a une **forme canonique** (`Receipt.encode()`) : hachage de la tran
 succès, gas utilisé, hachage et taille des données de retour, contrat créé, événements
 (adresse, sujets, données). Le texte d'erreur n'en fait pas partie (c'est un message pour les
 humains). `receipts_root()` calcule la racine de Merkle des reçus d'un bloc, dans l'ordre du
-bloc. En version 0, chaque nœud la calcule à la validation finale de chaque bloc (un bloc sans
-contrat a la racine vide) et la montre sur `GET /block/<hauteur>` (`receipts_root_rsvm`), mais
-elle n'est **pas écrite dans l'en-tête** : l'y mettre change la forme des blocs, ce sera une
-règle avec une hauteur d'activation (v0.1), à côté de la racine existante des reçus
-inter-shards, les deux restant distinctes. Jusque-là, deux implémentations peuvent en théorie
-donner le même état et des reçus différents (par exemple un événement en plus) sans que le
-consensus le voie ; deux nœuds peuvent toutefois comparer leurs racines par l'API, et les
-vecteurs de référence des tests (`test_vecteurs_de_reference_*`) servent précisément à
-comparer les reçus complets, pas seulement l'état.
+bloc. Chaque nœud la calcule à la validation finale de chaque bloc (un bloc sans contrat a la
+racine vide) et la montre sur `GET /block/<hauteur>` (`receipts_root_rsvm`).
+
+**Depuis la v0.1 (13 décembre 2026), la racine est écrite dans l'en-tête de bloc** (champ
+`rsvm_root`), par la règle `CONTRACT_RECEIPTS` (`regam/upgrades.py`) :
+
+- le proposeur écrit la racine des reçus de son bloc dans l'en-tête ; chaque validateur
+  exécute le bloc, recalcule la racine et **refuse le bloc** si elle diffère (`contract
+  receipts root mismatch`). Deux implémentations qui donneraient le même état mais des reçus
+  différents (un événement en plus, d'autres données de retour) ne peuvent donc plus
+  finaliser le même bloc : le consensus le voit ;
+- la racine des reçus de contrats reste distincte de la racine des reçus inter-shards
+  (`receipt_root`) ;
+- avant la hauteur de la règle, l'en-tête n'a pas ce champ et il est codé **octet pour octet
+  comme avant** : le hash de chaque ancien bloc est inchangé. Un bloc qui porterait le champ
+  avant sa hauteur, ou qui ne le porterait pas après, est refusé avant toute exécution ;
+- un nouveau réseau (testnet) l'applique dès le premier bloc ; **le mainnet ne l'a pas**
+  (comme `CONTRACTS`, aucune hauteur n'y est fixée) ;
+- `GET /block/<hauteur>` montre `rsvm_root` (la valeur de l'en-tête, `null` avant la règle),
+  à côté de `receipts_root_rsvm` (la valeur calculée par ce nœud) ; `GET /status` dit si le
+  prochain bloc doit la porter (`"contract_receipts"`).
+
+Les vecteurs de référence des tests (`test_vecteurs_de_reference_*`) restent utiles pour
+comparer les reçus complets d'une implémentation à l'autre, pas seulement leur racine.
 
 ### Ordonnancement
 
@@ -325,14 +340,16 @@ côté du mainnet et ne le touche pas : code dans `/opt/regam-rsvm`, données da
 refuse de tourner depuis `/opt/regam`.
 
 ```
-git clone -b fonction/rsvm-v0 https://github.com/abouali50/regam-blockchain /opt/regam-rsvm
+git clone https://github.com/abouali50/regam-blockchain /opt/regam-rsvm
 bash /opt/regam-rsvm/deploy/testnet-rsvm.sh
 ```
 
 Ensuite : `rsvm status`, `rsvm contract --address RG… --call ""`,
 `rsvm contract-call --key /var/lib/regam-rsvm/faucet.json --to RG… --gas 100000`.
 Relancer le script après un `git pull` met le code à jour en gardant la chaîne d'essai ;
-`RSVM_RESET=1` devant repart d'une nouvelle genèse.
+`RSVM_RESET=1` devant repart d'une nouvelle genèse. Une chaîne d'essai créée avant la v0.1
+n'a pas la racine des reçus dans ses en-têtes : le script le détecte, ne touche à rien, et
+demande de relancer avec `RSVM_RESET=1`.
 
 API : `GET /contract/<adresse>`, `GET /contract/<adresse>/code`,
 `GET /contract/<adresse>/storage/<clé>`, `GET /receipt/<hash>`,
@@ -463,17 +480,15 @@ ligne de commande et l'API.
 | Étape | Contenu |
 |---|---|
 | v0 (faite) | machine, hôte, transactions, assembleur, API, ligne de commande, tests |
-| v0.1 | racine des reçus RSVM (calculée par chaque nœud, montrée par l'API) écrite dans l'en-tête de bloc, à côté de la racine inter-shards, par une règle avec hauteur d'activation ; événements dans l'explorateur et l'historique ; nouvelle campagne de mesure avec les critères corrigés ; rejeu de l'historique réel du mainnet sur la version candidate ; arithmétique signée si un besoin réel apparaît |
+| v0.1 | **fait (13 décembre 2026)** : racine des reçus RSVM écrite dans l'en-tête de bloc (`rsvm_root`), vérifiée par chaque validateur, par la règle `CONTRACT_RECEIPTS` (testnet dès le premier bloc, absente du mainnet). **Reste** : événements dans l'explorateur et l'historique ; nouvelle campagne de mesure avec les critères corrigés ; rejeu de l'historique réel du mainnet sur la version candidate ; arithmétique signée si un besoin réel apparaît |
 | v0.2 | un langage de haut niveau simple (REGAM Script) compilé vers le bytecode RSVM, avec un vérificateur de types ; outillage portefeuille (appeler un contrat depuis le portefeuille web) |
 | réseau de test | ouverture des contrats sur un testnet public pendant plusieurs mois ; aucune hauteur sur le mainnet avant la fin de cette période et une relecture complète du code |
 | v1 | réécriture de la machine en Rust pour les validateurs ; la v0 Python reste l'oracle : mêmes programmes, mêmes résultats, mêmes reçus ; plafonds de gas relevés |
 
 ## Limites de la version 0
 
-- Les reçus et événements ne sont pas engagés dans l'en-tête de bloc : deux nœuds qui
-  divergent seulement sur un reçu (un événement, des données de retour) ne le voient pas par
-  le consensus. Une divergence de gas, elle, change les soldes et donc la racine d'état. La
-  racine des reçus est déjà calculée et attend sa règle d'activation.
+- La racine des reçus est engagée dans l'en-tête depuis la v0.1, mais seulement sur un réseau
+  qui a la règle `CONTRACT_RECEIPTS` : un testnet, pas le mainnet.
 - Les plafonds de gas (2 M par transaction, 8 M par bloc) ont été mesurés sur le testnet de
   Paris avec les critères corrigés, sur les quatre nœuds (199 à 331 ms par bloc plein,
   ci-dessus). Ce sont les chiffres d'un serveur et d'une version Python : à refaire sur un

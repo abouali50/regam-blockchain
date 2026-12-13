@@ -46,7 +46,7 @@ from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from . import nfts, tokens
-from .upgrades import CONTRACTS, TOKENS
+from .upgrades import CONTRACT_RECEIPTS, CONTRACTS, TOKENS
 from . import rsvm
 from .transaction import (COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_TRANSFER, TICKET, TOKEN_CREATE,
                           TOKEN_KINDS, Transaction, TxError)
@@ -252,6 +252,8 @@ class RpcServer:
                 "tokens": chain.state.rule(TOKENS, chain.height + 1),
                 # Do smart contracts (rsvm/) exist in the next block? (upgrades.py)
                 "contracts": chain.state.rule(CONTRACTS, chain.height + 1),
+                # Does the next header carry the root of its contract receipts? (v0.1)
+                "contract_receipts": chain.state.rule(CONTRACT_RECEIPTS, chain.height + 1),
                 # The gas schedule this node's machine applies (rsvm/opcodes.py).
                 "gas_schedule": rsvm.GAS_SCHEDULE,
                 "create_fee": chain.state.create_fee(chain.height + 1),
@@ -551,10 +553,12 @@ class RpcServer:
                              if height in chain.block_metrics else None),
                 "exec_source": (chain.block_metrics[height][2]
                                 if height in chain.block_metrics else None),
-                # Merkle root of the block's contract receipts, computed by every node
-                # (not in the header in v0): two nodes may compare it.
+                # Merkle root of the block's contract receipts, computed by every node:
+                # two nodes may compare it. From the rule CONTRACT_RECEIPTS (RSVM v0.1)
+                # the header carries it too (rsvm_root), checked by every validator.
                 "receipts_root_rsvm": (chain.rsvm_roots[height].hex()
                                        if height in chain.rsvm_roots else None),
+                "rsvm_root": hdr.rsvm_root.hex() if hdr.rsvm_root is not None else None,
                 "shard": hdr.shard_id,
                 "receipts_in": len(block.inbound),
                 "receipts_out": len(chain.outgoing.get(height, ())),
