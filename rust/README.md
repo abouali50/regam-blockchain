@@ -13,20 +13,76 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 2 | Le puzzle Equihash et la graine du tirage (`polw`, `beacon`) | preuves de Python vérifiées par Rust, preuves et valeurs de Rust acceptées par Python | **fait** |
 | 3 | La machine RSVM (`rsvm`) | mêmes reçus, octet pour octet, et même état que Python : contrats d'exemple, cas écrits à la main, programmes tirés au hasard | **fait** |
 | 4a | L'état et sa racine (`state`), lecture d'un point de reprise (`checkpoint`) | la racine d'état d'un bloc retrouvée depuis le point de reprise d'un nœud Python | **fait** |
-| 4b | Les règles : transactions, époques, comité, jetons, pièces | mêmes racines que Python bloc après bloc | à faire |
-| 4c | Le rejeu | rejeu complet du mainnet, racine d'état identique à chaque bloc | à faire |
+| 4b | Les règles : transactions, époques, comité, jetons, pièces, contrats (`exec`, `chain`, `genesis`) | des chaînes entières rejouées depuis leur genesis : même racine d'état à chaque bloc ; des milliers de transactions acceptées ou refusées comme Python, avec le même motif | **fait** |
+| 4c | Le rejeu, avec les certificats de finalité | rejeu complet du mainnet, racine d'état identique à chaque bloc | à faire |
 | 5 | Réseau chiffré, consensus, API | un nœud Rust observateur suit le mainnet | à faire |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
 Tant que l'étape 4c n'est pas prouvée sur tout le mainnet, aucun nœud Rust ne vote.
 
-## Étapes 1 à 4a : `regam-core`
+## Étapes 1 à 4b : `regam-core`
 
 ```bash
 cd rust && cargo test --release          # contre les vecteurs du dépôt
 python3 rust/vecteurs.py                 # refaire les vecteurs depuis le code Python
 python3 rust/vecteurs_rsvm.py            # refaire les scénarios de la machine RSVM
+python3 rust/vecteurs_regles.py          # refaire les chaînes et les transactions d'essai
 python3 -m pytest tests/test_rust.py     # vecteurs neufs + signature Rust vérifiée par Python
+```
+
+### Les règles
+
+`rust/vecteurs_regles.py` fait vivre quatre petits réseaux Python et note leur fichier
+genesis, leurs règles et tous leurs blocs. `tests/regles.rs` repart du genesis, applique
+chaque bloc (`Chain::apply`) et exige la racine d'état de chaque en-tête, la masse
+monétaire, et la liste de ceux qui peuvent voter le bloc suivant. Les quatre réseaux
+couvrent : dépôts, retraits et leur libération, soldes bloqués du genesis, tickets des
+deux versions, part des mineurs (plusieurs, un seul, aucun), tirage du comité quand il y a
+plus de candidats que de sièges, comité reconduit faute de candidats (et ramené au dépôt
+restant), membre mis à l'écart puis revenu, limite du tiers, double vote confisqué,
+jetons, pièces uniques, contrats et leur racine de reçus, frais qui montent quand les
+blocs sont pleins, récompense divisée par deux, réserve épuisée, fin du brûlage des
+frais, règles et frais de création qui changent en cours de route.
+
+À plusieurs hauteurs s'ajoutent des transactions d'essai, bonnes ou mauvaises (chaque
+sorte de transaction, puis la même tordue dans tous les sens). Pour chacune, Python dit
+si elle est acceptée (part des frais du proposeur, racine d'état obtenue, reçu du
+contrat) ou refusée, et pourquoi. Rust doit dire la même chose, **avec le même motif mot
+pour mot** : les deux codes font donc les mêmes vérifications dans le même ordre. Une
+transaction refusée ne doit rien avoir changé à l'état.
+
+Le 13 décembre 2026 : 6 graines, 588 blocs et 267 000 transactions d'essai, aucun écart.
+23 règles changées une par une dans le code Rust (une borne, un `<` devenu `<=`, une
+étiquette de hachage…) : les 23 font échouer le test.
+
+Ce que l'étape 4b ne fait pas encore, et qui vient avec la 4c :
+
+- le certificat de finalité d'un bloc et les votes qu'il porte ne sont pas vérifiés
+  (un bloc donné à `Chain::apply` est tenu pour final) ;
+- la relance d'une chaîne arrêtée (`RECOVERIES`, vide sur tous les réseaux) ;
+- la règle `CALL_TOKENS` (jetons joints à un appel de contrat), une proposition absente
+  du mainnet : Rust la connaît par son nom et **refuse de suivre un réseau où elle est
+  active**, plutôt que de s'en écarter sans le dire. Sur un réseau où elle est éteinte,
+  la transaction de sorte 17 est refusée des deux côtés avec le même motif ;
+- les réseaux à plusieurs fragments : Rust refuse un genesis qui en demande plus d'un ;
+- pas de journal : un bloc refusé après exécution arrête la chaîne Rust, il n'est pas
+  annulé. Exécuter une proposition puis la retirer vient avec le nœud (étape 5).
+
+Trois précautions prises ici :
+
+- les calculs du cœur sont compilés avec la détection des dépassements
+  (`overflow-checks`) : un dépassement arrête le nœud, il ne donne jamais un faux nombre ;
+- les espaces refusés au bord d'un nom (jeton, collection, pièce) sont écrits en toutes
+  lettres dans `assets.rs`, ils ne dépendent pas des tables Unicode du langage ;
+- les hauteurs d'activation du mainnet sont écrites dans `rules.rs` et comparées par le
+  test à celles de `regam/upgrades.py` : changer l'un sans l'autre fait échouer le test.
+
+`outil genese <genesis.json>` lit le fichier genesis d'un nœud Python et affiche
+l'empreinte du réseau et ses règles : pour le mainnet, l'empreinte doit être
+`0568fed9…8ff16bcd`.
+
+```bash
+cd rust && cargo run --release --example outil -- genese genesis.json
 ```
 
 ### L'état
@@ -61,7 +117,8 @@ pool (`pool.rsc`), qui les emploie, y échoue de la même façon des deux côté
 Rust devra reprendre la règle à l'identique, avec ses propres scénarios, avant qu'un nœud
 Rust ne suive un réseau qui l'a.
 
-Bibliothèques : `ml-dsa` (RustCrypto, FIPS 204, pur Rust) et `blake2b_simd`. `ml-dsa` n'a
+Bibliothèques : `ml-dsa` (RustCrypto, FIPS 204, pur Rust), `blake2b_simd`, `scrypt`
+(le puzzle de la version 1) et `serde_json` (le fichier genesis). `ml-dsa` n'a
 pas encore été auditée de façon indépendante : son accord avec la bibliothèque de Python
 (OpenSSL) est vérifié par les vecteurs, dans les deux sens, mais ce point est à revoir
 avant qu'un nœud Rust ne signe des votes sur le mainnet.

@@ -1,4 +1,4 @@
-//! REGAM Blockchain v1, étape 1 : les bases.
+//! REGAM Blockchain v1 : le cœur de la chaîne (étapes 1 à 4b).
 //!
 //! Auteur : Aziz Mernissi
 //!
@@ -6,13 +6,19 @@
 //! same bytes and the same hashes: `tests/vectors.rs` checks it against vectors
 //! written by `rust/vecteurs.py` from the Python code itself.
 
+pub mod assets;
 pub mod beacon;
 pub mod block;
+pub mod chain;
 pub mod checkpoint;
 pub mod codec;
 pub mod crypto;
+pub mod exec;
+pub mod genesis;
+pub mod params;
 pub mod polw;
 pub mod rsvm;
+pub mod rules;
 pub mod state;
 pub mod tx;
 
