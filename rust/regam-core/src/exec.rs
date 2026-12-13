@@ -359,8 +359,10 @@ pub fn is_nft_kind(kind: u8) -> bool {
     (COLLECTION_CREATE..=COLLECTION_CLOSE).contains(&kind)
 }
 
+/// What runs code. CONTRACT_CALL_TOKEN is one of them only where the rule
+/// CALL_TOKENS applies: elsewhere it is refused as an unknown kind.
 pub fn is_contract_kind(kind: u8) -> bool {
-    kind == CONTRACT_DEPLOY || kind == CONTRACT_CALL
+    kind == CONTRACT_DEPLOY || kind == CONTRACT_CALL || kind == CONTRACT_CALL_TOKEN
 }
 
 /// Bytes of a ticket's payload: version 1 before the rule POLW2, version 2 after.
@@ -401,7 +403,7 @@ fn spaced(n: u64) -> String {
 
 /// Refuse a deployment no transaction could ever pay for.
 fn check_deploy_gas(payload: &[u8], runtime: &[u8]) -> Rule<()> {
-    let needed = receipt::intrinsic_gas(payload.len(), true, runtime.len());
+    let needed = receipt::intrinsic_gas(payload.len(), true, runtime.len(), false);
     if needed > MAX_TX_GAS {
         let largest = (MAX_TX_GAS - TX_GAS - DEPLOY_GAS - TX_DATA_GAS * 12) / (TX_DATA_GAS + CODE_DEPOSIT_GAS);
         return no(format!(
@@ -417,14 +419,38 @@ pub fn gas_limit_of(fee: u64, base_fee: u64) -> u64 {
     if fee > base_fee { ((fee - base_fee) / GAS_PRICE).min(MAX_TX_GAS) } else { 0 }
 }
 
-/// Checks that need no chain state. `tokens`, `contracts` and `polw2` say
-/// whether those rules apply at the height the transaction is checked for.
-pub fn check_static(tx: &Transaction, p: &Params, tokens: bool, contracts: bool, polw2: bool) -> Rule<()> {
+/// Which rules apply at the height a transaction is checked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Active {
+    pub tokens: bool,
+    pub contracts: bool,
+    pub polw2: bool,
+    pub call_tokens: bool,
+}
+
+impl Active {
+    pub fn at(rules: &Rules, height: u64) -> Self {
+        Self {
+            tokens: height >= rules.tokens,
+            contracts: height >= rules.contracts,
+            polw2: height >= rules.polw2,
+            call_tokens: height >= rules.call_tokens,
+        }
+    }
+}
+
+/// Checks that need no chain state, under the rules that apply at the height the
+/// transaction is checked for.
+pub fn check_static(tx: &Transaction, p: &Params, active: Active) -> Rule<()> {
+    let Active { tokens, contracts, polw2, call_tokens } = active;
     let kind = tx.kind;
     let known = (TRANSFER..=TICKET).contains(&kind)
         || (tokens && (is_token_kind(kind) || is_nft_kind(kind)))
         || (contracts && is_contract_kind(kind));
     if !known {
+        return no("unknown transaction kind");
+    }
+    if kind == CONTRACT_CALL_TOKEN && !(call_tokens && tokens) {
         return no("unknown transaction kind");
     }
     if tx.sender_pub.len() != PUB_LEN {
@@ -460,7 +486,17 @@ pub fn check_static(tx: &Transaction, p: &Params, tokens: bool, contracts: bool,
             if to_zero {
                 return no("a call names the contract");
             }
-            if tx.payload.len() > MAX_CALLDATA {
+            let mut data = &tx.payload[..];
+            if kind == CONTRACT_CALL_TOKEN {
+                if tx.payload.len() < receipt::CALL_TOKEN_HEAD {
+                    return no("a call that joins tokens names a token and a number of units");
+                }
+                if receipt::call_token_amount(&tx.payload) == 0 {
+                    return no("token amount out of range");
+                }
+                data = receipt::call_token_data(&tx.payload);
+            }
+            if data.len() > MAX_CALLDATA {
                 return no("payload too large");
             }
         }
@@ -737,18 +773,23 @@ pub fn apply_tx(st: &mut State, tx: &Transaction, base_fee: u64, height: u64, p:
                 Plan::PieceMove { cid, number, collection, piece }
             }
         }
-    } else if is_contract_kind(kind) && height >= rules.contracts {
+    } else if is_contract_kind(kind)
+        && height >= rules.contracts
+        && (kind != CONTRACT_CALL_TOKEN || (height >= rules.call_tokens && with_tokens))
+    {
         // Everything that can be refused is refused here, before anything moves;
         // once the code runs, the transaction is included whatever the code does.
+        // A call that joins tokens exists only under the rule CALL_TOKENS: before
+        // it, it falls through to "unknown transaction kind", as it always did.
         let gas_limit = gas_limit_of(tx.fee, base_fee);
         let needed = if kind == CONTRACT_DEPLOY {
             let (_, runtime, _) = parse_deploy(&tx.payload)?;
-            receipt::intrinsic_gas(tx.payload.len(), true, runtime.len())
+            receipt::intrinsic_gas(tx.payload.len(), true, runtime.len(), false)
         } else {
             if st.records.get(&code_key(&tx.to)).is_none_or(|code| code.is_empty()) {
                 return no("no contract at this address");
             }
-            receipt::intrinsic_gas(tx.payload.len(), false, 0)
+            receipt::intrinsic_gas(tx.payload.len(), false, 0, kind == CONTRACT_CALL_TOKEN)
         };
         if gas_limit < needed {
             return no("the fee does not cover the gas of the transaction");
@@ -758,6 +799,18 @@ pub fn apply_tx(st: &mut State, tx: &Transaction, base_fee: u64, height: u64, p:
         }
         if spendable < fee + (gas_limit * GAS_PRICE) as i128 + amount {
             return no("insufficient balance for the gas and the amount");
+        }
+        if kind == CONTRACT_CALL_TOKEN {
+            // The tokens joined to the call are held before anything runs, like the
+            // amount: a call that could not bring them is refused, not included.
+            let tid = receipt::call_token(&tx.payload);
+            let Some(raw) = st.records.get(&assets::token_key(tid)) else {
+                return no("unknown token");
+            };
+            Token::decode(raw).map_err(|e| because(format!("malformed token record: {e}")))?;
+            if token_units(st, tid, &sender) < receipt::call_token_amount(&tx.payload) as u128 {
+                return no("insufficient token balance");
+            }
         }
         Plan::Contract { gas_limit }
     } else {
@@ -898,8 +951,24 @@ pub fn apply_tx(st: &mut State, tx: &Transaction, base_fee: u64, height: u64, p:
         Plan::Contract { gas_limit } => {
             // The machine moves the amount itself and writes the state only if the
             // code ends well; the sender then pays the block fee plus the gas used.
-            let env = Env { chain_id: p.chain_id as u64, height, timestamp_ms: st.block_timestamp_ms, epoch: st.epoch, origin: sender };
-            let ctx = ContractTx { tx_hash: tx.hash(), sender, nonce: tx.nonce, to: tx.to, amount: tx.amount, payload: &tx.payload, gas_limit };
+            let env = Env {
+                chain_id: p.chain_id as u64,
+                height,
+                timestamp_ms: st.block_timestamp_ms,
+                epoch: st.epoch,
+                origin: sender,
+                call_tokens: height >= rules.call_tokens,
+            };
+            let ctx = ContractTx {
+                tx_hash: tx.hash(),
+                sender,
+                nonce: tx.nonce,
+                to: tx.to,
+                amount: tx.amount,
+                payload: &tx.payload,
+                gas_limit,
+                joins_tokens: kind == CONTRACT_CALL_TOKEN,
+            };
             let (done, changes) = if kind == CONTRACT_DEPLOY {
                 receipt::run_deploy(&*st, env, &ctx).map_err(|e| because(format!("malformed deployment: {e}")))?
             } else {

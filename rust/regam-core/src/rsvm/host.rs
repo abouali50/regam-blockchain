@@ -41,6 +41,9 @@ pub struct Env {
     pub timestamp_ms: u64,
     pub epoch: u64,
     pub origin: Address,
+    /// Does the rule CALL_TOKENS apply to this block? Without it the instructions
+    /// TOKENID and TOKENVALUE are invalid, and no call carries tokens.
+    pub call_tokens: bool,
 }
 
 /// The store under the overlay: the state of the chain, or plain maps.

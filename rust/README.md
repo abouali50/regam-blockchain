@@ -40,7 +40,9 @@ couvrent : dépôts, retraits et leur libération, soldes bloqués du genesis, t
 deux versions, part des mineurs (plusieurs, un seul, aucun), tirage du comité quand il y a
 plus de candidats que de sièges, comité reconduit faute de candidats (et ramené au dépôt
 restant), membre mis à l'écart puis revenu, limite du tiers, double vote confisqué,
-jetons, pièces uniques, contrats et leur racine de reçus, frais qui montent quand les
+jetons, pièces uniques, contrats et leur racine de reçus, jetons joints à un appel (la
+transaction de sorte 17 : avant la règle, sous la règle, et sous la règle sans celle des
+jetons), frais qui montent quand les
 blocs sont pleins, récompense divisée par deux, réserve épuisée, fin du brûlage des
 frais, règles et frais de création qui changent en cours de route.
 
@@ -49,7 +51,9 @@ sorte de transaction, puis la même tordue dans tous les sens). Pour chacune, Py
 si elle est acceptée (part des frais du proposeur, racine d'état obtenue, reçu du
 contrat) ou refusée, et pourquoi. Rust doit dire la même chose, **avec le même motif mot
 pour mot** : les deux codes font donc les mêmes vérifications dans le même ordre. Une
-transaction refusée ne doit rien avoir changé à l'état.
+transaction refusée ne doit rien avoir changé à l'état. Les règles de l'état sont essayées
+aussi sur ce que les contrôles de forme refusent déjà (dans un bloc, ils passent toujours
+d'abord) : même verdict attendu.
 
 Le 13 décembre 2026 : 6 graines, 588 blocs et 267 000 transactions d'essai, aucun écart.
 23 règles changées une par une dans le code Rust (une borne, un `<` devenu `<=`, une
@@ -57,11 +61,6 @@ Le 13 décembre 2026 : 6 graines, 588 blocs et 267 000 transactions d'essai, auc
 
 Ce que le cœur Rust ne fait pas encore :
 
-- la règle `CALL_TOKENS` (jetons joints à un appel de contrat), une proposition absente
-  du mainnet : Rust la connaît par son nom et **refuse de suivre un réseau où elle est
-  active**, plutôt que de s'en écarter sans le dire. Sur un réseau où elle est éteinte,
-  la transaction de sorte 17 est refusée des deux côtés avec le même motif. À écrire en
-  Rust avant l'étape 5 : un réseau d'essai neuf l'active dès son premier bloc ;
 - les réseaux à plusieurs fragments : Rust refuse un genesis qui en demande plus d'un ;
 - pas de journal : un bloc refusé après exécution arrête la chaîne Rust, il n'est pas
   annulé. Exécuter une proposition puis la retirer vient avec le nœud (étape 5).
@@ -153,14 +152,15 @@ instruction. Le 13 décembre 2026 : plus de 100 000 transactions tirées avec tr
 différentes, toutes les instructions exécutées, aucun écart. Un prix de gas changé d'une
 unité dans le code Rust fait échouer le test.
 
-**Règle `CALL_TOKENS` (jetons joints à un appel, `docs/RSVM.md`) : pas encore en Rust.**
-Cette règle date du 13 décembre 2026 (ses prix ont été décidés le même jour) ; elle est
-absente du mainnet. La machine Rust applique le barème n° 1 : pour elle, comme pour la
-machine Python là où la règle est éteinte, `TOKENID` (B4) et `TOKENVALUE` (B5) sont des
-instructions invalides. Les scénarios ci-dessus tournent sans la règle, et le contrat du
-pool (`pool.rsc`), qui les emploie, y échoue de la même façon des deux côtés. La machine
-Rust devra reprendre la règle à l'identique, avec ses propres scénarios, avant qu'un nœud
-Rust ne suive un réseau qui l'a.
+**Règle `CALL_TOKENS` (jetons joints à un appel, `docs/RSVM.md`) : reprise en Rust.**
+La machine Rust a les deux instructions `TOKENID` (B4) et `TOKENVALUE` (B5), valides
+seulement là où la règle s'applique (ailleurs elles restent invalides, comme avant), le
+déplacement des jetons joints avant la première instruction et leur retour si l'appel
+échoue, et le prix de ce déplacement (barème n° 2 : le n° 1, sans un prix changé, plus ces
+trois prix-là). La moitié des scénarios ci-dessus tourne sous la règle, avec des appels qui
+joignent des jetons détenus ou non, l'autre moitié sans elle. Ces trois prix ont été
+décidés le 13 décembre 2026 ; la règle n'a de hauteur sur aucun réseau qui doit durer, et
+elle est absente du mainnet.
 
 Bibliothèques : `ml-dsa` (RustCrypto, FIPS 204, pur Rust), `blake2b_simd`, `scrypt`
 (le puzzle de la version 1) et `serde_json` (le fichier genesis). `ml-dsa` n'a

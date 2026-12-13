@@ -25,6 +25,18 @@ pub struct Message {
     /// None: the code recorded for `to`.
     pub code: Option<Vec<u8>>,
     pub depth: usize,
+    /// Under the rule CALL_TOKENS, the native token joined to the call (its id)
+    /// and how many units of it; zero units: no token joined. Only a transaction
+    /// joins tokens: a contract calling another one cannot.
+    pub token: Hash,
+    pub token_value: U256,
+}
+
+impl Message {
+    /// A call without tokens joined.
+    pub fn plain(caller: Address, to: Address, value: U256, data: Vec<u8>, gas: u64, depth: usize) -> Self {
+        Self { caller, to, value, data, gas, code: None, depth, token: [0; 32], token_value: U256::ZERO }
+    }
 }
 
 /// How a call ended. A failure that is not a revert consumed all its gas.
@@ -79,6 +91,8 @@ struct Frame<'c> {
     data: &'c [u8],
     gas: u64,
     depth: usize,
+    token: Hash,
+    token_value: U256,
     stack: Vec<U256>,
     memory: Vec<u8>,
     memory_gas: u64,
@@ -198,6 +212,13 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
         if !msg.value.is_zero() && !self.host.transfer(&msg.caller, &msg.to, amount(msg.value)) {
             return Self::failed(msg.gas);
         }
+        // the tokens joined to the call move after the value; both come back if the call fails
+        if !msg.token_value.is_zero()
+            && !(self.host.env.call_tokens && self.host.token_send(&msg.token, &msg.caller, &msg.to, amount(msg.token_value)))
+        {
+            self.host.rollback(cp);
+            return Self::failed(msg.gas);
+        }
         if code.is_empty() {
             return Outcome { success: true, gas_left: msg.gas, output: Vec::new() };
         }
@@ -236,7 +257,7 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
         }
         let mut gas = gas;
         if !init.is_empty() {
-            let msg = Message { caller: *deployer, to: *address, value, data: args.to_vec(), gas, code: None, depth: 0 };
+            let msg = Message::plain(*deployer, *address, value, args.to_vec(), gas, 0);
             self.active.push(*address);
             let result = self.run(&msg, init);
             self.active.pop();
@@ -267,6 +288,8 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
             data: &msg.data,
             gas: msg.gas,
             depth: msg.depth,
+            token: msg.token,
+            token_value: msg.token_value,
             stack: Vec::with_capacity(64),
             memory: Vec::new(),
             memory_gas: 0,
@@ -282,6 +305,9 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
         while f.pc < n {
             let c = f.code[f.pc];
             let Some(o) = OPS[c as usize] else { return Err(Halt::Error) };
+            if op::call_token_op(c) && !self.host.env.call_tokens {
+                return Err(Halt::Error); // invalid, as before the rule existed
+            }
             if f.stack.len() < o.pops || f.stack.len() - o.pops + o.pushes > MAX_STACK {
                 return Err(Halt::Error);
             }
@@ -530,6 +556,11 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
                     let ok = self.host.token_send(&tid, &f.address, &to, amount(value));
                     f.stack.push(flag(ok));
                 }
+                op::TOKENID => {
+                    let id = if f.token_value.is_zero() { U256::ZERO } else { U256::from_be_bytes(f.token) };
+                    f.stack.push(id);
+                }
+                op::TOKENVALUE => f.stack.push(f.token_value),
                 // ----------------------------------------------------- calls
                 op::CALL => {
                     let (gas_asked, to, value) = (f.pop(), bytes32(f.pop()), f.pop());
@@ -549,7 +580,7 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
                     let asked = gas_asked.as_limbs();
                     let gas = if asked[1] == 0 && asked[2] == 0 && asked[3] == 0 { asked[0].min(most) } else { most };
                     f.gas -= gas;
-                    let r = self.call(Message { caller: f.address, to, value, data, gas, code: None, depth: f.depth + 1 });
+                    let r = self.call(Message::plain(f.address, to, value, data, gas, f.depth + 1));
                     f.gas += r.gas_left;
                     if let Some((off, size)) = out {
                         let have = r.output.len().min(size);
