@@ -19,13 +19,36 @@ pub const MAX_INIT: usize = 24_576;
 pub const MAX_ARGS: usize = 4_096;
 pub const MAX_OUTPUT: usize = 4_096;
 
-/// Gas paid before the first instruction runs.
-pub fn intrinsic_gas(payload_len: usize, deploy: bool, runtime_len: usize) -> u64 {
+/// Token id and units, before the call data, in the payload of a call that joins tokens.
+pub const CALL_TOKEN_HEAD: usize = 32 + 8;
+
+/// Gas paid before the first instruction runs. `payload_len` is the whole payload
+/// of the transaction; a call that joins tokens also pays their move.
+pub fn intrinsic_gas(payload_len: usize, deploy: bool, runtime_len: usize, joins_tokens: bool) -> u64 {
     let mut gas = TX_GAS + TX_DATA_GAS * payload_len as u64;
     if deploy {
         gas += DEPLOY_GAS + CODE_DEPOSIT_GAS * runtime_len as u64;
     }
+    if joins_tokens {
+        gas += super::opcodes::GAS_CALL_TOKEN;
+    }
     gas
+}
+
+/// The token named by the payload of a call that joins tokens (its first 32 bytes).
+pub fn call_token(payload: &[u8]) -> &[u8] {
+    &payload[..payload.len().min(32)]
+}
+
+/// The units it joins (the next 8 bytes, big-endian).
+pub fn call_token_amount(payload: &[u8]) -> u64 {
+    let end = payload.len().min(CALL_TOKEN_HEAD);
+    payload.get(32..end).unwrap_or(&[]).iter().fold(0u64, |acc, b| (acc << 8) | *b as u64)
+}
+
+/// The call data that follows them.
+pub fn call_token_data(payload: &[u8]) -> &[u8] {
+    payload.get(CALL_TOKEN_HEAD..).unwrap_or(&[])
 }
 
 /// (init, runtime, args) of a deployment payload.
@@ -102,8 +125,12 @@ pub struct ContractTx<'t> {
     pub nonce: u64,
     pub to: Address,
     pub amount: u64,
+    /// The whole payload of the transaction.
     pub payload: &'t [u8],
     pub gas_limit: u64,
+    /// A call that joins tokens (kind CONTRACT_CALL_TOKEN): the payload is the
+    /// token id, the units, then the call data.
+    pub joins_tokens: bool,
 }
 
 fn finish<B: Base>(host: Host<B>, tx: &ContractTx, r: Outcome, contract: Option<Address>) -> (Receipt, Option<Changes>) {
@@ -119,7 +146,7 @@ fn finish<B: Base>(host: Host<B>, tx: &ContractTx, r: Outcome, contract: Option<
 /// Deploy the contract of `tx`. The changes are to be written only if Some.
 pub fn run_deploy<B: Base>(base: &B, env: Env, tx: &ContractTx) -> Result<(Receipt, Option<Changes>), CodecError> {
     let (init, runtime, args) = parse_deploy(tx.payload)?;
-    let gas = tx.gas_limit - intrinsic_gas(tx.payload.len(), true, runtime.len());
+    let gas = tx.gas_limit - intrinsic_gas(tx.payload.len(), true, runtime.len(), false);
     let address = contract_address(&tx.sender, tx.nonce);
     let mut host = Host::new(base, env);
     let r = Machine::new(&mut host).deploy(&tx.sender, &address, init, runtime, args, U256::from(tx.amount), gas);
@@ -128,9 +155,17 @@ pub fn run_deploy<B: Base>(base: &B, env: Env, tx: &ContractTx) -> Result<(Recei
 }
 
 pub fn run_call<B: Base>(base: &B, env: Env, tx: &ContractTx) -> (Receipt, Option<Changes>) {
-    let gas = tx.gas_limit - intrinsic_gas(tx.payload.len(), false, 0);
+    let gas = tx.gas_limit - intrinsic_gas(tx.payload.len(), false, 0, tx.joins_tokens);
     let mut host = Host::new(base, env);
-    let msg = Message { caller: tx.sender, to: tx.to, value: U256::from(tx.amount), data: tx.payload.to_vec(), gas, code: None, depth: 0 };
+    let mut msg = Message::plain(tx.sender, tx.to, U256::from(tx.amount), tx.payload.to_vec(), gas, 0);
+    if tx.joins_tokens {
+        msg.data = call_token_data(tx.payload).to_vec();
+        let mut id = [0u8; 32];
+        let named = call_token(tx.payload);
+        id[..named.len()].copy_from_slice(named);
+        msg.token = id;
+        msg.token_value = U256::from(call_token_amount(tx.payload));
+    }
     let r = Machine::new(&mut host).call(msg);
     finish(host, tx, r, None)
 }

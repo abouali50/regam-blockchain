@@ -63,6 +63,10 @@ pub const TRANSFER: u8 = 0xB0;
 pub const PQVERIFY: u8 = 0xB1;
 pub const TOKENBAL: u8 = 0xB2;
 pub const TOKENSEND: u8 = 0xB3;
+/// The native token joined to this call, 0 if none (rule CALL_TOKENS).
+pub const TOKENID: u8 = 0xB4;
+/// How many units of it were joined, 0 if none (rule CALL_TOKENS).
+pub const TOKENVALUE: u8 = 0xB5;
 pub const CALL: u8 = 0xF1;
 pub const RETURN: u8 = 0xF3;
 pub const REVERT: u8 = 0xFD;
@@ -93,6 +97,11 @@ pub const GAS_TRANSFER: u64 = 9_000;
 pub const GAS_PQVERIFY: u64 = 50_000;
 pub const GAS_TOKENBAL: u64 = 400;
 pub const GAS_TOKENSEND: u64 = 10_000;
+/// Schedule 2 (rule CALL_TOKENS): moving the tokens joined to a call, paid before
+/// the first instruction; it writes the same two balances as TOKENSEND and costs
+/// the same. Schedule 2 is schedule 1 with no price changed, plus this one and the
+/// two instructions TOKENID and TOKENVALUE, which cost what CALLVALUE costs.
+pub const GAS_CALL_TOKEN: u64 = 10_000;
 pub const GAS_MEMORY_WORD: u64 = 3;
 pub const GAS_MEMORY_QUAD: u64 = 512;
 
@@ -165,6 +174,8 @@ pub const OPS: [Option<Op>; 256] = {
     t[PQVERIFY as usize] = op(6, 1, GAS_PQVERIFY);
     t[TOKENBAL as usize] = op(2, 1, GAS_TOKENBAL);
     t[TOKENSEND as usize] = op(3, 1, GAS_TOKENSEND);
+    t[TOKENID as usize] = op(0, 1, GAS_BASE);
+    t[TOKENVALUE as usize] = op(0, 1, GAS_BASE);
     t[CALL as usize] = op(7, 1, GAS_CALL);
     t[RETURN as usize] = op(2, 0, GAS_ZERO);
     t[REVERT as usize] = op(2, 0, GAS_ZERO);
@@ -186,6 +197,12 @@ pub const OPS: [Option<Op>; 256] = {
     }
     t
 };
+
+/// The instructions that exist only where the rule CALL_TOKENS applies. Elsewhere
+/// the machine treats them as it always did: invalid instructions.
+pub fn call_token_op(code: u8) -> bool {
+    code == TOKENID || code == TOKENVALUE
+}
 
 /// Bytes of immediate data after a PUSH, 0 for any other instruction.
 pub fn push_size(code: u8) -> usize {

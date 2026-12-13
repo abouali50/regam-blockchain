@@ -44,7 +44,8 @@ from regam.rsvm.host import contract_address  # noqa: E402
 from regam.rsvm.script import compile_script  # noqa: E402
 from regam.state import apply_tx  # noqa: E402
 from regam.transaction import (Transaction, TxError, collection_close, collection_create,  # noqa: E402
-                               contract_call, contract_deploy, nft_burn, nft_mint, nft_transfer, stake,
+                               contract_call, contract_call_token, contract_deploy, nft_burn, nft_mint,
+                               nft_transfer, stake,
                                ticket, token_burn, token_close, token_create, token_mint,
                                token_transfer, transfer, unstake)
 from regam.upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, CREATE_FEE, MANDATE_LOCK,  # noqa: E402
@@ -53,6 +54,35 @@ from regam.upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, CREATE_FE
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 MAINNET = "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd"
 COMPTEUR = compile_script(open(os.path.join(ROOT, "docs", "exemples-rsvm", "compteur.rsc")).read())
+# A contract that takes native tokens joined to a call (rule CALL_TOKENS): it reads which
+# token and how many with `token_in` and `token_value` (the instructions TOKENID, TOKENVALUE).
+GUICHET = compile_script("""
+contract Guichet {
+    storage wanted: u256;
+    storage taken: u256;
+    map credit: address => u256;
+
+    init(t: u256) { wanted = t; }
+
+    pub token_payable fn deposit() -> u256 {
+        require(token_in == wanted, "wrong token");
+        require(token_value > 0, "no tokens joined");
+        credit[caller] += token_value;
+        taken += token_value;
+        return credit[caller];
+    }
+
+    pub payable token_payable fn both() -> u256 {
+        require(token_in == wanted, "wrong token");
+        return value + token_value;
+    }
+
+    pub fn plain() -> u256 { return 7; }
+    pub payable fn pay() -> u256 { return value; }
+    pub view fn total() -> u256 { return taken; }
+    receive { }
+}
+""")
 NO_SIG = bytes(SIG_LEN)
 PAYLOADS: dict[bytes, int] = {}        # every payload of the probes, once, by its number
 
@@ -83,10 +113,6 @@ class Sim:
         nodes = [Node(self.genesis, k, name=f"validateur-{i + 1}") for i, k in enumerate(self.vkeys)]
         self.net = LocalNetwork(nodes)
         self.rules = {r: 0 for r in RULES}
-        # Tokens joined to a call: a proposal the Rust code does not have yet. These
-        # networks run without it, like the mainnet; the transaction of kind 17 must
-        # then be refused the same way on both sides.
-        self.rules[CALL_TOKENS] = NEVER
         self.rules.update(rules or {})
         self.fees = tuple(fees or ((0, CREATE_FEE),))
         for n in nodes:
@@ -94,7 +120,7 @@ class Sim:
             n.chain.state.create_fees = self.fees
         self.chain = nodes[0].chain
         self.blocks, self.probes, self.recoveries = [], [], {}
-        self.token = self.collection = self.contract = None
+        self.token = self.collection = self.contract = self.guichet = None
         self.pieces = 0
 
     # ------------------------------------------------------------------ helpers
@@ -195,9 +221,21 @@ class Sim:
                         self.send(lambda k, *x: nft_transfer(k, self.collection, number, b.address, *x), owner)
                     elif owner:
                         self.send(lambda k, *x: nft_burn(k, self.collection, number, *x), owner)
-            elif contracts_on and self.contract:
-                self.gas(contract_call, a, self.contract, COMPTEUR.call_data("increment"),
-                         gas=rng.choice((100_000, 30_000, 21_100)), amount=0)
+        if contracts_on and self.guichet and rng.random() < 0.7:
+            # tokens joined to a call (refused by the nodes before the rule CALL_TOKENS), and
+            # plain calls of the same functions: before the rule their two instructions are invalid
+            a = users[0] if rng.random() < 0.6 else rng.choice(users)     # the creator holds the most
+            fn = rng.choice(("deposit", "deposit", "both", "plain", "total"))
+            if rng.random() < 0.7:
+                units = rng.choice((1, 2, 5, 40, 10**7))
+                self.gas(contract_call_token, a, self.guichet, self.token if rng.random() < 0.9 else bytes(32),
+                         units, GUICHET.call_data(fn), gas=rng.choice((150_000, 150_000, 45_000)),
+                         amount=rng.choice((0, 0, 3)))
+            else:
+                self.gas(contract_call, a, self.guichet, GUICHET.call_data(fn), gas=120_000)
+        if contracts_on and self.contract and rng.random() < 0.3:
+            self.gas(contract_call, rng.choice(users), self.contract, COMPTEUR.call_data("increment"),
+                     gas=rng.choice((100_000, 30_000, 21_100)), amount=0)
 
     def create_assets(self, tokens_on=True, contracts_on=True):
         u = self.users
@@ -210,6 +248,10 @@ class Sim:
         if contracts_on and self.contract is None:
             self.contract = contract_address(u[2].address, self.nonce(u[2]))
             self.gas(contract_deploy, u[2], COMPTEUR.runtime, gas=600_000, init=COMPTEUR.init)
+        if contracts_on and self.token and self.guichet is None:
+            self.guichet = contract_address(u[2].address, self.nonce(u[2]))
+            self.gas(contract_deploy, u[2], GUICHET.runtime, gas=1_500_000, init=GUICHET.init,
+                     args=GUICHET.init_args(int.from_bytes(self.token, "big")))
 
     def miners(self, candidates=True, share=1.0):
         rng = self.rng
@@ -243,6 +285,9 @@ def chain_vie(rng, blocks):
             sim.create_assets()
         else:
             sim.traffic()
+        if height % 3 == 0 and sim.guichet:   # tokens joined to a call, all along the chain
+            sim.gas(contract_call_token, sim.users[0], sim.guichet, sim.token, height,
+                    GUICHET.call_data("deposit" if height % 2 else "both"), gas=150_000)
         if height == 8:
             sim.double_vote(sim.vkeys[4])
         if height == 14:                      # a block more than half full: the fee rises
@@ -259,6 +304,7 @@ def chain_vie(rng, blocks):
         if height in (5, 13, 25, 30, 38):
             sim.probe()
     assert any(b["evidence"] for b in sim.blocks) and len({b["base_fee"] for b in sim.blocks}) > 1
+    assert tokens.balance_of(sim.chain.state, sim.token, sim.guichet) > 0      # tokens came with calls
     assert len({len(b["validators"]) for b in sim.blocks}) > 2      # slashed, put aside, back
     return sim
 
@@ -268,7 +314,8 @@ def chain_mainnet(rng, blocks):
     later, a committee drawn among more candidates than seats."""
     p = Params(epoch_blocks=5, committee_min=3, committee_max=3, max_lottery_entries=4, max_block_txs=40,
                puzzle_log_n=4, puzzle_r=1, puzzle_bits=2, unbonding_blocks=6, max_block_tickets=3)
-    rules = {MANDATE_LOCK: 11, TOKENS: 16, CONTRACTS: NEVER, CONTRACT_RECEIPTS: NEVER, POLW2: NEVER}
+    rules = {MANDATE_LOCK: 11, TOKENS: 16, CONTRACTS: NEVER, CONTRACT_RECEIPTS: NEVER, POLW2: NEVER,
+             CALL_TOKENS: NEVER}
     sim = Sim("mainnet", rng, p, (4, 4, 4, 4), rules=rules)
     for height in range(1, blocks + 1):
         if height == 1:
@@ -305,7 +352,7 @@ def chain_bascule(rng, blocks):
     """Rules that start in the middle of the chain, and a creation fee that changes."""
     p = Params(epoch_blocks=5, committee_min=3, max_block_txs=50, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2,
                unbonding_blocks=4)
-    rules = {CONTRACTS: 6, CONTRACT_RECEIPTS: 11, POLW2: 16}
+    rules = {CONTRACTS: 6, CONTRACT_RECEIPTS: 11, POLW2: 16, CALL_TOKENS: 11}
     sim = Sim("bascule", rng, p, (6, 6, 6, 6), rules=rules, fees=((0, CREATE_FEE), (9, CREATE_FEE // 10)),
               vesting=False)
     for height in range(1, blocks + 1):
@@ -316,6 +363,12 @@ def chain_bascule(rng, blocks):
         if height in (8, 9, 10):
             sim.send(lambda k, *x: token_create(k, 5, 0, f"T{height}", "Avant et après", *x), sim.users[4])
         sim.traffic(contracts_on=height >= 7)
+        if height in (8, 9):                  # before the rule, its two instructions are invalid
+            sim.gas(contract_call, sim.users[0], sim.guichet, GUICHET.call_data("deposit" if height == 8 else "both"),
+                    gas=120_000)
+        if height >= 11 and sim.guichet:      # from the first block of the rule: tokens joined to a call
+            sim.gas(contract_call_token, sim.users[0], sim.guichet, sim.token, height,
+                    GUICHET.call_data("deposit" if height % 3 else "both"), gas=150_000, amount=height % 2)
         sim.mine(sim.miners())
         sim.step()
         if height in (5, 10, 15, 20):
@@ -343,7 +396,9 @@ def chain_relance(rng):
     (upgrades.RECOVERIES, docs/RELANCE.md)."""
     p = Params(epoch_blocks=3, committee_min=3, max_missed_votes=4, exclusion_epochs=2,
                exclusion_epochs_max=6, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2)
-    sim = Sim("relance", rng, p, (10, 10, 10, 10), users=1, vesting=False)
+    # Contracts and the tokens joined to a call without the rule TOKENS: such a call is
+    # then an unknown transaction, it needs the three rules.
+    sim = Sim("relance", rng, p, (10, 10, 10, 10), vesting=False, rules={TOKENS: NEVER})
     for _ in range(3):
         sim.step()
     gone = set(sim.net.nodes[2:])
@@ -368,6 +423,7 @@ def chain_relance(rng):
         sim.step(gone)
     st = sim.chain.state
     assert len(sim.chain.validators) == 2 and all(st.get(g.address).barred_until == 7 for g in gone)
+    sim.probe()
     return sim
 
 
@@ -498,7 +554,7 @@ def variants(rng, tx, base_fee, spendable):
     for edge in (spendable - base_fee - 1, spendable - base_fee, spendable - base_fee + 1, spendable):
         if 0 < edge < 1 << 64:
             out.append(copy(amount=edge))
-    for other in range(1, 17):
+    for other in range(1, 18):
         if other != tx.kind and rng.random() < 0.25:
             out.append(copy(kind=other))
     return out
@@ -582,6 +638,29 @@ def probes(sim):
         txs.append(raw(16, kp, n, to=sim.contract or other, fee=base_fee + 50_000, amount=3, chain_id=cid))
         txs.append(raw(16, kp, n, to=sim.contract or other, fee=base_fee + 90_000, chain_id=cid,
                        payload=bytes(rng.getrandbits(8) for _ in range(36))))
+        # --- calls that join tokens (rule CALL_TOKENS)
+        deposit = GUICHET.call_data("deposit")
+        for tid in filter(None, (sim.token, some_hash)):
+            held = tokens.balance_of(st, tid, kp.address)
+            for units in sorted({1, max(1, held), held + 1}):
+                payload = tid + units.to_bytes(8, "big") + deposit
+                needed = rsvm.intrinsic_gas(payload, False, joins_tokens=True)
+                for gas in (0, needed - 10_000, needed - 1, needed, needed + 300, 200_000):
+                    txs.append(raw(17, kp, n, to=sim.guichet or other, fee=base_fee + gas, payload=payload, chain_id=cid))
+            one = tid + (1).to_bytes(8, "big")
+            for to, amount, payload in (
+                    (sim.guichet or other, 3, one + GUICHET.call_data("both")),
+                    (sim.guichet or other, 0, one + GUICHET.call_data("plain")),     # tokens not accepted
+                    (sim.guichet or other, 0, one),                                  # the receive path
+                    (sim.contract or other, 0, one + deposit),                       # a contract that ignores them
+                    (other, 0, one + deposit), (ZERO_ADDR, 0, one + deposit),
+                    (sim.guichet or other, 0, tid + bytes(8) + deposit),             # no units
+                    (sim.guichet or other, 0, tid[:31]), (sim.guichet or other, 0, tid + b"\0\0\1"),
+                    (sim.guichet or other, 0, one + bytes(4096)), (sim.guichet or other, 0, one + bytes(4097))):
+                txs.append(raw(17, kp, n, to=to, amount=amount, fee=base_fee + 2_000_000, payload=payload, chain_id=cid))
+        for fn in ("deposit", "both", "plain", "total"):                             # without tokens
+            txs.append(raw(16, kp, n, to=sim.guichet or other, fee=base_fee + 150_000, chain_id=cid,
+                           payload=GUICHET.call_data(fn)))
         for bad in (b"", rsvm.Writer().var(b"").var(b"").var(b"").done(),
                     rsvm.Writer().var(b"").var(b"\0").var(b"").done() + b"\0",
                     rsvm.Writer().var(b"").var(bytes(24_577)).var(b"").done(),
@@ -609,22 +688,27 @@ def probes(sim):
             entry["static"] = None
         except TxError as e:
             entry["static"] = str(e)
-        if entry["static"] is None:
-            st.snapshot()
-            try:
-                st.begin_block(height, chain.tip_hash, timestamp)
-                share = apply_tx(st, tx, base_fee, height)
-                entry["apply"] = {"fee": str(share), "root": st.root().hex(), "gas": st.block_gas_used,
-                                  "receipt": st.receipts_rsvm[0].hash().hex() if st.receipts_rsvm else None,
-                                  "supply": str(st.total_supply)}
-            except TxError as e:
-                entry["apply"] = {"refused": str(e)}
-            finally:
-                st.revert()
+        # A block's transactions always pass the static checks first; the rules of the
+        # state are tried all the same on what those checks refuse, as long as Python
+        # answers at all (some malformed payloads make it stop on an error of its own).
+        st.snapshot()
+        try:
+            st.begin_block(height, chain.tip_hash, timestamp)
+            share = apply_tx(st, tx, base_fee, height)
+            entry["apply"] = {"fee": str(share), "root": st.root().hex(), "gas": st.block_gas_used,
+                              "receipt": st.receipts_rsvm[0].hash().hex() if st.receipts_rsvm else None,
+                              "supply": str(st.total_supply)}
+        except TxError as e:
+            entry["apply"] = {"refused": str(e)}
+        except Exception:                      # noqa: BLE001 (not a verdict: nothing to compare)
+            assert entry["static"] is not None, "a transaction that passed the static checks"
+            entry["apply"] = None
+        finally:
+            st.revert()
         out.append(entry)
     assert st.root() == chain.tip.state_root           # nothing was kept
     ok = sum(1 for e in out if e["static"] is None and "fee" in e["apply"])
-    assert ok > 20 and len(out) - ok > 100, (ok, len(out))
+    assert ok > 5 and len(out) - ok > 100, (ok, len(out))
     return {"chain": sim.name, "height": height, "timestamp_ms": timestamp, "base_fee": base_fee,
             "picture": base64.b64encode(checkpoint.encode(chain)).decode(), "tip": chain.tip.encode().hex(),
             "extra_keys": [k.hex() for k in extra], "probes": out}

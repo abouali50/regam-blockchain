@@ -224,11 +224,11 @@ fn main() {
             let code = vec![0x60, 0, 0x5b, 0x60, 1, 0x01, 0x80, 0x50, 0x60, 2, 0x56];
             let gas: u64 = args[2].parse().expect("gas");
             let base = MemoryBase::default();
-            let env = Env { chain_id: 7342, height: 1, timestamp_ms: 0, epoch: 0, origin: [1; 32] };
+            let env = Env { chain_id: 7342, height: 1, timestamp_ms: 0, epoch: 0, origin: [1; 32], call_tokens: false };
             let t = Instant::now();
             let mut host = Host::new(&base, env);
-            let msg = Message { caller: [1; 32], to: [2; 32], value: Default::default(), data: vec![], gas,
-                                code: Some(code), depth: 0 };
+            let mut msg = Message::plain([1; 32], [2; 32], Default::default(), vec![], gas, 0);
+            msg.code = Some(code);
             let r = Machine::new(&mut host).call(msg);
             assert!(!r.success && r.gas_left == 0);
             println!("boucle_ms {:.2}", t.elapsed().as_secs_f64() * 1e3);
