@@ -4,6 +4,7 @@
 //!   outil mine <log_n> <graine d'époque hex> <adresse hex>   -> preuve Equihash (hex)
 //!   outil part <graine de clé hex> <époque> [<ancre> <dernière époque> <valeur hex>]
 //!                                            -> part de la graine du tirage (hex)
+//!   outil boucle <gas>                       -> vitesse de la machine RSVM sur une boucle
 //!   outil mesure <fichier de vecteurs>       -> vitesses : hachage, signatures, blocs, puzzle
 
 use regam_core::beacon::{self, Onion};
@@ -42,6 +43,21 @@ fn main() {
                 value: unhex(&args[6]).try_into().expect("32 bytes"),
             });
             println!("{}", hex(&beacon::part(&seed, onion.as_ref(), args[3].parse().expect("epoch"))));
+        }
+        Some("boucle") if args.len() == 3 => {
+            use regam_core::rsvm::{Env, Host, Machine, MemoryBase, Message};
+            // PUSH1 0; JUMPDEST; PUSH1 1; ADD; DUP1; POP; PUSH1 2; JUMP : until the gas ends
+            let code = vec![0x60, 0, 0x5b, 0x60, 1, 0x01, 0x80, 0x50, 0x60, 2, 0x56];
+            let gas: u64 = args[2].parse().expect("gas");
+            let base = MemoryBase::default();
+            let env = Env { chain_id: 7342, height: 1, timestamp_ms: 0, epoch: 0, origin: [1; 32] };
+            let t = Instant::now();
+            let mut host = Host::new(&base, env);
+            let msg = Message { caller: [1; 32], to: [2; 32], value: Default::default(), data: vec![], gas,
+                                code: Some(code), depth: 0 };
+            let r = Machine::new(&mut host).call(msg);
+            assert!(!r.success && r.gas_left == 0);
+            println!("boucle_ms {:.2}", t.elapsed().as_secs_f64() * 1e3);
         }
         Some("mesure") if args.len() == 3 => {
             let text = std::fs::read_to_string(&args[2]).expect("vector file");

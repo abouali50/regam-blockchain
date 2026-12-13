@@ -73,3 +73,16 @@ def test_python_accepts_what_rust_mines():
     reveal = outil("part", kp.seed().hex(), 9, 7, 7, anchor[1:].hex())
     assert reveal[0] == beacon.REVEAL
     beacon.check(onion, 9, reveal[0], reveal[1:])            # Python accepts Rust's value
+
+
+def test_the_rust_machine_agrees_with_the_python_machine(tmp_path):
+    # thousands of fresh random programs, the example contracts with random calls:
+    # the same receipts, byte for byte, and the same state after every transaction
+    fresh = str(tmp_path / "rsvm.json")
+    made = subprocess.run([sys.executable, os.path.join(RUST, "vecteurs_rsvm.py"), "--sortie", fresh,
+                           "--hasard", "4000", "--exemples", "6",
+                           "--graine", str(random.randrange(1 << 30))],
+                          capture_output=True, text=True, timeout=600)
+    assert made.returncode == 0, made.stderr
+    done = run(cargo, "test", "--release", "--quiet", "--test", "rsvm", REGAM_VECTEURS_RSVM=fresh)
+    assert done.returncode == 0, done.stdout + done.stderr
