@@ -111,7 +111,15 @@ créateur ne peut pas cacher une fonction piégée dans son jeton.
 
 ## L'essayer sur le testnet RSVM
 
-Ces commandes sont celles de `tests/test_pool_reseau.py`, qui les joue sur un vrai réseau
+**En une commande.** Elle crée un jeton, déploie un pool avec un cadenas de 30 jours, achète,
+revend, et tente tout ce que le cadenas doit refuser (18 vérifications pour le pool, après
+celles des autres contrats d'exemple) :
+
+```
+rsvm rsvm-essais --key /var/lib/regam-rsvm/faucet.json
+```
+
+**Pas à pas.** Les commandes ci-dessous sont celles de `tests/test_pool_reseau.py`, qui les joue sur un vrai réseau
 local. Sur le testnet de Paris, la commande est `rsvm` et la clé
 `/var/lib/regam-rsvm/faucet.json`. Le testnet doit tourner avec cette version (règle
 `CALL_TOKENS`) : sinon la commande refuse de déployer le pool, en disant que le réseau ne

@@ -261,12 +261,16 @@ rsvm rsvm-essais --key /var/lib/regam-rsvm/faucet.json
 ```
 
 crée quatre personnages (acheteur, vendeur, arbitre, bénéficiaire), leur donne 20 RGC chacun,
-puis déploie et utilise le séquestre, la multisignature et la vente de jetons (avec un vrai
-jeton natif créé pour l'occasion) par de vraies transactions. Chaque étape est vérifiée sur la
-chaîne (reçus, soldes, lectures) : 29 vérifications, dont les refus attendus (un vendeur qui
-veut se payer lui-même, un non-signataire, une double approbation, un achat au-delà de la
-limite, un achat après l'arrêt de la vente).
-La commande refuse un réseau sans contrats, donc le mainnet.
+puis déploie et utilise le séquestre, la multisignature, la vente de jetons et le pool avec
+cadenas (avec de vrais jetons natifs créés pour l'occasion) par de vraies transactions. Chaque
+étape est vérifiée sur la chaîne (reçus, soldes, lectures) : 47 vérifications, dont les refus
+attendus (un vendeur qui veut se payer lui-même, un non-signataire, une double approbation,
+un achat au-delà de la limite, un achat après l'arrêt de la vente, un retrait avant la fin
+du cadenas, une vente sans jetons joints).
+La commande refuse un réseau sans contrats, donc le mainnet. Le pool demande en plus la règle
+`CALL_TOKENS` : sur un réseau qui ne l'a pas, cette partie est sautée et les 29 autres
+vérifications sont faites. `tests/test_essais_reseau.py` joue cette commande sur un réseau
+local de quatre validateurs.
 
 ## Limites de la version 0.2
 
