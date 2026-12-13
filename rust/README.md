@@ -14,13 +14,13 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 3 | La machine RSVM (`rsvm`) | mêmes reçus, octet pour octet, et même état que Python : contrats d'exemple, cas écrits à la main, programmes tirés au hasard | **fait** |
 | 4a | L'état et sa racine (`state`), lecture d'un point de reprise (`checkpoint`) | la racine d'état d'un bloc retrouvée depuis le point de reprise d'un nœud Python | **fait** |
 | 4b | Les règles : transactions, époques, comité, jetons, pièces, contrats (`exec`, `chain`, `genesis`) | des chaînes entières rejouées depuis leur genesis : même racine d'état à chaque bloc ; des milliers de transactions acceptées ou refusées comme Python, avec le même motif | **fait** |
-| 4c | Le rejeu, avec les certificats de finalité | rejeu complet du mainnet, racine d'état identique à chaque bloc | à faire |
+| 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
 | 5 | Réseau chiffré, consensus, API | un nœud Rust observateur suit le mainnet | à faire |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
 Tant que l'étape 4c n'est pas prouvée sur tout le mainnet, aucun nœud Rust ne vote.
 
-## Étapes 1 à 4b : `regam-core`
+## Étapes 1 à 4c : `regam-core`
 
 ```bash
 cd rust && cargo test --release          # contre les vecteurs du dépôt
@@ -32,10 +32,10 @@ python3 -m pytest tests/test_rust.py     # vecteurs neufs + signature Rust véri
 
 ### Les règles
 
-`rust/vecteurs_regles.py` fait vivre quatre petits réseaux Python et note leur fichier
+`rust/vecteurs_regles.py` fait vivre cinq petits réseaux Python et note leur fichier
 genesis, leurs règles et tous leurs blocs. `tests/regles.rs` repart du genesis, applique
 chaque bloc (`Chain::apply`) et exige la racine d'état de chaque en-tête, la masse
-monétaire, et la liste de ceux qui peuvent voter le bloc suivant. Les quatre réseaux
+monétaire, et la liste de ceux qui peuvent voter le bloc suivant. Les réseaux
 couvrent : dépôts, retraits et leur libération, soldes bloqués du genesis, tickets des
 deux versions, part des mineurs (plusieurs, un seul, aucun), tirage du comité quand il y a
 plus de candidats que de sièges, comité reconduit faute de candidats (et ramené au dépôt
@@ -55,15 +55,13 @@ Le 13 décembre 2026 : 6 graines, 588 blocs et 267 000 transactions d'essai, auc
 23 règles changées une par une dans le code Rust (une borne, un `<` devenu `<=`, une
 étiquette de hachage…) : les 23 font échouer le test.
 
-Ce que l'étape 4b ne fait pas encore, et qui vient avec la 4c :
+Ce que le cœur Rust ne fait pas encore :
 
-- le certificat de finalité d'un bloc et les votes qu'il porte ne sont pas vérifiés
-  (un bloc donné à `Chain::apply` est tenu pour final) ;
-- la relance d'une chaîne arrêtée (`RECOVERIES`, vide sur tous les réseaux) ;
 - la règle `CALL_TOKENS` (jetons joints à un appel de contrat), une proposition absente
   du mainnet : Rust la connaît par son nom et **refuse de suivre un réseau où elle est
   active**, plutôt que de s'en écarter sans le dire. Sur un réseau où elle est éteinte,
-  la transaction de sorte 17 est refusée des deux côtés avec le même motif ;
+  la transaction de sorte 17 est refusée des deux côtés avec le même motif. À écrire en
+  Rust avant l'étape 5 : un réseau d'essai neuf l'active dès son premier bloc ;
 - les réseaux à plusieurs fragments : Rust refuse un genesis qui en demande plus d'un ;
 - pas de journal : un bloc refusé après exécution arrête la chaîne Rust, il n'est pas
   annulé. Exécuter une proposition puis la retirer vient avec le nœud (étape 5).
@@ -76,6 +74,53 @@ Trois précautions prises ici :
   lettres dans `assets.rs`, ils ne dépendent pas des tables Unicode du langage ;
 - les hauteurs d'activation du mainnet sont écrites dans `rules.rs` et comparées par le
   test à celles de `regam/upgrades.py` : changer l'un sans l'autre fait échouer le test.
+
+### Le rejeu (étape 4c)
+
+`Chain::commit_block` prend un bloc **et son certificat de finalité**, comme le nœud Python
+quand il relit sa base : le certificat d'abord (des votes de plus des deux tiers des voix
+du comité, chacun signé par un membre, pour ce bloc, à ce tour), puis les votes du bloc
+précédent que le bloc porte (rien d'autre, aucun en double, tous du même tour, assez pour
+être un certificat), puis les contrôles et l'exécution de l'étape 4b. La relance d'une
+chaîne arrêtée (`RECOVERIES`, `docs/RELANCE.md`) est reprise aussi : elle change l'état.
+
+Les essais : les cinq chaînes de `vecteurs_regles.py` sont rejouées avec leurs certificats
+(et une seconde fois sans, les votes étant alors tous vérifiés par leur signature) ; une
+chaîne arrêtée par la moitié de son comité ne repart en Rust qu'avec la relance listée ;
+un bloc et son certificat sont abîmés de 27 façons (une seule voix, un autre tour, un autre
+bloc, des signataires inconnus, une signature fausse, un vote en double, le vote d'un
+absent, un proposeur étranger…) et Rust en dit ce que Python en dit, mot pour mot.
+14 règles de cette partie changées une par une : 12 font échouer le test, les 2 autres ne
+changent rien au résultat (un vote en double ne compte déjà qu'une fois, un inconnu n'a
+déjà pas de clé).
+
+`outil rejoue <genesis.json>` lit sur son entrée les blocs et leurs certificats, tels que
+le nœud Python les garde, et les rejoue depuis le genesis (ou depuis un point de reprise,
+`--reprise`). **Sur un serveur**, `deploy/rejeu-rust.sh` fait tout : il lit la base du
+nœud sans l'arrêter ni la modifier, compile le code Rust à part dans `/opt/regam-rust`,
+rejoue toute la chaîne et dit `RÉUSSI` ou le bloc où Rust et Python divergent.
+
+```bash
+cd /opt/regam && git fetch -q origin main && git show FETCH_HEAD:deploy/rejeu-rust.sh | bash -s main
+```
+
+**Le rejeu du mainnet, 13 décembre 2026.** Lancé sur le validateur de Paris, qui a
+continué de tourner : Rust a rejoué les blocs 1 à 328 567 depuis le genesis, soit chaque
+certificat de finalité, chaque vote, chaque signature, chaque ticket de minage (puzzle de
+16 Mio), chaque règle, et retrouvé la racine d'état de chaque en-tête. 1 138 transactions,
+352 secondes sur un cœur (environ 930 blocs par seconde), aucun écart.
+
+| | Rejoué par Rust | Affiché par l'explorateur du mainnet |
+| --- | --- | --- |
+| Empreinte du réseau | `0568fed9…8ff16bcd` | `0568fed9…8ff16bcd` |
+| Bloc 328 567 | `8096a60b…eafb332a` | `8096a60b…eafb332a` |
+| Racine d'état | `c55a537f…3bfbf4e1` | `c55a537f…3bfbf4e1` |
+
+C'était la preuve attendue de l'étape 4. Elle dit que Rust applique les mêmes règles que
+Python sur tout ce que le mainnet a vécu jusqu'ici ; elle ne dit rien de ce qu'il n'a pas
+encore vécu (les contrats, la version 2 du minage), que seules les chaînes d'essai
+couvrent. Un nœud Rust ne vote toujours pas : il lui manque le réseau et le
+consensus (étape 5), et il commencera par observer.
 
 `outil genese <genesis.json>` lit le fichier genesis d'un nœud Python et affiche
 l'empreinte du réseau et ses règles : pour le mainnet, l'empreinte doit être

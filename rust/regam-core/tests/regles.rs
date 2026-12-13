@@ -7,7 +7,7 @@
 //!
 //! `REGAM_VECTEURS_REGLES=<file>` reads another (larger, fresh) set.
 
-use regam_core::block::{Block, Header};
+use regam_core::block::{Block, Commit, Header};
 use regam_core::chain::{next_base_fee, Chain};
 use regam_core::checkpoint;
 use regam_core::crypto::h;
@@ -67,6 +67,12 @@ fn rules(chain: &Value) -> Rules {
         polw2: at("polw2"),
         call_tokens: at("call_tokens"),
         create_fees: chain["create_fees"].as_array().unwrap().iter().map(|f| (f[0].as_u64().unwrap(), big(&f[1]))).collect(),
+        recoveries: chain["recoveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r[0].as_u64().unwrap(), r[1].as_array().unwrap().iter().map(|m| (hash32(&m[0]), m[1].as_u64().unwrap())).collect()))
+            .collect(),
     }
 }
 
@@ -85,8 +91,9 @@ fn whole_chains_give_the_same_state_root_at_every_block() {
         let (_, mut c) = start(chain);
         for case in chain["blocks"].as_array().unwrap() {
             let block = Block::decode(&base64(case["block"].as_str().unwrap())).expect("a block written by Python");
+            let commit = Commit::decode(&base64(case["commit"].as_str().unwrap())).expect("a certificate written by Python");
             let height = block.header.height;
-            c.apply(&block).unwrap_or_else(|e| panic!("{} block {height}: {e}", chain["name"]));
+            c.commit_block(&block, &commit).unwrap_or_else(|e| panic!("{} block {height}: {e}", chain["name"]));
             assert_eq!(c.tip_hash, hash32(&case["hash"]));
             assert_eq!(c.tip.state_root, hash32(&case["state_root"]));
             let st = &c.state;
@@ -109,6 +116,84 @@ fn whole_chains_give_the_same_state_root_at_every_block() {
         }
     }
     assert!(blocks >= 80 && txs >= 200, "{blocks} blocks, {txs} transactions");
+}
+
+#[test]
+fn the_same_chains_without_their_certificates() {
+    // a block known to be final: the votes it carries are then all checked by their signature
+    let v = vectors();
+    for chain in v["chains"].as_array().unwrap() {
+        let (_, mut c) = start(chain);
+        for case in chain["blocks"].as_array().unwrap() {
+            let block = Block::decode(&base64(case["block"].as_str().unwrap())).unwrap();
+            c.apply(&block).unwrap_or_else(|e| panic!("{} block {}: {e}", chain["name"], block.header.height));
+            assert_eq!(c.tip.state_root, hash32(&case["state_root"]));
+        }
+    }
+}
+
+#[test]
+fn a_chain_stopped_for_good_starts_again_only_with_the_restart() {
+    let v = vectors();
+    let chain = v["chains"].as_array().unwrap().iter().find(|c| c["name"] == "relance").expect("the restart chain");
+    let (_, mut with) = start(chain);
+    let stuck = chain["recoveries"][0][0].as_u64().unwrap();
+    // a node that does not list the restart cannot accept the block voted by half of the committee
+    let mut silent = rules(chain);
+    silent.recoveries.clear();
+    let genesis = Genesis::from_json(chain["genesis"].as_str().unwrap()).unwrap();
+    let mut without = Chain::with_rules(&genesis, Some(silent)).unwrap();
+    for case in chain["blocks"].as_array().unwrap() {
+        let block = Block::decode(&base64(case["block"].as_str().unwrap())).unwrap();
+        let commit = Commit::decode(&base64(case["commit"].as_str().unwrap())).unwrap();
+        with.commit_block(&block, &commit).expect("the version that lists the restart follows the chain");
+        if block.header.height < stuck {
+            without.commit_block(&block, &commit).unwrap();
+        } else if block.header.height == stuck {
+            assert_eq!(without.commit_block(&block, &commit).unwrap_err().0, "commit lacks a 2/3 stake quorum");
+        }
+    }
+    // the chain lists a second restart later: the last one applied is that one
+    let latest = chain["recoveries"].as_array().unwrap().last().unwrap()[0].as_u64().unwrap();
+    assert_eq!(with.recovered_at, Some(latest));
+    assert_eq!((without.height(), without.recovered_at), (stuck - 1, None));
+    assert!(with.height() > stuck + 5 && with.validators.len() == 2);
+}
+
+#[test]
+fn damaged_blocks_and_certificates_are_refused_as_python_does() {
+    let v = vectors();
+    let set = &v["certificates"];
+    let chain = v["chains"].as_array().unwrap().iter().find(|c| c["name"] == set["chain"]).unwrap();
+    let height = set["height"].as_u64().unwrap();
+    let blobs: Vec<Vec<u8>> = set["blobs"].as_array().unwrap().iter().map(|b| base64(b.as_str().unwrap())).collect();
+    let before = || {
+        let (_, mut c) = start(chain);
+        for case in chain["blocks"].as_array().unwrap().iter().take(height as usize - 1) {
+            let block = Block::decode(&base64(case["block"].as_str().unwrap())).unwrap();
+            c.commit_block(&block, &Commit::decode(&base64(case["commit"].as_str().unwrap())).unwrap()).unwrap();
+        }
+        c
+    };
+    let (mut accepted, mut reasons) = (0, std::collections::BTreeSet::new());
+    for case in set["cases"].as_array().unwrap() {
+        let block = Block::decode(&blobs[case["block"].as_u64().unwrap() as usize]).expect("block");
+        let commit = Commit::decode(&blobs[case["commit"].as_u64().unwrap() as usize]).expect("certificate");
+        let mut c = before();
+        let said = c.commit_block(&block, &commit).err().map(|e| e.0);
+        assert_eq!(said.as_deref(), case["refused"].as_str(), "{}", case["what"]);
+        match said {
+            None => {
+                assert_eq!(c.height(), height);
+                accepted += 1;
+            }
+            Some(reason) => {
+                assert_eq!(c.height(), height - 1);
+                reasons.insert(reason);
+            }
+        }
+    }
+    assert!(accepted >= 3 && reasons.len() >= 11, "{accepted} accepted, reasons: {reasons:?}");
 }
 
 #[test]
@@ -171,7 +256,7 @@ fn transactions_are_accepted_or_refused_as_python_does() {
         let timestamp = point["timestamp_ms"].as_u64().unwrap();
         let fresh = || {
             let pic = checkpoint::parse(&picture).expect("picture");
-            let mut c = Chain::resume(&genesis, Some(rules.clone()), pic, tip.clone()).expect("resume");
+            let mut c = Chain::resume(&genesis, Some(rules.clone()), pic, tip.clone(), None).expect("resume");
             assert_eq!(c.next_base_fee(), base_fee);
             c.state.begin_block(height, &c.tip_hash, timestamp, &p, &rules);
             c.state
@@ -268,6 +353,7 @@ fn formulas_and_the_rules_of_the_mainnet() {
         (at("mandate_lock"), at("tokens"), at("contracts"), at("contract_receipts"), at("polw2"), at("call_tokens"))
     );
     assert_eq!(m["rule_names"].as_array().unwrap().len(), 6, "a new rule in upgrades.py: rules.rs must take it");
+    assert_eq!(r.recoveries.len() as u64, m["recoveries"].as_u64().unwrap(), "a restart listed in upgrades.py: rules.rs must list it");
     assert_eq!(h(b"regam/params", &[&Params::default().encode()]), hash32(&m["params_hash"]));
     assert_ne!(Rules::of(&[1; 32]), r); // any other network: every rule from the start
     // ... the tokens joined to a call included, which Rust does not have yet: no chain is built there

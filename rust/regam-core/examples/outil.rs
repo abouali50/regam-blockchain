@@ -8,8 +8,21 @@
 //!                                               recalcule la racine d'état de son bloc
 //!   outil genese <genesis.json>              -> l'empreinte du réseau et ses règles, depuis le
 //!                                               même fichier genesis que le nœud Python
+//!   outil rejoue <genesis.json> [--reprise <reprise.ckpt>] [--regles <regles.json>]
+//!                                            -> rejoue les blocs lus sur l'entrée standard, chacun
+//!                                               avec son certificat de finalité (voir plus bas)
 //!   outil boucle <gas>                       -> vitesse de la machine RSVM sur une boucle
 //!   outil mesure <fichier de vecteurs>       -> vitesses : hachage, signatures, blocs, puzzle
+
+//!
+//! Le rejeu. L'entrée standard est une suite de blocs dans l'ordre, chacun sous la forme :
+//! longueur du bloc (4 octets), le bloc, longueur du certificat (4 octets), le certificat,
+//! tels que le nœud Python les garde dans sa base (`deploy/rejeu-rust.sh` les y lit).
+//! Sans `--reprise`, le premier bloc est le bloc 1 et le rejeu part du genesis. Avec
+//! `--reprise`, le premier bloc est celui du point de reprise : il sert à vérifier le point
+//! de reprise (racine d'état, certificat), et le rejeu applique les suivants.
+//! `--regles` : un fichier JSON {"mandate_lock": h, "tokens": h, …} pour un réseau d'essai
+//! dont les règles ne démarrent pas toutes au premier bloc ; sans lui, celles du réseau.
 
 use regam_core::beacon::{self, Onion};
 use regam_core::crypto::{self, KeyPair};
@@ -23,6 +36,111 @@ fn unhex(s: &str) -> Vec<u8> {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// One record of the replay stream: a block and its certificate; None at the end.
+fn record(input: &mut impl std::io::Read) -> Result<Option<(Vec<u8>, Vec<u8>)>, String> {
+    let mut part = |first: bool| -> Result<Option<Vec<u8>>, String> {
+        let mut len = [0u8; 4];
+        match input.read(&mut len[..1]).map_err(|e| e.to_string())? {
+            0 if first => return Ok(None),
+            0 => return Err("l'entrée s'arrête au milieu d'un bloc".into()),
+            _ => {}
+        }
+        input.read_exact(&mut len[1..]).map_err(|_| "l'entrée s'arrête au milieu d'un bloc".to_string())?;
+        let mut data = vec![0u8; u32::from_be_bytes(len) as usize];
+        input.read_exact(&mut data).map_err(|_| "l'entrée s'arrête au milieu d'un bloc".to_string())?;
+        Ok(Some(data))
+    };
+    let Some(block) = part(true)? else { return Ok(None) };
+    let commit = part(false)?.expect("a certificate after its block");
+    Ok(Some((block, commit)))
+}
+
+fn rejoue(args: &[String]) -> Result<(), String> {
+    use regam_core::chain::Chain;
+    use regam_core::genesis::Genesis;
+    use regam_core::rules::Rules;
+    use regam_core::Commit;
+    let genesis = Genesis::from_json(&std::fs::read_to_string(&args[0]).map_err(|e| format!("{} : {e}", args[0]))?)?;
+    let (mut picture, mut rules) = (None, None);
+    let mut rest = args[1..].iter();
+    while let Some(option) = rest.next() {
+        let value = rest.next().ok_or(format!("{option} attend un fichier"))?;
+        match option.as_str() {
+            "--reprise" => picture = Some(std::fs::read(value).map_err(|e| format!("{value} : {e}"))?),
+            "--regles" => {
+                let text = std::fs::read_to_string(value).map_err(|e| format!("{value} : {e}"))?;
+                let mut r = Rules::all_from_start();
+                // {"name": height, ...}, written by hand or by a test: plain digits only
+                for pair in text.trim().trim_matches(|c| c == '{' || c == '}').split(',') {
+                    let (name, height) = pair.split_once(':').ok_or("règles illisibles")?;
+                    let height: u64 = height.trim().parse().map_err(|_| "règles illisibles")?;
+                    match name.trim().trim_matches('"') {
+                        "mandate_lock" => r.mandate_lock = height,
+                        "tokens" => r.tokens = height,
+                        "contracts" => r.contracts = height,
+                        "contract_receipts" => r.contract_receipts = height,
+                        "polw2" => r.polw2 = height,
+                        "call_tokens" => r.call_tokens = height,
+                        other => return Err(format!("règle inconnue : {other}")),
+                    }
+                }
+                rules = Some(r);
+            }
+            other => return Err(format!("option inconnue : {other}")),
+        }
+    }
+    let stdin = std::io::stdin();
+    let mut input = std::io::BufReader::with_capacity(1 << 20, stdin.lock());
+    let decode = |raw: &(Vec<u8>, Vec<u8>)| -> Result<(Block, Commit), String> {
+        let block = Block::decode(&raw.0).map_err(|e| format!("bloc illisible : {e}"))?;
+        let commit = Commit::decode(&raw.1).map_err(|e| format!("certificat du bloc {} illisible : {e}", block.header.height))?;
+        Ok((block, commit))
+    };
+    let started = Instant::now();
+    let mut chain = match picture {
+        None => Chain::with_rules(&genesis, rules)?,
+        Some(data) => {
+            let pic = regam_core::checkpoint::parse(&data).map_err(|e| format!("point de reprise refusé : {e:?}"))?;
+            let first = record(&mut input)?.ok_or("aucun bloc sur l'entrée : il faut celui du point de reprise")?;
+            let (block, commit) = decode(&first)?;
+            if block.header.height != pic.height {
+                return Err(format!("le premier bloc est le {}, le point de reprise est au bloc {}", block.header.height, pic.height));
+            }
+            Chain::resume(&genesis, rules, pic, block.header, Some(&commit))?
+        }
+    };
+    println!("genese {}", hex(&chain.genesis_hash));
+    println!("depart {}", chain.height());
+    let (from, mut txs, mut last) = (chain.height(), 0u64, Instant::now());
+    while let Some(raw) = record(&mut input)? {
+        let (block, commit) = decode(&raw)?;
+        let height = block.header.height;
+        chain.commit_block(&block, &commit).map_err(|e| format!("le bloc {height} est refusé : {e}"))?;
+        txs += block.txs.len() as u64;
+        if last.elapsed().as_secs() >= 20 {
+            last = Instant::now();
+            let speed = (height - from) as f64 / started.elapsed().as_secs_f64();
+            eprintln!("  bloc {height} ({speed:.0} blocs par seconde)");
+        }
+    }
+    if !chain.state.check_supply() {
+        return Err("masse monétaire incohérente".into());
+    }
+    println!("blocs {}", chain.height() - from);
+    println!("transactions {txs}");
+    println!("pointe {} {}", chain.height(), hex(&chain.tip_hash));
+    println!("racine_etat {}", hex(&chain.tip.state_root));
+    println!("comptes {}", chain.state.accounts.len());
+    println!("en_circulation {}", chain.state.total_supply);
+    println!("validateurs {}", chain.validators.len());
+    println!("duree_s {:.1}", started.elapsed().as_secs_f64());
+    println!(
+        "RÉUSSI : {} blocs rejoués par Rust, chacun avec son certificat de finalité, ses votes, ses signatures et sa racine d'état ; masse monétaire cohérente",
+        chain.height() - from
+    );
+    Ok(())
 }
 
 fn main() {
@@ -94,6 +212,12 @@ fn main() {
                 }
             }
         }
+        Some("rejoue") if args.len() >= 3 => {
+            if let Err(e) = rejoue(&args[2..]) {
+                println!("ÉCHEC : {e}");
+                std::process::exit(1);
+            }
+        }
         Some("boucle") if args.len() == 3 => {
             use regam_core::rsvm::{Env, Host, Machine, MemoryBase, Message};
             // PUSH1 0; JUMPDEST; PUSH1 1; ADD; DUP1; POP; PUSH1 2; JUMP : until the gas ends
@@ -150,7 +274,7 @@ fn main() {
             println!("verifier_equihash_us {:.2}", t.elapsed().as_secs_f64() * 1e6 / 2000.0);
         }
         _ => {
-            eprintln!("usage : outil signe|mine|part|racine|genese|boucle|mesure … (voir l'en-tête de rust/regam-core/examples/outil.rs)");
+            eprintln!("usage : outil signe|mine|part|racine|genese|rejoue|boucle|mesure … (voir l'en-tête de rust/regam-core/examples/outil.rs)");
             std::process::exit(2);
         }
     }

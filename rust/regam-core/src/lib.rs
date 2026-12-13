@@ -1,4 +1,4 @@
-//! REGAM Blockchain v1 : le cœur de la chaîne (étapes 1 à 4b).
+//! REGAM Blockchain v1 : le cœur de la chaîne (étapes 1 à 4c).
 //!
 //! Auteur : Aziz Mernissi
 //!
@@ -12,6 +12,7 @@ pub mod block;
 pub mod chain;
 pub mod checkpoint;
 pub mod codec;
+pub mod consensus;
 pub mod crypto;
 pub mod exec;
 pub mod genesis;
