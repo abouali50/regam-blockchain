@@ -1,0 +1,6 @@
+[workspace]
+members = ["regam-core"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
