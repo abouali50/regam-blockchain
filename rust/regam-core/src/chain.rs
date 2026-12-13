@@ -3,18 +3,20 @@
 //!
 //! Auteur : Aziz Mernissi
 //!
-//! `apply` checks a block against the tip and the rules, executes it and
-//! compares the state root with the one in its header. The finality certificate
-//! of a block (the votes of more than two thirds of the committee) is checked by
-//! the replay, step 4c: here a block is taken as final.
+//! `commit_block` takes a block with its finality certificate: the votes of
+//! more than two thirds of the committee are checked first, then the block
+//! against the tip and the rules, then it is executed and its state root
+//! compared with the one in its header. This is what a replay does for every
+//! block since the genesis.
 //!
 //! There is no journal yet: a block that is refused leaves the state half
 //! changed, and the chain refuses to go on. Executing a proposal and taking it
 //! back comes with the node, step 5.
 
-use crate::block::{Block, Header};
+use crate::block::{Block, Commit, Header, Vote, PRECOMMIT};
 use crate::checkpoint::Picture;
-use crate::crypto::{empty_root, Address, Hash};
+use crate::consensus::{quorum, verify_commit, weight};
+use crate::crypto::{self, empty_root, Address, Hash};
 use crate::exec::{apply_tx, check_evidence, check_static, Refused, Rule};
 use crate::genesis::Genesis;
 use crate::params::Params;
@@ -22,7 +24,7 @@ use crate::rsvm::receipts_root;
 use crate::rules::Rules;
 use crate::state::State;
 use crate::tx::TICKET;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn no<T>(why: impl Into<String>) -> Rule<T> {
     Err(Refused(why.into()))
@@ -52,6 +54,17 @@ pub struct Chain {
     pub genesis_hash: Hash,
     /// Committee members able to vote the next block, with their votes.
     pub validators: BTreeMap<Address, u32>,
+    /// Their public keys.
+    pub pubkeys: HashMap<Address, Vec<u8>>,
+    /// The committee that voted the tip, and its keys: the next block carries
+    /// their votes, so that the chain records who voted and who did not.
+    pub tip_validators: BTreeMap<Address, u32>,
+    pub tip_pubkeys: HashMap<Address, Vec<u8>>,
+    /// The votes of the tip's certificate, already checked: a vote carried by the
+    /// next block that is one of them is not verified a second time.
+    pub tip_votes: BTreeMap<Address, Vote>,
+    /// The stuck height of the last restart applied (rules.recoveries), if any.
+    pub recovered_at: Option<u64>,
     broken: bool,
 }
 
@@ -71,14 +84,59 @@ impl Chain {
             // Better to stop here than to follow such a network and drift from it.
             return Err("the rule CALL_TOKENS (tokens joined to a contract call) is active on this network: it is not in the Rust code yet".into());
         }
-        let validators = state.validator_set(&genesis.params);
-        Ok(Self { params: genesis.params.clone(), rules, state, tip_hash: genesis_hash, tip, genesis_hash, validators, broken: false })
+        let mut chain = Self {
+            params: genesis.params.clone(),
+            rules,
+            state,
+            tip_hash: genesis_hash,
+            tip,
+            genesis_hash,
+            validators: BTreeMap::new(),
+            pubkeys: HashMap::new(),
+            tip_validators: BTreeMap::new(),
+            tip_pubkeys: HashMap::new(),
+            tip_votes: BTreeMap::new(),
+            recovered_at: None,
+            broken: false,
+        };
+        chain.refresh_validators();
+        Ok(chain)
+    }
+
+    /// Who may vote the next block, read from the state; a restart listed for the
+    /// next height is applied first.
+    fn refresh_validators(&mut self) {
+        self.apply_recovery();
+        self.validators = self.state.validator_set(&self.params);
+        self.pubkeys = self.validators.keys().map(|a| (*a, self.state.view(a).pubkey.clone())).collect();
+    }
+
+    /// At the tip just before a listed stuck height, put the listed members aside:
+    /// their votes leave the quorum, their deposit stays. Done on the state of the
+    /// tip, before that block is voted, the same way on every node and on every
+    /// replay; applying it twice changes nothing.
+    fn apply_recovery(&mut self) {
+        let next = self.tip.height + 1;
+        let Some(plan) = self.rules.recoveries.get(&next).cloned() else { return };
+        let until = self.state.epoch.max(self.params.epoch_of(next));
+        let listed: HashSet<Address> = plan.iter().map(|(a, _)| *a).collect();
+        if self.state.validator_set(&self.params).keys().all(|a| listed.contains(a)) {
+            return; // never empty the committee: the version is wrong, nothing is done
+        }
+        for (addr, epochs) in &plan {
+            if self.state.accounts.contains_key(addr) && self.state.view(addr).barred_until < until + epochs {
+                self.state.account_mut(addr).barred_until = until + epochs;
+            }
+        }
+        self.recovered_at = Some(next);
     }
 
     /// A chain resumed from a picture of the state at the block `tip`. The
     /// picture is not trusted: it must be of this network and of this block,
-    /// and rebuild the state root written in the block's header.
-    pub fn resume(genesis: &Genesis, rules: Option<Rules>, picture: Picture, tip: Header) -> Result<Self, String> {
+    /// and rebuild the state root written in the block's header. With the
+    /// certificate of that block, its votes are checked against the committee
+    /// the picture names.
+    pub fn resume(genesis: &Genesis, rules: Option<Rules>, picture: Picture, tip: Header, certificate: Option<&Commit>) -> Result<Self, String> {
         let mut chain = Self::with_rules(genesis, rules)?;
         let mut state = picture.state;
         if picture.genesis_hash != chain.genesis_hash {
@@ -90,10 +148,19 @@ impl Chain {
         if state.root() != tip.state_root {
             return Err("the state root of the picture is not the one of the block".into());
         }
-        chain.validators = state.validator_set(&chain.params);
+        if !state.check_supply() {
+            return Err("the coins of the picture do not add up".into());
+        }
+        chain.tip_validators = picture.tip_validators.iter().map(|(a, (n, _))| (*a, *n as u32)).collect();
+        chain.tip_pubkeys = picture.tip_validators.into_iter().map(|(a, (_, key))| (a, key)).collect();
+        if let Some(commit) = certificate {
+            chain.tip_votes = verify_commit(commit, &picture.tip_hash, tip.height, chain.params.chain_id, state.shard_id, &chain.tip_validators, &chain.tip_pubkeys)
+                .map_err(|e| format!("the certificate of the block of the picture: {e}"))?;
+        }
         chain.state = state;
         chain.tip_hash = picture.tip_hash;
         chain.tip = tip;
+        chain.refresh_validators();
         Ok(chain)
     }
 
@@ -149,12 +216,7 @@ impl Chain {
         if hdr.rsvm_root.is_some() != (hdr.height >= self.rules.contract_receipts) {
             return no("contract receipts root present before its rule, or missing after it");
         }
-        if hdr.votes_root != Block::votes_root(&block.votes) {
-            return no("votes root mismatch");
-        }
-        if hdr.height == 1 && !block.votes.is_empty() {
-            return no("the first block has no parent votes to carry");
-        }
+        self.check_votes(block)?;
         if !block.inbound.is_empty() {
             return no("receipt for another shard"); // one shard: nothing comes from elsewhere
         }
@@ -165,6 +227,44 @@ impl Chain {
             if !tx.verify_signature() {
                 return no("invalid transaction signature");
             }
+        }
+        Ok(())
+    }
+
+    fn tip_vote_ok(&self, v: &Vote, round: u32) -> bool {
+        (v.chain_id, v.shard_id, v.height, v.round, v.kind) == (self.params.chain_id, self.state.shard_id, self.height(), round, PRECOMMIT)
+            && v.block_hash == self.tip_hash
+            && self.tip_validators.contains_key(&v.validator)
+            && self.tip_pubkeys.get(&v.validator).is_some_and(|key| crypto::verify(key, &v.sign_hash(), &v.signature))
+    }
+
+    /// A block carries the votes that finalized its parent: nothing else, no vote
+    /// twice, all of one round, and enough of them to be a finality certificate.
+    /// The round is the one of the votes themselves: two nodes may hold
+    /// certificates of different rounds for the same block.
+    fn check_votes(&self, block: &Block) -> Rule<()> {
+        let hdr = &block.header;
+        if hdr.votes_root != Block::votes_root(&block.votes) {
+            return no("votes root mismatch");
+        }
+        if hdr.height == 1 {
+            if !block.votes.is_empty() {
+                return no("the first block has no parent votes to carry");
+            }
+            return Ok(());
+        }
+        let mut seen: HashSet<Address> = HashSet::new();
+        let round = block.votes.first().map_or(0, |v| v.round);
+        for v in &block.votes {
+            let known = self.tip_votes.get(&v.validator) == Some(v);
+            if seen.contains(&v.validator) || v.round != round || !(known || self.tip_vote_ok(v, round)) {
+                return no("invalid vote among the votes of the parent block");
+            }
+            seen.insert(v.validator);
+        }
+        let total: u64 = self.tip_validators.values().map(|n| *n as u64).sum();
+        if weight(seen.iter(), &self.tip_validators) < quorum(total) {
+            return no("the block does not carry the votes that finalized its parent");
         }
         Ok(())
     }
@@ -195,9 +295,24 @@ impl Chain {
         Ok(st.root())
     }
 
-    /// Check a block, execute it, and make it the tip if its state root is the
-    /// one its header announces.
+    /// A block with its finality certificate: the certificate is checked against
+    /// the committee that may vote it, then the block is checked, executed, and
+    /// made the tip if its state root is the one its header announces.
+    pub fn commit_block(&mut self, block: &Block, commit: &Commit) -> Rule<()> {
+        let height = self.height() + 1;
+        if block.header.height != height {
+            return no("block does not extend the current tip");
+        }
+        let votes = verify_commit(commit, &block.hash(), height, self.params.chain_id, self.state.shard_id, &self.validators, &self.pubkeys)?;
+        self.advance(block, votes)
+    }
+
+    /// The same for a block already known to be final, without its certificate.
     pub fn apply(&mut self, block: &Block) -> Rule<()> {
+        self.advance(block, BTreeMap::new())
+    }
+
+    fn advance(&mut self, block: &Block, votes: BTreeMap<Address, Vote>) -> Rule<()> {
         if self.broken {
             return no("a refused block left the state half changed: start again from a picture or from the genesis");
         }
@@ -214,7 +329,11 @@ impl Chain {
         }
         self.tip = block.header.clone();
         self.tip_hash = self.tip.hash();
-        self.validators = self.state.validator_set(&self.params);
+        // the committee that voted this block, before the block changed it
+        self.tip_validators = std::mem::take(&mut self.validators);
+        self.tip_pubkeys = std::mem::take(&mut self.pubkeys);
+        self.tip_votes = votes;
+        self.refresh_validators();
         Ok(())
     }
 }

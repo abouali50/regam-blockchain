@@ -123,3 +123,65 @@ def test_rust_refuses_a_network_whose_rules_it_does_not_have(tmp_path):
     # the Rust code does not have yet: it says so and builds no chain
     assert done.returncode == 1 and "CALL_TOKENS" in done.stderr
     assert Blockchain(genesis).state.rule("call_tokens", 1)
+
+
+def _stream(chain, first, last, bend=None):
+    """Blocks as deploy/rejeu-rust.sh hands them to Rust: each with its certificate."""
+    out = b""
+    for height in range(first, last + 1):
+        block, commit = chain.store.get(height)
+        if bend and height == last:
+            commit = bend(commit)
+        out += len(block).to_bytes(4, "big") + block + len(commit).to_bytes(4, "big") + commit
+    return out
+
+
+def test_rust_replays_a_chain_with_its_certificates(tmp_path):
+    from regam import UNIT, LocalNetwork, checkpoint
+    from regam.block import Commit
+    from regam.upgrades import CALL_TOKENS, NEVER, RULES
+    p = Params(epoch_blocks=5, committee_min=3, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2)
+    user = KeyPair.generate()
+    net, keys, genesis = LocalNetwork.create([10 * p.min_deposit] * 4, {user.address: 50 * UNIT}, p,
+                                             liquid=10 * UNIT)
+    for n in net.nodes:                      # tokens joined to a call: not in Rust yet
+        n.chain.state.activations[CALL_TOKENS] = NEVER
+    chain = net.nodes[0].chain
+    for i in range(12):
+        net.submit(transfer(user, keys[i % 4].address, UNIT, i, p.base_fee * 10, p.chain_id))
+        net.mine()
+        net.step()
+        if i == 6:
+            (tmp_path / "reprise.ckpt").write_bytes(checkpoint.encode(chain))
+    (tmp_path / "genesis.json").write_text(genesis.to_json())
+    (tmp_path / "regles.json").write_text(
+        "{" + ", ".join(f'"{r}": {chain.state.activations[r]}' for r in RULES) + "}")
+    base = [cargo, "run", "--release", "--quiet", "--example", "outil", "--", "rejoue",
+            str(tmp_path / "genesis.json"), "--regles", str(tmp_path / "regles.json")]
+
+    def replay(data, *more):
+        done = subprocess.run(base + list(more), cwd=RUST, input=data, capture_output=True, timeout=900)
+        lines = dict(line.split(" ", 1) for line in done.stdout.decode().splitlines())
+        return done.returncode, lines
+
+    code, said = replay(_stream(chain, 1, 12))
+    assert code == 0 and "RÉUSSI" in said, said
+    assert said["pointe"] == f"12 {chain.tip_hash.hex()}" and said["racine_etat"] == chain.tip.state_root.hex()
+    assert said["blocs"] == "12" and said["en_circulation"] == str(chain.state.total_supply)
+    # from a picture of the state: its block first, then the blocks after it
+    code, said = replay(_stream(chain, 7, 12), "--reprise", str(tmp_path / "reprise.ckpt"))
+    assert code == 0 and said["depart"] == "7" and said["blocs"] == "5", said
+    assert said["pointe"] == f"12 {chain.tip_hash.hex()}"
+    code, said = replay(_stream(chain, 8, 12), "--reprise", str(tmp_path / "reprise.ckpt"))
+    assert code == 1 and "ÉCHEC" in said                       # not the block of the picture
+
+    # a certificate with a single vote: the block is refused, whatever its content
+    def one_vote(raw):
+        c = Commit.decode(raw)
+        return Commit(c.height, c.round, c.block_hash, c.votes[:1]).encode()
+    code, said = replay(_stream(chain, 1, 12, one_vote))
+    assert code == 1 and said["ÉCHEC"] == ": le bloc 12 est refusé : commit lacks a 2/3 stake quorum", said
+    code, said = replay(_stream(chain, 1, 12)[:-7])              # cut in the middle of a certificate
+    assert code == 1 and "ÉCHEC" in said
+    code, said = replay(_stream(chain, 2, 12))                   # block 1 missing
+    assert code == 1 and "le bloc 2 est refusé" in said["ÉCHEC"]

@@ -5,7 +5,8 @@
 //!
 //! Auteur : Aziz Mernissi
 
-use crate::crypto::Hash;
+use crate::crypto::{Address, Hash};
+use std::collections::BTreeMap;
 
 pub const NEVER: u64 = 1 << 62;
 /// Tickets a block may carry once POLW2 applies.
@@ -34,12 +35,16 @@ pub struct Rules {
     /// The fee burned to create a token or a collection over time:
     /// (first height, fee) in rising heights, starting at height 0.
     pub create_fees: Vec<(u64, u128)>,
+    /// Restarts of a stopped chain decided by the operators (docs/RELANCE.md):
+    /// height of the block that could not be finalized -> the members put aside
+    /// from that height, with how many epochs each. Empty on every network.
+    pub recoveries: BTreeMap<u64, Vec<(Address, u64)>>,
 }
 
 impl Rules {
     /// A new chain: every rule from the start.
     pub fn all_from_start() -> Self {
-        Self { mandate_lock: 0, tokens: 0, contracts: 0, contract_receipts: 0, polw2: 0, call_tokens: 0, create_fees: vec![(0, CREATE_FEE)] }
+        Self { mandate_lock: 0, tokens: 0, contracts: 0, contract_receipts: 0, polw2: 0, call_tokens: 0, create_fees: vec![(0, CREATE_FEE)], recoveries: BTreeMap::new() }
     }
 
     /// The rules of the network of this genesis.
@@ -56,6 +61,7 @@ impl Rules {
                 polw2: NEVER,
                 call_tokens: NEVER,
                 create_fees: vec![(0, CREATE_FEE)],
+                recoveries: BTreeMap::new(), // nothing has ever stopped
             };
         }
         Self::all_from_start()
