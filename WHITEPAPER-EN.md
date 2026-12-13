@@ -100,13 +100,15 @@ Without a draw, these thresholds depend on no chance: an attacker that holds les
 ### Light mining (Proof of Light Work, PoLW)
 
 1. **Deposit**: lock at least 1,000 RGC (parameter to be adjusted), returned 21 days after leaving.
-2. **Work**: solve a memory-hard puzzle (Argon2id type, 256 MB) with fixed difficulty: about 10 seconds on an ordinary PC.
+2. **Work**: solve a puzzle with fixed difficulty. Final version proposed on 13 December 2026 (rule POLW2): **Equihash** (n = 96, k = 5), about one second and a few dozen MB on an ordinary PC, a little more on a phone, and **a few microseconds** to verify.
 3. **Ticket**: only one ticket per identity and per epoch. More hardware does not give more tickets, so there is no ASIC race.
 4. **Reward**: an equal share of the epoch's pool for each valid ticket.
 
 The difficulty does not rise when the network grows: this is what keeps consumption low.
 
-Limit seen on the testnet: with this type of puzzle, verifying a ticket requires redoing a full attempt, that is about 0.8 second and 256 MB. For 100,000 tickets per epoch, each validator would devote about 22 processor cores to it permanently. The testnet therefore uses a lighter puzzle (scrypt, 16 MB: 2 to 6 seconds to solve, about 45 milliseconds to verify) and accepts at most 8 tickets per block, that is 14,400 per epoch. The final choice remains open (chapter 10).
+Limit seen on the testnet: with a memory-hard puzzle of the Argon2id or scrypt type, verifying a ticket requires redoing a full attempt, that is about 0.8 second and 256 MB. For 100,000 tickets per epoch, each validator would devote about 22 processor cores to it permanently. The network therefore first used a lighter puzzle (scrypt, 16 MB: 2 to 6 seconds to solve, about 45 milliseconds to verify), with at most 8 tickets per block, that is 14,400 per epoch.
+
+The final version (rule POLW2) replaces scrypt with **Equihash**, a proof that is costly to produce but almost free to verify. The miner fills and sorts a list of 131,072 BLAKE2b hashes (Wagner's algorithm) to find 32 indices whose hashes cancel out; the node recomputes only 32 of them. Measured on 13 December 2026 in Python: 0.9 second to solve, 23 microseconds to verify, 2,000 times less than scrypt. A block may then carry 64 tickets, that is 115,200 per epoch: the target of 100,000 identities becomes reachable. The puzzle stays tied to the identity (its address) and to the epoch (its seed), and more hardware still gives no more tickets.
 
 ### Mining groups (optional)
 
@@ -126,7 +128,7 @@ For very slow devices, 2 to 5 people can form a group and share the work. On the
 | Nodes | 10,000 nodes × 100 W continuously | about 8.8 GWh/year |
 | Bitcoin | order of magnitude, estimates vary | more than 100 TWh/year |
 
-Even counting the nodes, REGAM would consume about 10,000 times less than Bitcoin. These figures are estimates to be confirmed by measurement on the testnet. The figure of 100,000 identities assumes a puzzle that is quick to verify: with its current cap, the testnet accepts 14,400 tickets per epoch.
+Even counting the nodes, REGAM would consume about 10,000 times less than Bitcoin. These figures are estimates to be confirmed by measurement on the testnet. The figure of 100,000 identities assumes a puzzle that is quick to verify: that is the case with Equihash (rule POLW2, at most 115,200 tickets per epoch); before this rule the cap is 14,400. With a puzzle of about one second instead of ten, the share of the light miners is ten times lower still.
 
 ## 5. Accounts, transactions and blocks
 
@@ -255,11 +257,11 @@ These points are the most important in the document: they say what this draft do
 - **No guarantee of zero flaws.** The risk is reduced by audit, tests and bug bounty, without being able to cancel it.
 - **Legal framework.** Creating, distributing or selling a token may be regulated depending on the country. A decentralised network does not exempt its founders (chapter 12). A specialised lawyer must validate this point before any public sale or listing.
 - **Ticker name.** Verified on 13 November 2026: "RGC", the symbol of v0.2, is already used by other projects, including Ringcold and RGCoin (sources at the end of chapter 11). On 1 December 2026, the symbol had become "REGAM". Decision of 11 December 2026, taken with knowledge of these namesakes: the currency follows the Bitcoin model (name Bitcoin, unit "one bitcoin", symbol BTC). The name is **REGAM Coin**, each mined coin is called **one REGAM**, and the symbol for amounts is **RGC** (R and G from REGAM, C from Coin). A three-letter symbol is never unique; what identifies the currency is the name of the chain, REGAM, and its network identifier (7342). Registering the trademark remains to be examined with a lawyer before any public launch.
-- **Cost of verifying tickets.** With a memory-hard puzzle, verifying a ticket costs as much as one attempt by the miner (chapter 4). A choice is needed: a proof that is costly to produce but quick to verify, or a cap on tickets per epoch. The number of identities the network can host depends on it. Decision of 1 December 2026: we follow the roadmap. The testnet keeps its light puzzle and its cap during the closed phases; the final puzzle is chosen before the public testnet (phase 4).
+- **Cost of verifying tickets.** With a memory-hard puzzle, verifying a ticket costs as much as one attempt by the miner (chapter 4). Decision of 1 December 2026: the final puzzle is chosen before the public testnet (phase 4). Proposal of 13 December 2026, written in the code (rule POLW2): **Equihash**, a proof that is costly to produce and almost free to verify (about one second against 23 microseconds), and 64 tickets per block. The rule is not scheduled on the mainnet: it must first run on a test network, then its activation block will be chosen. The miners (program, web wallet, validators) already produce both forms of ticket.
 - **Committee size.** Decided on 1 December 2026: one vote per share of deposit, all candidates sit up to 201, then 201 votes are drawn at random (chapter 4). The figure of 201 remains to be confirmed by speed measurement on the testnet; 301 would be safer if the network supports it (chapter 11).
 - **Silent seats.** A committee member that does not vote had no penalty until version 0.7 of the code. Decision of 1 December 2026: exclusion without a fine. A member that misses 300 blocks in a row (ten minutes) leaves the committee at once and does not come back for one day (24 epochs), doubled at each repeat, up to 30 days; its deposit is not touched. The code has applied the rule since version 0.8 (chapter 4). The threshold of 300 blocks and the duration of one day remain to be confirmed on the testnet.
 - **Blocked committee.** If 1/3 of the votes stop voting, the chain stops and does not restart alone (chapter 4). The recovery procedure is to be written before the mainnet: wait for the members to return, or restart with a committee without them, by decision of the node operators.
-- **Seed of the draw.** Today it comes from the hash of the last block of the epoch, which its proposer can influence. Before activating the committee draw or the shards, a value that nobody can choose is needed, for example a verifiable random function (VRF).
+- **Seed of the draw.** Before the rule POLW2 it comes from the hash of the last block of the epoch, which its proposer can influence. Post-quantum verifiable random functions (VRF) are not mature yet; the proposal of 13 December 2026 (rule POLW2) uses only hash functions, like Ethereum's RANDAO: each miner commits once to the end of a hash chain (an "onion"), then its ticket of each epoch reveals the next value. Each value is fixed in advance: the miner can only show it or keep it back. The values of the epoch are combined in any order, and no block hash goes into the seed: a proposer can no longer steer it by changing its block. A limited influence remains: a miner can withhold its value (it then loses its share of the epoch's pool), and the proposers of the last blocks of an epoch can leave out a ticket that arrives at the very end; with k such choices an attacker picks the best of 2^k draws, nothing more. Not yet scheduled on the mainnet, like the puzzle.
 - **Shards.** Chapter 16 proposes their design. It remains to be simulated, tested on the testnet and audited before anything is built.
 - **Smart contracts.** The RSVM (chapter 19) is not active on the mainnet and will only be after the conditions listed in that chapter. A contract is code that nobody can correct once deployed: the machine that executes it must be proven stable before real value is put into it.
 
@@ -390,7 +392,7 @@ Writing and running the testnet (versions 0.5 and 0.6 of the code), then rereadi
 
 | Point | Chapters corrected in v0.3 | What remains to be decided |
 | --- | --- | --- |
-| 1. Verifying a ticket costs as much as solving it | 4 and 10 | The final puzzle, before the public testnet (phase 4) |
+| 1. Verifying a ticket costs as much as solving it | 4 and 10 | Proposed on 13 December 2026: Equihash (rule POLW2), to be tried on a test network, then activated on the mainnet |
 | 2. A miner without a node must not sit on the committee | 3, 4 and 10 | Nothing: exclusion without a fine, applied by the code since version 0.8 (chapters 4 and 10) |
 | 3. The testnet still used the ticker "RGC" | 10 | Nothing: decision of 11 December 2026, the symbol is "RGC" (name REGAM Coin, unit "one REGAM") |
 | 4. Shards were not described | 3, 9, 10 and 16 | Validate the design of chapter 16 by simulation and audit |
@@ -398,7 +400,7 @@ Writing and running the testnet (versions 0.5 and 0.6 of the code), then rereadi
 | 6. Two final blocks are possible with a little more than 1/3 of the votes | 4, 7 and 11 | Nothing: double voting already costs the deposit |
 | 7. One seat per identity made a seat too cheap | 4, 7, 10, 11 and 14 | Confirm the size of 201 by measurement on the testnet |
 | 8. A blocked committee does not restart alone | 4 and 10 | The recovery procedure, before the mainnet |
-| 9. The proposer can influence the seed of the draw | 4 and 10 | A seed that nobody can choose, before activating the draw |
+| 9. The proposer can influence the seed of the draw | 4 and 10 | Proposed on 13 December 2026: hash-onion seed (rule POLW2), before activating the draw |
 
 ### 1. Verifying a ticket costs as much as solving it
 
@@ -408,7 +410,7 @@ One processor core therefore verifies about 4,500 tickets per hour. For 100,000 
 
 For now the testnet uses a lighter puzzle: scrypt (same family as Argon2id) with 16 MB, 2 to 6 seconds to solve it, about 45 milliseconds to verify it. It accepts 8 tickets per block at most, that is 14,400 per epoch.
 
-Carried in v0.3 to chapters 4 and 10. To decide: replace the puzzle with a proof that is costly to produce but quick to verify, or keep a cap on tickets per epoch. The figure of 100,000 identities in chapter 4 depends on this choice. Decision of 1 December 2026: we follow the roadmap, and this choice is made before the public testnet (phase 4).
+Carried in v0.3 to chapters 4 and 10. To decide: replace the puzzle with a proof that is costly to produce but quick to verify, or keep a cap on tickets per epoch. The figure of 100,000 identities in chapter 4 depends on this choice. Decision of 1 December 2026: we follow the roadmap, and this choice is made before the public testnet (phase 4). Proposal of 13 December 2026: Equihash, a proof that is quick to verify (rule POLW2, chapters 4 and 10).
 
 ### 2. A miner without a node must not sit on the committee
 
@@ -503,7 +505,7 @@ The committee draw uses as its seed the hash of the last block of the previous e
 
 Today this changes nothing, since all candidates sit. But before activating the committee draw or the distribution between shards, the seed must come from a value that nobody can choose, for example a verifiable random function (VRF).
 
-Carried to chapters 4 and 10.
+Carried to chapters 4 and 10. Proposal of 13 December 2026: a seed made of the values revealed by the tickets (hash onions, rule POLW2), with no block hash (chapter 10).
 
 ## 16. Shards: proposed design
 

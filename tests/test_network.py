@@ -222,7 +222,7 @@ def test_nodes_mine_every_epoch_and_a_new_validator_joins():
             assert earned > 4 * UNIT + P.epoch_blocks * P.initial_block_reward
             status, info = await http(nodes[0].rpc.port, f"/mining/{format_address(newcomer.address)}")
             assert status == 200 and not info["can_mine"] and "deposit" in info["reason"]
-            assert info["puzzle"] == {"log_n": 4, "r": 1, "bits": 2}
+            assert info["puzzle"] == {"version": 2, "algorithm": "equihash", "c": 6, "k": 5}
 
             # the newcomer receives coins, locks a deposit, and its node starts mining as a candidate
             nodes[0].submit_tx(transfer(alice, newcomer.address, 3_000 * UNIT, 0, FEE, P.chain_id))

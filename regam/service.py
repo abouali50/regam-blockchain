@@ -142,7 +142,9 @@ class NodeService:
     async def _solve(self, job: tuple, stop: threading.Event) -> None:
         node = self.node
         started = self._loop.time()
-        nonce = await asyncio.to_thread(polw.solve, node.chain.params, job[1], node.kp.public, stop)
+        epoch, seed, version, onion = job
+        nonce = await asyncio.to_thread(polw.make_proof, node.chain.params, version, seed,
+                                        node.kp, epoch, onion, stop)
         if nonce is None:
             return
         self._solution = (job, nonce)

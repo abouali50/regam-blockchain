@@ -18,6 +18,7 @@ from regam.state import (Account, State, apply_tx, draw_committee, verify_accoun
                          votes_of)
 from regam.storage import SqliteStore
 from regam.transaction import HIDDEN, STAKE, TICKET, Transaction, TxError
+from regam.upgrades import NEVER, POLW2
 
 # Small numbers so that epochs, halvings and withdrawals fit in a few blocks.
 P = Params(epoch_blocks=5, halving_blocks=20, committee_min=4, unbonding_blocks=3,
@@ -45,8 +46,10 @@ def run_to_epoch(net, epoch, **kw):
         net.step(**kw)
 
 
-def funded_state(*accounts, params=P):
+def funded_state(*accounts, params=P, polw2=True):
     st = State(params)
+    if not polw2:                   # the tickets of version 1 (tests/test_polw2.py: version 2)
+        st.activations = {POLW2: NEVER}
     for kp, amount in accounts:
         st.mut(kp.address).balance = amount
         st.total_supply += amount
@@ -254,7 +257,7 @@ def test_vesting_cliff_then_linear_release():
 
 def test_snapshot_revert_restores_everything():
     a, b = KeyPair.generate(), KeyPair.generate()
-    st = funded_state((a, 20_000 * UNIT))
+    st = funded_state((a, 20_000 * UNIT), polw2=False)
     st.begin_block(1, h(b"regam/test", b"genesis"))
     st.commit()
     root, scalars = st.root(), st._scalars()
@@ -361,7 +364,7 @@ def test_puzzle_solve_and_verify():
 
 def test_ticket_rules():
     miner, poor = KeyPair.generate(), KeyPair.generate()
-    st = funded_state((miner, 5_000 * UNIT), (poor, 5_000 * UNIT))
+    st = funded_state((miner, 5_000 * UNIT), (poor, 5_000 * UNIT), polw2=False)
     seed = h(b"regam/test", b"seed")
     st.begin_block(1, seed)
     base = P.base_fee
@@ -716,11 +719,18 @@ def test_mempool_is_bounded():
     assert len(pool) == 2
 
 
+def version_1(net):
+    """A network that has not taken the rule POLW2, like the mainnet today."""
+    for n in net.nodes:
+        n.chain.state.activations[POLW2] = NEVER
+
+
 def test_mempool_ticket_rules_and_block_limit():
     params = Params(**{**P.__dict__, "max_block_tickets": 2})
     miners = [KeyPair.generate() for _ in range(5)]
     net, _, genesis = LocalNetwork.create(
         [DEPOSIT] * 4, {m.address: 5_000 * UNIT for m in miners}, params, liquid=10 * UNIT)
+    version_1(net)                     # the scrypt puzzle and the genesis limit per block
     node, chain = net.nodes[0], net.nodes[0].chain
     for m in miners:
         net.submit(stake(m, params.min_deposit, 0, FEE, CID))
@@ -747,6 +757,7 @@ def test_mempool_ticket_rules_and_block_limit():
     assert counts == [2, 2, 2, 2]                              # never more than the limit per block
     # a block carrying too many tickets is refused
     net2, _, _ = LocalNetwork.create([DEPOSIT] * 4, {}, params, liquid=10 * UNIT)
+    version_1(net2)
     net2.mine()
     b1, _ = net2.step()
     assert sum(tx.kind == TICKET for tx in b1.txs) == 2

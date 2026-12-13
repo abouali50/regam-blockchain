@@ -97,7 +97,10 @@ class Transaction:
         return self._sender
 
     # mining ticket fields (kind TICKET):
-    # payload = epoch (8 bytes) | puzzle nonce (8 bytes) | candidate for the committee (1 byte)
+    # payload = epoch (8 bytes) | proof | candidate for the committee (1 byte)
+    # proof, version 1: the puzzle nonce (8 bytes)
+    # proof, version 2 (rule POLW2): puzzle nonce (8) | Equihash solution | beacon mode (1)
+    #        | beacon value (32): see polw.py and beacon.py
     @property
     def ticket_epoch(self) -> int:
         return int.from_bytes(self.payload[:8], "big")
@@ -107,8 +110,12 @@ class Transaction:
         return self.payload[8:16]
 
     @property
+    def ticket_proof(self) -> bytes:
+        return self.payload[8:-1]
+
+    @property
     def ticket_candidate(self) -> bool:
-        return self.payload[16] == 1
+        return self.payload[-1] == 1
 
     # ----------------------------------------------------------------- signature
     def sign(self, kp: KeyPair) -> "Transaction":
@@ -121,11 +128,13 @@ class Transaction:
         return len(self.signature) == SIG_LEN and verify(self.sender_pub, self.hash, self.signature)
 
     # ---------------------------------------------------------------- validation
-    def check_static(self, params, tokens: bool = False, contracts: bool = False) -> None:
+    def check_static(self, params, tokens: bool = False, contracts: bool = False,
+                     polw2: bool = False) -> None:
         """Checks that need no chain state. Raises TxError. `tokens` says whether the
         rule TOKENS applies at the height the transaction is checked for: without it
         the token kinds are unknown, as they were before the rule existed. `contracts`
-        says the same for the rule CONTRACTS and the contract kinds."""
+        says the same for the rule CONTRACTS and the contract kinds, `polw2` for the
+        rule POLW2 and the form of a ticket."""
         if self.kind not in KINDS and not (tokens and self.kind in ASSET_KINDS) \
                 and not (contracts and self.kind in CONTRACT_KINDS):
             raise TxError("unknown transaction kind")
@@ -169,7 +178,8 @@ class Transaction:
         if self.kind == TICKET:
             if self.to != ZERO_ADDR or self.amount != 0:
                 raise TxError("a ticket carries no recipient and no amount")
-            if self.payload_type != PUBLIC or len(self.payload) != 17 or self.payload[16] > 1:
+            if self.payload_type != PUBLIC or len(self.payload) != ticket_len(params, polw2) \
+                    or self.payload[-1] > 1:
                 raise TxError("malformed ticket")
             return
         if self.kind in NFT_KINDS:
@@ -254,8 +264,19 @@ def unstake(kp: KeyPair, amount: int, nonce: int, fee: int, chain_id: int) -> Tr
     return Transaction(chain_id, UNSTAKE, kp.public, nonce, ZERO_ADDR, amount, fee).sign(kp)
 
 
+def ticket_len(params, polw2: bool) -> int:
+    """Bytes of a ticket's payload: version 1 before the rule POLW2, version 2 after."""
+    if not polw2:
+        return 17
+    from .beacon import PART_LEN
+    from .polw import proof_len
+    return 8 + proof_len(params) + PART_LEN + 1
+
+
 def ticket(kp: KeyPair, epoch: int, puzzle_nonce: bytes, nonce: int, fee: int,
            chain_id: int, candidate: bool = False) -> Transaction:
+    """`puzzle_nonce` is the whole proof: the nonce (version 1), or what
+    polw.make_proof returns (version 2)."""
     payload = epoch.to_bytes(8, "big") + puzzle_nonce + bytes([1 if candidate else 0])
     return Transaction(chain_id, TICKET, kp.public, nonce, ZERO_ADDR, 0, fee, PUBLIC,
                        payload).sign(kp)

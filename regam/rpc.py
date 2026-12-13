@@ -46,12 +46,19 @@ from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from . import nfts, tokens
-from .upgrades import CONTRACT_RECEIPTS, CONTRACTS, TOKENS
+from .upgrades import CONTRACT_RECEIPTS, CONTRACTS, POLW2, TOKENS
 from . import rsvm
 from .transaction import (COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_TRANSFER, TICKET, TOKEN_CREATE,
                           TOKEN_KINDS, Transaction, TxError)
 from .wallet_page import WALLET_HEADERS, wallet_page
 from .webpage import STATUS_PAGE
+
+
+def onion_json(onion) -> dict | None:
+    """A miner's hash onion as the miners read it (beacon.py)."""
+    if onion is None:
+        return None
+    return {"anchor_epoch": onion[0], "last_epoch": onion[1], "value": onion[2].hex()}
 
 MAX_BODY = 1 << 20
 MAX_CONNECTIONS = 200
@@ -254,6 +261,8 @@ class RpcServer:
                 "contracts": chain.state.rule(CONTRACTS, chain.height + 1),
                 # Does the next header carry the root of its contract receipts? (v0.1)
                 "contract_receipts": chain.state.rule(CONTRACT_RECEIPTS, chain.height + 1),
+                # Mining version 2: Equihash puzzle and random beacon (polw.py, beacon.py).
+                "polw2": chain.state.rule(POLW2, chain.height + 1),
                 # The gas schedule this node's machine applies (rsvm/opcodes.py).
                 "gas_schedule": rsvm.GAS_SCHEDULE,
                 "create_fee": chain.state.create_fee(chain.height + 1),
@@ -481,7 +490,9 @@ class RpcServer:
                 reason = ""
             return 200, {
                 "chain_id": p.chain_id, "epoch": epoch, "seed": seed.hex(),
-                "puzzle": {"log_n": p.puzzle_log_n, "r": p.puzzle_r, "bits": p.puzzle_bits},
+                "puzzle": chain.puzzle_info(),
+                # The miner's hash onion (beacon.py), for a version 2 ticket.
+                "onion": onion_json(chain.onion_of(addr)),
                 "epoch_ends_at": (epoch + 1) * p.epoch_blocks, "height": chain.height,
                 "can_mine": not reason, "reason": reason,
                 "min_deposit": str(p.min_deposit), "deposit": str(acc.stake),

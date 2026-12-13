@@ -461,11 +461,15 @@ de l'ancienne règle.
    identités. Or vérifier un ticket coûte autant qu'un essai du mineur : environ 0,8 seconde
    et 256 Mo avec ce réglage, soit quelques milliers de tickets par heure pour un nœud.
    Le testnet utilise un puzzle plus léger (scrypt, 16 Mo, quelques secondes à résoudre) et
-   limite à 8 les tickets par bloc, soit 14 400 par époque au plus. Atteindre l'objectif
-   demandera un puzzle coûteux à résoudre mais bon marché à vérifier (white paper,
-   chapitres 4 et 10).
+   limite à 8 les tickets par bloc, soit 14 400 par époque au plus. Le puzzle définitif est
+   écrit (règle POLW2, [docs/MINAGE-V2.md](docs/MINAGE-V2.md)) : Equihash, environ une
+   seconde à résoudre et 23 microsecondes à vérifier, 64 tickets par bloc. Il n'est pas
+   programmé sur le mainnet : il doit d'abord tourner sur un réseau d'essai.
 4. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
-   même famille de fonctions à mémoire intensive, sans dépendance de plus.
+   même famille de fonctions à mémoire intensive, sans dépendance de plus. Equihash
+   (règle POLW2) n'utilise que BLAKE2b, comme le reste de la chaîne. Sous la même règle, le
+   tirage du comité utilise une graine faite des valeurs révélées par les tickets
+   (oignons de hachage) au lieu du hash du dernier bloc.
 5. **Part des validateurs.** Elle va au validateur qui propose le bloc. Comme les membres du
    comité proposent à tour de rôle au hasard, elle se répartit entre eux dans la durée.
 6. **Pas encore dans le code** : groupes de minage, gouvernance par vote (les paramètres sont

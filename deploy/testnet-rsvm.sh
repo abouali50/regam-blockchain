@@ -40,15 +40,22 @@ import glob, os, sys
 from regam import Blockchain, Genesis
 from regam.block import Block
 from regam.storage import SqliteStore
-from regam.upgrades import CONTRACT_RECEIPTS
+from regam.transaction import TICKET, ticket_len
+from regam.upgrades import CONTRACT_RECEIPTS, POLW2
 genesis = Genesis.from_json(open(sys.argv[1]).read())
-first = Blockchain(genesis).state.activations[CONTRACT_RECEIPTS]
+rules = Blockchain(genesis).state.activations
+first, polw2 = rules[CONTRACT_RECEIPTS], rules[POLW2]
 for db in glob.glob(os.path.join(sys.argv[2], "node*", "chain.db")):
     store = SqliteStore(db)
     for height in {1, store.height()} - {0}:
         header = Block.decode(store.get(height)[0]).header
         if (header.rsvm_root is not None) != (height >= first):
             sys.exit(1)
+    # mining version 2 (POLW2): tickets of the old form in the first epochs
+    for height in range(1, min(store.height(), 3 * genesis.params.epoch_blocks) + 1):
+        for tx in Block.decode(store.get(height)[0]).txs:
+            if tx.kind == TICKET and len(tx.payload) != ticket_len(genesis.params, height >= polw2):
+                sys.exit(1)
 PY
 ) >/dev/null 2>&1; }
 

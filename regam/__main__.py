@@ -1644,6 +1644,26 @@ def do_stake(rpc: str, key_path: str, amount: str, withdraw: bool) -> None:
     print(f"transaction {tx_hash}")
 
 
+def _puzzle_proof(info: dict, kp: KeyPair) -> bytes:
+    """Solve the puzzle that /mining/<address> describes: version 1 (scrypt) or,
+    under the rule POLW2, version 2 (Equihash and the beacon part, polw.py)."""
+    puzzle, seed = info["puzzle"], bytes.fromhex(info["seed"])
+    if puzzle.get("version", 1) >= 2:
+        onion = info.get("onion")
+        if onion is not None:
+            onion = (onion["anchor_epoch"], onion["last_epoch"], bytes.fromhex(onion["value"]))
+        return polw.make_proof(Params(puzzle_log_n=puzzle["c"] - 2), 2, seed, kp,
+                               info["epoch"], onion)
+    params = Params(puzzle_log_n=puzzle["log_n"], puzzle_r=puzzle["r"], puzzle_bits=puzzle["bits"])
+    return polw.solve(params, seed, kp.public)
+
+
+def _puzzle_words(puzzle: dict) -> str:
+    if puzzle.get("version", 1) >= 2:
+        return "Equihash"
+    return f"{128 * puzzle['r'] * (1 << puzzle['log_n']) // (1 << 20)} Mo de mémoire"
+
+
 def mine(rpc: str, key_path: str, loop: bool) -> None:
     """Light miner: solve this epoch's puzzle and send the ticket."""
     kp = _load_key(key_path)
@@ -1651,13 +1671,10 @@ def mine(rpc: str, key_path: str, loop: bool) -> None:
     while True:
         info = _rpc(rpc, f"/mining/{address}")
         if info["can_mine"]:
-            params = Params(puzzle_log_n=info["puzzle"]["log_n"], puzzle_r=info["puzzle"]["r"],
-                            puzzle_bits=info["puzzle"]["bits"])
-            memory = 128 * params.puzzle_r * (1 << params.puzzle_log_n) // (1 << 20)
-            print(f"époque {info['epoch']} : résolution du puzzle ({memory} Mo de mémoire)…",
+            print(f"époque {info['epoch']} : résolution du puzzle ({_puzzle_words(info['puzzle'])})…",
                   flush=True)
             started = time.perf_counter()
-            nonce = polw.solve(params, bytes.fromhex(info["seed"]), kp.public)
+            nonce = _puzzle_proof(info, kp)
             print(f"puzzle résolu en {time.perf_counter() - started:.1f} s")
             tx = ticket(kp, info["epoch"], nonce, info["pending_nonce"], int(info["fee"]),
                         info["chain_id"])
@@ -1763,11 +1780,9 @@ def mineur(rpc: str, key_path: str, auto_deposit: bool = False, once: bool = Fal
                 time.sleep(min(pause, 5))
                 continue
             if info["can_mine"]:
-                params = Params(puzzle_log_n=info["puzzle"]["log_n"],
-                                puzzle_r=info["puzzle"]["r"], puzzle_bits=info["puzzle"]["bits"])
                 note(f"époque {info['epoch']} : résolution du puzzle…")
                 started = time.perf_counter()
-                nonce = polw.solve(params, bytes.fromhex(info["seed"]), kp.public)
+                nonce = _puzzle_proof(info, kp)
                 tx = ticket(kp, info["epoch"], nonce, info["pending_nonce"], int(info["fee"]),
                             info["chain_id"])
                 _try_rpc(rpc, "/tx", {"tx": tx.encode().hex()})

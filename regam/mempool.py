@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import heapq
 
-from . import polw
+from . import beacon, polw
 from .shard import shard_of
-from .state import mandate_backing
+from .state import check_ticket2, mandate_backing
 from .upgrades import MANDATE_LOCK
 from . import nfts, tokens
 from .rsvm import contracts as rsvm
@@ -20,7 +20,7 @@ from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CO
                           NFT_MINT, NFT_TRANSFER, STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE,
                           TOKEN_KINDS, TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
                           Transaction, TxError)
-from .upgrades import CONTRACTS, TOKENS
+from .upgrades import CONTRACTS, POLW2, TOKENS
 
 
 class MempoolError(Exception):
@@ -83,7 +83,8 @@ class Mempool:
         p = chain.params
         try:
             tx.check_static(p, chain.state.rule(TOKENS, chain.height + 1),
-                            chain.state.rule(CONTRACTS, chain.height + 1))
+                            chain.state.rule(CONTRACTS, chain.height + 1),
+                            chain.state.rule(POLW2, chain.height + 1))
         except TxError as e:
             raise MempoolError(str(e)) from e
         if tx.chain_id != p.chain_id:
@@ -184,7 +185,14 @@ class Mempool:
                                    "a replacement must accept a higher fee")
         if not chain.verify_tx_sig(tx):
             raise MempoolError("invalid signature")
-        if tx.kind == TICKET and not polw.verify(p, seed, tx.sender_pub, tx.puzzle_nonce):
+        if tx.kind == TICKET and chain.puzzle_version() == 2:
+            # Equihash and the hash onion: a few microseconds, nothing to strike.
+            try:
+                check_ticket2(chain.state, tx, sender, tx.ticket_epoch,
+                              chain.state.committed_record(beacon.onion_key(sender)), seed)
+            except TxError as e:
+                raise MempoolError(str(e)) from e
+        elif tx.kind == TICKET and not polw.verify(p, seed, tx.sender_pub, tx.puzzle_nonce):
             self._strikes.add(sender)         # one costly check per identity and per epoch
             raise MempoolError("the ticket does not solve the puzzle")
         if old is None:

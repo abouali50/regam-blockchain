@@ -643,7 +643,78 @@ function armAutoMine() {
   mineTimer = setInterval(turn, 30000);
   setTimeout(turn, 2000);
 }
+// Version 2 (rule POLW2, regam/polw.py and regam/beacon.py): the Equihash puzzle,
+// about a second, and the value of the miner's hash onion for the random beacon.
+const EQ_K = 5, ONION_LENGTH = 65536, ONION_MAX_GAP = 168;
+function eqXs(c, header, count) {
+  const n = (EQ_K + 1) * c, nb = Math.ceil(n / 8), shift = BigInt(nb * 8 - n);
+  const out = new Array(count), msg = new Uint8Array(header.length + 4);
+  msg.set(header);
+  for (let i = 0; i < count; i++) {
+    msg[header.length] = i >>> 24; msg[header.length + 1] = (i >>> 16) & 255;
+    msg[header.length + 2] = (i >>> 8) & 255; msg[header.length + 3] = i & 255;
+    const d = H('regam/equihash', msg);
+    let v = 0n;
+    for (let j = 0; j < nb; j++) v = (v << 8n) | BigInt(d[j]);
+    out[i] = v >> shift;
+  }
+  return out;
+}
+function disjoint(a, b) { const s = new Set(a); for (const x of b) if (s.has(x)) return false; return true; }
+function eqSolve(c, header) {          // Wagner's algorithm, as regam/polw.py eq_solve
+  const n = (EQ_K + 1) * c, count = 2 ** (c + 1);
+  let rows = eqXs(c, header, count).map((x, i) => [x, [i]]);
+  for (let r = 1; r < EQ_K; r++) {
+    const shift = BigInt(n - r * c), buckets = new Map(), next = [];
+    for (const row of rows) {
+      const key = Number(row[0] >> shift);
+      let g = buckets.get(key); if (!g) { g = []; buckets.set(key, g); } g.push(row);
+    }
+    for (const g of buckets.values()) {
+      const size = Math.min(g.length, 8);
+      for (let a = 0; a < size; a++) for (let b = a + 1; b < size; b++) {
+        const x = g[a][0] ^ g[b][0], ia = g[a][1], ib = g[b][1];
+        if (x !== 0n && disjoint(ia, ib)) next.push([x, ia[0] < ib[0] ? ia.concat(ib) : ib.concat(ia)]);
+      }
+    }
+    rows = next;
+  }
+  const buckets = new Map(), found = [];
+  for (const row of rows) {
+    const key = Number(row[0]);
+    let g = buckets.get(key); if (!g) { g = []; buckets.set(key, g); } g.push(row);
+  }
+  for (const g of buckets.values()) for (let a = 0; a < g.length; a++) for (let b = a + 1; b < g.length; b++) {
+    const ia = g[a][1], ib = g[b][1];
+    if (disjoint(ia, ib)) found.push(ia[0] < ib[0] ? ia.concat(ib) : ib.concat(ia));
+  }
+  return found;
+}
+function eqPack(c, indices) {
+  let v = 0n;
+  for (const i of indices) v = (v << BigInt(c + 1)) | BigInt(i);
+  return be(v, indices.length * (c + 1) / 8);
+}
+function onionWalk(v, times) { for (let i = 0; i < times; i++) v = H('regam/onion', v); return v; }
+function onionSecret(anchorEpoch) { return H('regam/onion-key', concat(wallet.seed, be(anchorEpoch, 8))); }
+function beaconPart(onion, epoch) {   // regam/beacon.py part(): reveal the next value, or anchor
+  if (onion && epoch - onion.last_epoch > 0 && epoch - onion.last_epoch <= ONION_MAX_GAP &&
+      epoch - onion.anchor_epoch < ONION_LENGTH)
+    return concat(new Uint8Array([0]), onionWalk(onionSecret(onion.anchor_epoch), ONION_LENGTH - (epoch - onion.anchor_epoch)));
+  return concat(new Uint8Array([1]), onionWalk(onionSecret(epoch), ONION_LENGTH));
+}
+async function solvePuzzle2(info, progress) {
+  const seed = unhex(info.seed), c = info.puzzle.c, address = H('regam/addr', wallet.pub).slice(0, 32);
+  for (let n = 0; ; n++) {
+    if (!wallet) throw new Error('portefeuille verrouillé, minage arrêté');
+    progress(n + 1);
+    await new Promise(r => setTimeout(r, 0));          // lets the page show the progress
+    const nonce = be(n, 8), found = eqSolve(c, H('regam/eqh-head', concat(seed, address, nonce)));
+    if (found.length) return concat(nonce, eqPack(c, found[0]), beaconPart(info.onion, info.epoch));
+  }
+}
 async function solvePuzzle(info, progress) {
+  if (info.puzzle.version === 2) return solvePuzzle2(info, progress);
   const seed = unhex(info.seed), salt = new TextEncoder().encode('regam/polw/1');
   const bits = info.puzzle.bits;
   for (let n = 0; ; n++) {
@@ -672,9 +743,10 @@ async function mineOnce(box) {
     info = await api('/mining/' + wallet.address);
     if (info.epoch !== epoch) throw new Error('l’époque a changé pendant le calcul, recommence');
     if (!info.can_mine) { say(box, MINE_WHY[info.reason] || info.reason, true); return false; }
+    const payload = concat(be(epoch, 8), nonce, be(0, 1));
     const signing = concat(be(CHAIN_ID, 4), be(KINDS.TICKET, 1), wallet.pub, be(info.pending_nonce, 8),
                            new Uint8Array(32), be(0, 8), be(info.fee, 8), be(0, 1),
-                           be(17, 4), be(epoch, 8), nonce, be(0, 1));
+                           be(payload.length, 4), payload);
     const r = await sendTx({signing, fee: info.fee, nonce: info.pending_nonce, session: opened});
     say(box, 'Ticket envoyé pour l’époque ' + epoch + ' (puzzle résolu en ' +
         Math.round((Date.now() - t0) / 1000) + ' s). La part du pool arrive à la fin de l’heure. Transaction ' +
