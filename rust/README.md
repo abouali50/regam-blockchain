@@ -14,7 +14,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 3 | La machine RSVM (`rsvm`) | mêmes reçus, octet pour octet, et même état que Python : contrats d'exemple, cas écrits à la main, programmes tirés au hasard | **fait** |
 | 4a | L'état et sa racine (`state`), lecture d'un point de reprise (`checkpoint`) | la racine d'état d'un bloc retrouvée depuis le point de reprise d'un nœud Python | **fait** |
 | 4b | Les règles : transactions, époques, comité, jetons, pièces, contrats (`exec`, `chain`, `genesis`) | des chaînes entières rejouées depuis leur genesis : même racine d'état à chaque bloc ; des milliers de transactions acceptées ou refusées comme Python, avec le même motif | **fait** |
-| 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **rejeu complet du mainnet : à lancer sur un serveur** (`deploy/rejeu-rust.sh`) | code **fait**, rejeu du mainnet à faire |
+| 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
 | 5 | Réseau chiffré, consensus, API | un nœud Rust observateur suit le mainnet | à faire |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
@@ -104,8 +104,23 @@ rejoue toute la chaîne et dit `RÉUSSI` ou le bloc où Rust et Python divergent
 cd /opt/regam && git fetch -q origin main && git show FETCH_HEAD:deploy/rejeu-rust.sh | bash -s main
 ```
 
-Le rejeu complet du mainnet est la preuve attendue de l'étape 4 : tant qu'il n'a pas
-réussi, aucun nœud Rust ne vote.
+**Le rejeu du mainnet, 13 décembre 2026.** Lancé sur le validateur de Paris, qui a
+continué de tourner : Rust a rejoué les blocs 1 à 328 567 depuis le genesis, soit chaque
+certificat de finalité, chaque vote, chaque signature, chaque ticket de minage (puzzle de
+16 Mio), chaque règle, et retrouvé la racine d'état de chaque en-tête. 1 138 transactions,
+352 secondes sur un cœur (environ 930 blocs par seconde), aucun écart.
+
+| | Rejoué par Rust | Affiché par l'explorateur du mainnet |
+| --- | --- | --- |
+| Empreinte du réseau | `0568fed9…8ff16bcd` | `0568fed9…8ff16bcd` |
+| Bloc 328 567 | `8096a60b…eafb332a` | `8096a60b…eafb332a` |
+| Racine d'état | `c55a537f…3bfbf4e1` | `c55a537f…3bfbf4e1` |
+
+C'était la preuve attendue de l'étape 4. Elle dit que Rust applique les mêmes règles que
+Python sur tout ce que le mainnet a vécu jusqu'ici ; elle ne dit rien de ce qu'il n'a pas
+encore vécu (les contrats, la version 2 du minage), que seules les chaînes d'essai
+couvrent. Un nœud Rust ne vote toujours pas : il lui manque le réseau et le
+consensus (étape 5), et il commencera par observer.
 
 `outil genese <genesis.json>` lit le fichier genesis d'un nœud Python et affiche
 l'empreinte du réseau et ses règles : pour le mainnet, l'empreinte doit être
