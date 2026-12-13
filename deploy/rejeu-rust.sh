@@ -48,8 +48,11 @@ if [ -z "${REJEU_TRAVAIL:-}" ]; then
     rm -rf "$TOOL/code"
     mkdir "$TOOL/code"
     git -C "$CODE" archive FETCH_HEAD rust deploy/rejeu-rust.sh | tar -x -C "$TOOL/code"
+    # Le journal est vidé ici, avant le lancement : l'affichage qui suit le trouve toujours,
+    # et ne montre jamais la fin d'un essai précédent.
+    : > "$LOG"
     REJEU_TRAVAIL=1 REJEU_VERSION="$BRANCHE (${GOT:0:12})" REGAM_HOME="$NODE_HOME" \
-      setsid nohup bash "$TOOL/code/deploy/rejeu-rust.sh" "$BRANCHE" > "$LOG" 2>&1 < /dev/null &
+      setsid nohup bash "$TOOL/code/deploy/rejeu-rust.sh" "$BRANCHE" >> "$LOG" 2>&1 < /dev/null &
     PID=$!
     echo "$PID" > "$TOOL/pid"
   fi

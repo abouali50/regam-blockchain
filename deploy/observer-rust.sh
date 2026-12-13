@@ -62,8 +62,11 @@ if [ -z "${OBSERVATEUR_TRAVAIL:-}" ]; then
     mkdir "$TOOL/code-observateur"
     git -C "$CODE" archive FETCH_HEAD rust deploy/observer-rust.sh deploy/comparer-api-rust.py |
       tar -x -C "$TOOL/code-observateur"
+    # Le journal est vidé ici, avant le lancement : l'affichage qui suit le trouve toujours,
+    # et ne montre jamais la fin d'un essai précédent.
+    : > "$LOG"
     OBSERVATEUR_TRAVAIL=1 OBSERVATEUR_VERSION="$BRANCHE (${GOT:0:12})" REGAM_HOME="$NODE_HOME" \
-      setsid nohup bash "$TOOL/code-observateur/deploy/observer-rust.sh" "$BRANCHE" > "$LOG" 2>&1 < /dev/null &
+      setsid nohup bash "$TOOL/code-observateur/deploy/observer-rust.sh" "$BRANCHE" >> "$LOG" 2>&1 < /dev/null &
     PID=$!
     echo "$PID" > "$TOOL/pid-observateur"
   fi
