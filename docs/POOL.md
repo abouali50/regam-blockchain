@@ -209,7 +209,9 @@ bas de chaque fiche.
 
 - **Trier et chercher dans la liste.** Elle va du plus récent au plus ancien. La trier par
   durée de cadenas ou par liquidité, ou y chercher un jeton, demande d'autres index.
-- **Le bouton d'achat.** Acheter et vendre passent par le portefeuille (plus bas).
+- **Une adresse en https pour le testnet.** Le portefeuille ne s'ouvre que sur une adresse
+  sûre (https, ou la machine elle-même) : ouverte par une adresse en chiffres, la fiche se
+  lit, mais n'offre pas les boutons et le dit.
 - **D'autres langues que le français** : les textes sont regroupés dans la page pour être
   traduits.
 
@@ -339,10 +341,42 @@ La règle reste à relire, et elle est absente du mainnet.
 - **Les REGAM reçus d'une vente n'apparaissent pas dans l'historique** : c'est le contrat
   qui paie, pas une transaction. Le solde est juste ; le reçu de la vente dit combien.
 
-## Depuis le portefeuille web
+## Acheter et vendre depuis la fiche
 
-Sur un réseau qui a la règle `CALL_TOKENS`, l'onglet **Contrats** du portefeuille suffit
-pour acheter et pour vendre, sans terminal (voir `docs/REGAM-SCRIPT.md` pour l'onglet) :
+La fiche ne signe rien et ne voit jamais de clé. Quand un montant est tapé dans son devis
+et que le pool donne un prix, elle montre un bouton « Acheter » ou « Vendre » : c'est un
+lien vers le portefeuille du même nœud,
+
+```
+/portefeuille#/pool/<adresse du pool>/acheter/<RGC, plus petite unité>
+/portefeuille#/pool/<adresse du pool>/vendre/<unités du jeton>
+```
+
+Le portefeuille s'ouvre (mot de passe, ou création s'il n'y en a pas encore dans ce
+navigateur) sur un onglet « Pool ». **Le lien ne fait que choisir le pool et remplir le
+montant** : n'importe qui peut écrire un tel lien, il ne vaut donc rien par lui-même.
+
+- **Le pool est revérifié auprès du nœud** (`GET /pool/<adresse>`) : si le contrat n'est
+  pas une version reconnue du pool, le portefeuille n'offre ni champ ni bouton.
+- **Au clic, tout est relu** : le pool vend-il encore (ou rachète-t-il), le prix du moment,
+  le solde en RGC ou en jetons. Si quelque chose manque, rien n'est signé.
+- **La question avant de signer** redit le pool, ce qu'on paie, ce qu'on reçoit environ et
+  **au moins**, le jeton par son identifiant, et les alertes de la fiche s'il y en a.
+- **Le minimum est écrit dans la transaction** : `buy(min_out)` ou `sell(min_out)`, avec
+  le prix lu au clic moins l'écart accepté (1 % par défaut ; 0,5 %, 3 % ou 5 % au choix).
+  Si le prix a bougé davantage quand la transaction passe, le contrat refuse : rien n'est
+  échangé, les RGC ou les jetons restent à leur propriétaire, seuls les frais sont payés.
+- **La vente joint les jetons à l'appel** (règle `CALL_TOKENS`) : une seule transaction.
+- Le gas autorisé est de 150 000 (un achat en utilise 62 000 à 92 000, une vente 72 000 à
+  87 000) ; seul le gas utilisé est payé.
+
+Les deux fonctions sont appelées par leur sélecteur, calculé depuis leur signature
+(`regam/wallet_page.py`) ; un test vérifie que ce sont ceux du fichier publié.
+
+## Depuis l'onglet « Contrats » du portefeuille
+
+Sur un réseau qui a la règle `CALL_TOKENS`, l'onglet **Contrats** du portefeuille permet
+aussi d'acheter et de vendre à la main (voir `docs/REGAM-SCRIPT.md` pour l'onglet) :
 
 - **acheter** : fonction `buy`, avec les REGAM envoyés ;
 - **vendre** : fonction `sell`. Elle montre deux champs de plus, l'identifiant du jeton et
@@ -374,6 +408,11 @@ nomment ces transactions : « Appel de contrat » et « Appel de contrat avec je
   quatre validateurs : la liste, un jeton au nom hostile (du HTML, un caractère qui inverse
   la lecture) affiché comme du texte, le contrat qui imite le pool, la mise à jour seule
   après un achat, les en-têtes de sécurité.
+- `tests/test_acheter_pool.py` : acheter et vendre depuis la fiche, dans un vrai navigateur
+  sur un réseau local : le lien de la fiche, la création du portefeuille, l'achat, un prix
+  qui bouge entre le devis et la transaction (le contrat refuse, tout reste), la vente d'un
+  jeton à deux décimales, les refus avant signature (solde, jetons, pool qui ne vend plus),
+  un lien vers un contrat qui imite le pool, un lien mal écrit, une adresse sans https.
 - `tests/test_liste_pools.py` : l'index des pools (16 tests) sur un vrai réseau en mémoire
   et sur une base SQLite : seuls les pools y entrent, les quatre validateurs ont le même,
   lecture par pages, base remplie avant l'index complétée au démarrage, aucun bloc relu
