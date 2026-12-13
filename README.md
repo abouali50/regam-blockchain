@@ -12,6 +12,18 @@ manque avant un mainnet.
 
 Auteur : Aziz Mernissi
 
+## Contact et devenir validateur
+
+Le code est public : tout le monde peut faire tourner un nœud, miner des RGC et, avec au moins
+1 000 RGC en dépôt, devenir validateur. Les RGC s'obtiennent **en minant**, avec le
+[mineur](docs/GUIDE-MINEUR.md) ou l'onglet « Miner » du portefeuille web
+(blockchain.pay212.online).
+
+**Programme des premiers validateurs : candidatures ouvertes jusqu'au 30 juin 2027.**
+Pour recevoir l'invitation du réseau et être accompagné, écrire à
+**contact@pay212.online** en indiquant le pays et l'hébergeur du serveur. La marche à
+suivre est dans le [guide du validateur](docs/GUIDE-VALIDATEUR.md).
+
 ## Les règles en bref
 
 | Paramètre | Valeur |

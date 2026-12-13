@@ -12,11 +12,18 @@ que plus des deux tiers des voix sont en ligne.
   Ubuntu 24.04, le port **26600/tcp** ouvert. Un hébergeur et un pays différents de ceux des
   validateurs existants rendent la chaîne plus robuste.
 - **10 000 RGC** pour avoir 10 voix (une voix par tranche de 1 000 RGC, 1 000 au minimum).
-- **L'accès au code** et **l'invitation du réseau**, donnés par l'équipe REGAM.
+- **L'invitation du réseau**, envoyée par l'équipe REGAM sur demande à
+  **contact@pay212.online** (programme des premiers validateurs : candidatures jusqu'au
+  30 juin 2027). Le code est public sur GitHub.
 
 ## Installation (une commande à la fois, en root)
 
-1. Récupérer le code dans `/opt/regam` (accès fourni par l'équipe REGAM).
+1. Récupérer le code dans `/opt/regam` :
+
+   ```bash
+   git clone https://github.com/abouali50/regam-blockchain /opt/regam
+   ```
+
 2. Créer la clé du validateur, **sur le serveur lui-même** (elle n'en sort jamais) :
 
    ```bash
