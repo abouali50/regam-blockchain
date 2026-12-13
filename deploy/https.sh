@@ -13,7 +13,9 @@ CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA_DIR="${REGAM_DATA:-/var/lib/regam}"
 DOMAIN="${1:-}"
 CADDYFILE=/etc/caddy/Caddyfile
-EXTRAIT=/etc/caddy/regam.caddy
+# Le site du mainnet. Un autre reseau du meme serveur (le testnet RSVM,
+# deploy/testnet-rsvm-https.sh) donne son propre fichier pour ne pas remplacer celui-ci.
+EXTRAIT="${REGAM_CADDY_EXTRAIT:-/etc/caddy/regam.caddy}"
 
 step() { printf '\n== %s\n' "$*"; }
 die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }

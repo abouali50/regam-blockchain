@@ -470,6 +470,30 @@ Relancer le script après un `git pull` met le code à jour en gardant la chaîn
 n'a pas la racine des reçus dans ses en-têtes : le script le détecte, ne touche à rien, et
 demande de relancer avec `RSVM_RESET=1`.
 
+**Le testnet en HTTPS.** Un portefeuille ne s'ouvre que sur une adresse sûre (https) :
+ouvert par son adresse en chiffres, le testnet montre ses pages mais ne laisse ni acheter
+ni vendre. `deploy/testnet-rsvm-https.sh <nom>` lui donne un nom et un certificat, comme
+`deploy/passerelle.sh` pour le mainnet :
+
+```
+bash /opt/regam-rsvm/deploy/testnet-rsvm-https.sh testnet.exemple.com
+```
+
+- une **passerelle publique du testnet** : un nœud observateur sans clé
+  (`/var/lib/regam-rsvm-public`, service `rsvm-public`, ports 27620 et 27621) qui sert
+  l'explorateur, le portefeuille et les pools, et accepte les transactions déjà signées
+  avec les limites d'une passerelle. Les quatre validateurs d'essai restent derrière ;
+- le nom et le certificat par le Caddy du serveur, dans un fichier à part
+  (`/etc/caddy/regam-rsvm.caddy`). Le site du mainnet (`/etc/caddy/regam.caddy`) n'est
+  pas modifié, et son nom est refusé pour le testnet ;
+- `deploy/testnet-rsvm.sh` relance ensuite la passerelle à chaque mise à jour, et la
+  recrée sur la nouvelle chaîne après un `RSVM_RESET=1`.
+
+Le nom doit d'abord pointer vers le serveur (enregistrement DNS de type A) ; le script le
+vérifie et dit quoi ajouter sinon. Le déroulement complet (installation, HTTPS, mise à
+jour, remise à zéro) a été répété avec de faux systemd, Caddy et DNS ; il n'a pas encore
+tourné sur un vrai serveur.
+
 API : `GET /pool/list`, `GET /pool/<adresse>` et ses devis (les pools avec cadenas, `docs/POOL.md`),
 `GET /contract/<adresse>`, `GET /contract/<adresse>/code`,
 `GET /contract/<adresse>/storage/<clé>`, `GET /receipt/<hash>`,
