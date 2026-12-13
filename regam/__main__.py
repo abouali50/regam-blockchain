@@ -1434,6 +1434,46 @@ def script_compile(source: str, out: str | None) -> None:
         print(f"pour le portefeuille web (onglet Contrats) : {base}.contrat.json")
 
 
+def recovery_prepare(rpc: str, epochs: int, absents: str) -> None:
+    """Help the operators of a stopped chain write its restart (docs/RELANCE.md): the
+    stuck height, the committee, and the entry to put in regam/upgrades.py for the
+    members they name as gone for good. Reads only; changes nothing."""
+    status = _rpc(rpc, "/status")
+    height = status["height"]
+    members = _rpc(rpc, "/validators")["validators"]
+    total = sum(m["votes"] for m in members)
+    print(f"réseau {status['chain_id']}, genèse {status['genesis_hash']}")
+    print(f"dernier bloc final : {height} ; bloc bloqué : {height + 1}")
+    print(f"comité : {len(members)} membre(s), {total} voix")
+    for m in members:
+        print(f"  {m['address']}  {m['votes']} voix")
+    if not absents:
+        print("\nIndique les membres perdus pour de bon : --absents RG… RG… (séparés par des espaces).")
+        return
+    by = {m["address"]: m for m in members}
+    gone = []
+    for a in absents.split():
+        if a not in by:
+            raise SystemExit(f"{a} n'est pas dans le comité")
+        gone.append(by[a])
+    gone_votes = sum(m["votes"] for m in gone)
+    if gone_votes >= total:
+        raise SystemExit("on ne peut pas écarter tout le comité")
+    if gone_votes * 3 < total:
+        print(f"\nATTENTION : les absents ont {gone_votes} voix sur {total}, moins d'un tiers : "
+              "la chaîne ne devrait pas être bloquée par eux. Cherche d'abord une panne de réseau "
+              "ou d'horloge.")
+    print("\nAvant tout : essaie de faire revenir ces validateurs (redémarrer le serveur, le service).")
+    print("Si leur perte est définitive, l'entrée à ajouter dans regam/upgrades.py, RECOVERIES :\n")
+    print(f'    "{status["genesis_hash"]}": (')
+    print(f"        ({height + 1}, (")
+    for m in gone:
+        print(f'            ("{parse_address(m["address"]).hex()}", {epochs}),   # {m["address"][:14]}…')
+    print("        )),\n    ),")
+    print(f"\n(chaque absent est mis à l'écart {epochs} époques, soit environ {epochs // 24} jour(s) ; "
+          f"son dépôt n'est pas touché ; il reste {total - gone_votes} voix sur {total})")
+
+
 def rsvm_assemble(source: str, out: str | None) -> None:
     from .rsvm import listing
     code = _read_code(source)
@@ -1952,6 +1992,10 @@ def main() -> None:
     ccall.add_argument("--params", default="", help="avec --script : les valeurs, séparées par des espaces")
     ccall.add_argument("--amount", default="", help="REGAM envoyés avec l'appel")
     ccall.add_argument("--gas", type=int, default=200_000, help="gas autorisé (au plus 2 000 000)")
+    rl = sub.add_parser("relance-preparer", help="chaîne bloquée : prépare la relance décidée par les opérateurs (docs/RELANCE.md)")
+    rl.add_argument("--rpc", default=DEFAULT_RPC)
+    rl.add_argument("--epoques", type=int, default=720, help="mise à l'écart des absents, en époques (720 : 30 jours)")
+    rl.add_argument("--absents", default="", help="les membres perdus pour de bon : RG… RG…")
     es = sub.add_parser("rsvm-essais", help="RSVM : séquestre et multisignature réels sur un réseau avec contrats")
     es.add_argument("--rpc", default=DEFAULT_RPC)
     es.add_argument("--key", required=True, help="clé qui finance les essais (ex. faucet.json du testnet)")
@@ -2055,6 +2099,8 @@ def main() -> None:
     elif args.cmd == "contract-call":
         contract_call_cmd(args.rpc, args.key, args.to, args.data, args.amount, args.gas,
                           args.script, args.fn, args.params)
+    elif args.cmd == "relance-preparer":
+        recovery_prepare(args.rpc, args.epoques, args.absents)
     elif args.cmd == "rsvm-essais":
         from .rsvm.essais import ChargeError as _EssaiError, run as _essais
         try:

@@ -17,7 +17,7 @@ from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
 from .upgrades import (CONTRACT_RECEIPTS, CONTRACTS, MANDATE_LOCK, TOKENS, activation_heights,
-                       create_fees)
+                       create_fees, recoveries)
 from . import checkpoint, nfts, tokens
 from .rsvm import contracts as rsvm
 from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
@@ -213,6 +213,9 @@ class Blockchain:
         self.genesis_hash = self.tip.hash
         self.state.activations = activation_heights(self.genesis_hash)
         self.state.create_fees = create_fees(self.genesis_hash)
+        # Restarts of a stopped chain decided by the operators (upgrades.RECOVERIES).
+        self.recoveries = recoveries(self.genesis_hash)
+        self.recovered_at: int | None = None
         self.store = store if store is not None else MemoryStore()
         self.sig_cache: set[bytes] = set()
         self.outgoing: dict[int, tuple] = {}  # height -> receipts that block sent to other shards
@@ -362,8 +365,30 @@ class Blockchain:
         return epoch_of(self.params, nxt), seed
 
     def _refresh_validators(self) -> None:
+        self._apply_recovery()
         self.validators = self.state.validator_set()
         self.pubkeys = {a: self.state.get(a).pubkey for a in self.validators}
+
+    def _apply_recovery(self) -> None:
+        """At the tip just before a listed stuck height, put the listed members aside
+        (upgrades.RECOVERIES): their votes leave the quorum, their deposit stays. Done
+        on the committed state, before that block is voted, the same way on every node
+        and on every replay; applying it twice changes nothing."""
+        plan = self.recoveries.get(self.height + 1)
+        if not plan:
+            return
+        self.drop_pending()       # a proposal executed for the stuck height is obsolete
+        if self.state._journal is not None:
+            return
+        st = self.state
+        until = max(st.epoch, epoch_of(self.params, self.height + 1))
+        remaining = {a for a in st.validator_set() if a not in {m for m, _ in plan}}
+        if not remaining:
+            return            # never empty the committee: the version is wrong, nothing is done
+        for addr, epochs in plan:
+            if addr in st.accounts and st.get(addr).barred_until < until + epochs:
+                st.mut(addr).barred_until = until + epochs
+        self.recovered_at = self.height + 1
 
     # -------------------------------------------------------------------- shards
     def outgoing_receipts(self, height: int) -> list:
