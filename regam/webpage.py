@@ -83,13 +83,22 @@ const UNIT = 1000000000n;   // 9 decimals
 const KINDS = {1: 'Transfert', 2: 'Dépôt', 3: 'Retrait de dépôt', 4: 'Ticket de minage',
   5: 'Création de jeton', 6: 'Envoi de jeton', 7: 'Émission de jeton', 8: 'Destruction de jeton',
   9: 'Fermeture d\u2019émission', 10: 'Création de collection', 11: 'Nouvelle pièce',
-  12: 'Don d\u2019une pièce', 13: 'Destruction d\u2019une pièce', 14: 'Fermeture de collection'};
-// Kinds that name a recipient, and kinds whose amount counts REGAM.
-const TO_KINDS = [1, 6, 7, 11, 12], REGAM_KINDS = [1, 2, 3];
+  12: 'Don d\u2019une pièce', 13: 'Destruction d\u2019une pièce', 14: 'Fermeture de collection',
+  15: 'Déploiement de contrat', 16: 'Appel de contrat', 17: 'Appel de contrat avec jetons'};
+// Kinds that name a recipient, kinds whose amount counts REGAM, and the contract kinds:
+// their amount is the REGAM sent to the contract, often none.
+const TO_KINDS = [1, 6, 7, 11, 12, 16, 17], REGAM_KINDS = [1, 2, 3], CONTRACT_KINDS = [15, 16, 17];
 // What a transaction moves, in words: REGAM, units of a token (its own decimals are
 // on its record, not here), or a piece of a collection.
 function moved(tx) {
   if (REGAM_KINDS.includes(tx.kind)) return amount(tx.amount) + ' RGC';
+  if (CONTRACT_KINDS.includes(tx.kind)) {
+    // What goes in with the call. What the contract pays back is in its receipt.
+    const parts = [];
+    if (BigInt(tx.amount) > 0n) parts.push(amount(tx.amount) + ' RGC');
+    if (tx.joined_token) parts.push(BigInt(tx.joined_amount).toLocaleString('fr-FR') + ' unités · jeton ' + short(tx.joined_token, 6));
+    return parts.join(' + ') || '—';
+  }
   if (tx.token) return (tx.kind === 9 ? '' : BigInt(tx.amount).toLocaleString('fr-FR') + ' unités · ') + 'jeton ' + short(tx.token, 6);
   if (tx.collection) return 'collection ' + short(tx.collection, 6) + (tx.piece ? ' · n° ' + tx.piece : '');
   return '—';

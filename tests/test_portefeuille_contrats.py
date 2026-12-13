@@ -97,3 +97,145 @@ def test_deploy_and_call_a_contract_from_the_browser(tmp_path, procs):
         assert len(dialogs) == n
         assert not errors, errors
         browser.close()
+
+
+def test_buy_from_the_pool_and_sell_back_from_the_browser(tmp_path, procs):
+    """The pool with a lock (docs/POOL.md) used from the wallet page: a purchase paid in
+    RGC, the token bought shown in the tab « Jetons », then a sale with the tokens joined
+    to the call (rule CALL_TOKENS), all signed in the browser."""
+    import re
+    import time
+    net = str(tmp_path / "net")
+    base = free_base_port(10)
+    regam("init", "--dir", net, "--base-port", str(base), "--block-time-ms", "300")
+    for i in range(1, 5):
+        start_node(procs, os.path.join(net, f"node{i}"))
+    rpc = base + 1
+    url = f"http://127.0.0.1:{rpc}"
+    wait_for(lambda: json.loads(get(rpc, "/status")[2])["height"] >= 3, timeout=60)
+    faucet = os.path.join(net, "faucet.json")
+    source = os.path.join(EXAMPLES, "pool.rsc")
+
+    def receipt(out: str) -> dict:
+        tx_hash = re.search(r"transaction ([0-9a-f]{64})", out).group(1)
+        wait_for(lambda: get(rpc, f"/receipt/{tx_hash}")[0] == 200, timeout=60)
+        return json.loads(get(rpc, f"/receipt/{tx_hash}")[2])
+
+    held = lambda who: int(json.loads(get(rpc, f"/token/{tid}/{who}")[2])["balance"]) \
+        if get(rpc, f"/token/{tid}/{who}")[0] == 200 else 0
+
+    # the creator (the faucet key) sets the pool up by the command line
+    out = regam("token-create", "--rpc", url, "--key", faucet, "--symbol", "POOL",
+                "--name", "Jeton du pool", "--supply", "1 000 000", "--decimals", "0").stdout
+    tid = re.search(r"identifiant du jeton : ([0-9a-f]{64})", out).group(1)
+    wait_for(lambda: get(rpc, f"/token/{tid}")[0] == 200, timeout=60)
+    until = int(time.time() * 1000) + 30 * 86_400_000
+    out = regam("contract-deploy", "--rpc", url, "--key", faucet, "--runtime", source,
+                "--args", f"0x{tid} {until}", "--gas", "1500000").stdout
+    pool = re.search(r"adresse du contrat : (RG[0-9a-f]+)", out).group(1)
+    assert receipt(out)["success"] is True
+    regam("token-send", "--rpc", url, "--key", faucet, "--token", tid, "--to", pool, "--amount", "100 000")
+    wait_for(lambda: held(pool) == 100_000, timeout=60)
+    assert receipt(regam("contract-call", "--rpc", url, "--key", faucet, "--to", pool, "--script", source,
+                         "--fn", "open", "--params", "100000", "--amount", "1000",
+                         "--gas", "300000").stdout)["success"] is True
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:                       # no browser on this machine
+            pytest.skip(f"Chromium absent: {e}")
+        page = browser.new_page()
+        errors, dialogs = [], []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
+        page.goto(url + "/portefeuille")
+        page.click("text=Créer un portefeuille")
+        address = page.locator("p.mono").inner_text().strip()
+        page.check("#copied")
+        page.click("text=Continuer")
+        page.fill("input >> nth=0", "mot-de-passe-solide")
+        page.fill("input >> nth=1", "mot-de-passe-solide")
+        page.click("text=Enregistrer dans ce navigateur")
+        page.wait_for_selector("text=Mon adresse")
+        regam("send", "--rpc", url, "--key", faucet, "--to", address, "--amount", "30")
+        wait_for(lambda: int(json.loads(get(rpc, f"/account/{address}")[2])["balance"]) > 0, timeout=60)
+
+        page.click("button:text-is('Contrats')")
+        page.wait_for_selector("text=Charger le texte collé")
+        page.fill("textarea", _package("pool.rsc"))
+        page.click("text=Charger le texte collé")
+        page.wait_for_selector("text=Utiliser un contrat déployé")
+        at = page.locator("input[placeholder='RG… (adresse du contrat)']")
+        at.fill(pool)
+        at.blur()
+
+        # the price, read for free; then a purchase for 10 RGC
+        block = page.locator(".fnc", has_text="quote_buy(u256)")
+        block.locator("input").first.fill("10 rgc")
+        block.locator("button:text-is('Lire')").click()
+        block.locator("text=quote_buy = 987").wait_for()
+        block = page.locator(".fnc", has_text="buy(u256)").first
+        block.locator("input").first.fill("987")
+        block.locator("input[placeholder='REGAM envoyés (RGC)']").fill("10")
+        block.locator("button:text-is('Envoyer')").click()
+        block.locator("text=Fait (gas utilisé").wait_for(timeout=90_000)
+        assert "résultat : 987" in block.inner_text()
+        assert held(address) == 987
+
+        # the tab « Jetons » shows the token bought from the contract
+        page.click("button:text-is('Jetons')")
+        page.wait_for_selector("text=POOL", timeout=30_000)
+        page.click("button:text-is('Contrats')")
+        page.wait_for_selector("text=Utiliser un contrat déployé")
+        page.locator("input[placeholder='RG… (adresse du contrat)']").fill(pool)
+
+        # selling 500 of them: the tokens are joined to the call, one transaction
+        block = page.locator(".fnc", has_text="sell(u256)").first
+        assert "accepte des jetons joints à l’appel" in block.inner_text()
+        block.locator("input").first.fill("0")
+        token_input = block.locator("input[placeholder^='identifiant du jeton']")
+        quantity = block.locator("input[placeholder^='quantité jointe']")
+        n = len(dialogs)
+        token_input.fill("pas-un-identifiant")
+        quantity.fill("500")
+        block.locator("button:text-is('Envoyer')").click()
+        block.locator("text=identifiant du jeton : 64 caractères").wait_for()
+        assert len(dialogs) == n                     # nothing was signed
+        token_input.fill(tid)
+        before = int(json.loads(get(rpc, f"/account/{address}")[2])["balance"])
+        block.locator("button:text-is('Envoyer')").click()
+        block.locator("text=Fait (gas utilisé").wait_for(timeout=90_000)
+        assert any("avec 500 POOL joints à l’appel" in m for m in dialogs)
+        assert held(address) == 487 and held(pool) == 100_000 - 487
+        gained = int(json.loads(get(rpc, f"/account/{address}")[2])["balance"]) - before
+        assert 4 * 10 ** 9 < gained < 6 * 10 ** 9     # about 5 RGC for 500 tokens
+
+        # more tokens than the wallet holds: refused before anything moves
+        quantity.fill("5000")
+        block.locator("button:text-is('Envoyer')").click()
+        block.locator("text=Refusé").wait_for(timeout=90_000)
+        assert held(address) == 487
+
+        # the history names both calls, with the contract and the REGAM sent
+        page.click("button:text-is('Historique')")
+        page.wait_for_selector("text=Appel de contrat avec jetons", timeout=30_000)
+        text = page.locator("#app").inner_text() if page.locator("#app").count() else page.inner_text("body")
+        assert "Appel de contrat avec jetons" in text and "Appel de contrat" in text
+        assert "− 10 RGC" in text and pool[:14] in text
+        assert not errors, errors
+
+        # the node says which tokens came with the call, apart from "token" and "amount"
+        rows = json.loads(get(rpc, f"/history/{address}")[2])["txs"]
+        sale = next(t for t in rows if t["kind"] == 17)
+        assert sale["joined_token"] == tid and sale["joined_amount"] == "500"
+        assert sale["token"] is None and sale["amount"] == "0" and sale["to"] == pool
+        assert all("joined_token" not in t for t in rows if t["kind"] != 17)
+
+        # and the explorer shows them in the block of the sale
+        page.goto(url + "/#/bloc/" + str(sale["height"]))
+        page.wait_for_selector("text=Appel de contrat avec jetons", timeout=30_000)
+        row = page.locator("tr", has_text="Appel de contrat avec jetons").inner_text()
+        assert "500 unités · jeton" in row and "type 17" not in row
+        assert not errors, errors
+        browser.close()

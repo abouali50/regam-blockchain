@@ -224,6 +224,8 @@ terminal :
 4. **Utiliser un contrat déployé** : chaque fonction a ses champs. Une fonction `view` se
    **lit** gratuitement, sans signature ; les autres s'**envoient** (signées, seul le gas
    utilisé est payé). Un refus du contrat s'affiche avec son message (« not owner »…).
+   Une fonction `token_payable` a deux champs de plus : l'identifiant du jeton et la
+   quantité jointe à l'appel (règle `CALL_TOKENS`, voir `docs/POOL.md`).
 
 Les valeurs s'écrivent comme en ligne de commande : `RG…`, `true`/`false`, un entier, ou un
 montant en REGAM suivi de `rgc` (`1,5 rgc`). Une valeur mal écrite est refusée avant toute

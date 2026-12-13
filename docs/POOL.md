@@ -232,9 +232,21 @@ La règle reste à relire, et elle est absente du mainnet.
   La fiche le lit dans la chaîne.
 - **Des jetons envoyés au pool par un simple envoi vont au créateur** au retrait, pas à
   celui qui les a envoyés. Pour vendre, on joint ses jetons à l'appel de `sell`.
-- **Le portefeuille web ne sait pas encore joindre des jetons à un appel** : la vente se
-  fait par la ligne de commande pour l'instant. Et la liste des jetons d'une adresse ne
-  montre pas encore un jeton reçu d'un contrat (un achat au pool), bien qu'il soit détenu.
+- **Les REGAM reçus d'une vente n'apparaissent pas dans l'historique** : c'est le contrat
+  qui paie, pas une transaction. Le solde est juste ; le reçu de la vente dit combien.
+
+## Depuis le portefeuille web
+
+Sur un réseau qui a la règle `CALL_TOKENS`, l'onglet **Contrats** du portefeuille suffit
+pour acheter et pour vendre, sans terminal (voir `docs/REGAM-SCRIPT.md` pour l'onglet) :
+
+- **acheter** : fonction `buy`, avec les REGAM envoyés ;
+- **vendre** : fonction `sell`. Elle montre deux champs de plus, l'identifiant du jeton et
+  la quantité jointe. Les jetons partent avec l'appel, dans une seule transaction, et
+  reviennent si l'appel échoue. La question de confirmation redit le jeton et la quantité.
+
+Le jeton acheté au pool apparaît dans l'onglet **Jetons**. L'historique et l'explorateur
+nomment ces transactions : « Appel de contrat » et « Appel de contrat avec jetons ».
 
 ## Tests
 
@@ -246,4 +258,7 @@ La règle reste à relire, et elle est absente du mainnet.
   tests.
 - `tests/test_pool_reseau.py` : le parcours complet, vente comprise, sur un vrai réseau
   local de quatre validateurs, par la ligne de commande.
-- `tests/test_jetons_joints.py` : la règle `CALL_TOKENS` elle-même (33 tests).
+- `tests/test_jetons_joints.py` : la règle `CALL_TOKENS` elle-même (36 tests).
+- `tests/test_portefeuille_contrats.py` : un achat puis une vente depuis le portefeuille
+  web, dans un vrai navigateur, sur un réseau local ; le jeton acheté dans l'onglet
+  « Jetons », les deux appels nommés dans l'historique et dans l'explorateur.
