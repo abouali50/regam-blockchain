@@ -12,19 +12,32 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 1 | Les bases : encodage, BLAKE2b, adresses, arbres de Merkle, signatures ML-DSA-65, transactions, blocs, votes | vecteurs produits par Python, signature Rust acceptée par Python | **fait** (`regam-core`) |
 | 2 | Le puzzle Equihash et la graine du tirage (`polw`, `beacon`) | preuves de Python vérifiées par Rust, preuves et valeurs de Rust acceptées par Python | **fait** |
 | 3 | La machine RSVM (`rsvm`) | mêmes reçus, octet pour octet, et même état que Python : contrats d'exemple, cas écrits à la main, programmes tirés au hasard | **fait** |
-| 4 | L'état et l'exécution des blocs | rejeu complet du mainnet, racine d'état identique à chaque bloc | à faire |
+| 4a | L'état et sa racine (`state`), lecture d'un point de reprise (`checkpoint`) | la racine d'état d'un bloc retrouvée depuis le point de reprise d'un nœud Python | **fait** |
+| 4b | Les règles : transactions, époques, comité, jetons, pièces | mêmes racines que Python bloc après bloc | à faire |
+| 4c | Le rejeu | rejeu complet du mainnet, racine d'état identique à chaque bloc | à faire |
 | 5 | Réseau chiffré, consensus, API | un nœud Rust observateur suit le mainnet | à faire |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
-Tant que l'étape 4 n'est pas prouvée sur tout le mainnet, aucun nœud Rust ne vote.
+Tant que l'étape 4c n'est pas prouvée sur tout le mainnet, aucun nœud Rust ne vote.
 
-## Étapes 1 à 3 : `regam-core`
+## Étapes 1 à 4a : `regam-core`
 
 ```bash
 cd rust && cargo test --release          # contre les vecteurs du dépôt
 python3 rust/vecteurs.py                 # refaire les vecteurs depuis le code Python
 python3 rust/vecteurs_rsvm.py            # refaire les scénarios de la machine RSVM
 python3 -m pytest tests/test_rust.py     # vecteurs neufs + signature Rust vérifiée par Python
+```
+
+### L'état
+
+`outil racine <reprise.ckpt>` lit le point de reprise qu'un validateur Python écrit toutes les
+300 blocs (`/var/lib/regam-validator/reprise.ckpt`), reconstruit l'état et affiche sa racine :
+elle doit être celle de l'en-tête du bloc, visible dans l'explorateur. Le fichier ne contient
+que l'état public de la chaîne, aucune clé privée.
+
+```bash
+cd rust && cargo run --release --example outil -- racine reprise.ckpt
 ```
 
 ### La machine RSVM
