@@ -6,6 +6,9 @@ GET /pool/<address> for the sheet of one (regam/pools.py). It is written into th
 text, never as HTML: the name of a token is chosen by whoever created it. The page is
 chosen by the part after "#": nothing for the list, #/<RG...> for a sheet.
 
+Buying and selling are not done here: the sheet only writes a link to the wallet page
+(/portefeuille), which holds the key, checks the pool again and asks before it signs.
+
 One colour has one meaning here: gold is what is under lock (the time left on the lock,
 the tokens held by the pool). Nothing else is gold.
 Author: Aziz Mernissi.
@@ -40,6 +43,7 @@ POOL_PAGE = r"""<!doctype html>
           --ok:#58d6a6; --ok-soft:#10301f; --warn:#f3b95a; --warn-soft:#3a2a0c;
           --danger:#ff958b; --danger-soft:#3c1513; --info:#c3bbd6; --info-soft:#261f38; } }
 * { box-sizing:border-box; }
+[hidden] { display:none !important; }
 html { -webkit-text-size-adjust:100%; }
 body { margin:0; background:var(--bg); color:var(--ink);
        font:17px/1.5 "Avenir Next",Avenir,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
@@ -121,8 +125,10 @@ dd .with { display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .calc label { display:block; font-size:15px; color:var(--muted); margin-bottom:6px; }
 .calc .row { align-items:center; }
 .calc input { max-width:220px; }
-.calc output { font-variant-numeric:tabular-nums; font-weight:600; }
+.calc output { font-variant-numeric:tabular-nums; font-weight:600; flex:1; }
 .calc output.muted { font-weight:400; }
+.go { display:inline-block; padding:11px 20px; border-radius:10px; background:var(--violet); color:var(--bg);
+      font-weight:600; font-size:16px; text-decoration:none; white-space:nowrap; }
 
 .share { display:flex; height:16px; border-radius:8px; overflow:hidden; background:var(--line); margin:6px 0 12px; }
 .share i { display:block; height:100%; min-width:2px; }
@@ -403,9 +409,15 @@ function makeCalc(addr) {
   const sell = el('input', {id: 'sell', inputmode: 'decimal', placeholder: 'ex. 500', autocomplete: 'off'});
   const got = el('output', {id: 'got', for: 'pay'}), back = el('output', {id: 'back', for: 'sell'});
   const sellLabel = el('label', {for: 'sell'}, 'Je vends');
+  // The buttons are links to the wallet page, which holds the key: this page never sees
+  // it. A link appears with a price, and carries the pool and the amount, nothing else.
+  // A wallet only opens on a secure address (https): elsewhere no button is offered.
+  const buy = el('a', {class: 'go', id: 'buy', hidden: ''}, 'Acheter'), sold = el('a', {class: 'go', id: 'sell-go', hidden: ''}, 'Vendre');
+  const links = {buy, sell: sold};
   const say = (out, text, quiet) => { out.textContent = text; out.className = quiet ? 'muted' : ''; };
   async function ask(side, input, out) {
     const mine = ++turn, s = sheet;
+    links[side].hidden = true;
     if (!input.value.trim()) return say(out, '', true);
     const decimals = side === 'buy' ? 9 : (s.token.known ? s.token.decimals : 0);
     const amount = parseDec(input.value, decimals);
@@ -418,14 +430,18 @@ function makeCalc(addr) {
       if (mine !== turn) return;
       if (q.out === '0') return say(out, 'Montant trop petit pour ce pool.', true);
       say(out, 'Tu reçois ' + (side === 'buy' ? units(s, q.out) + ' ' + symbolOf(s) : rgc(q.out)));
+      if (window.isSecureContext && s.token.known) {
+        links[side].href = '/portefeuille#/pool/' + addr + '/' + (side === 'buy' ? 'acheter' : 'vendre') + '/' + amount;
+        links[side].hidden = false;
+      }
     } catch (e) { if (mine === turn) say(out, 'Devis indisponible : ' + e.message, true); }
   }
   const later = () => { clearTimeout(wait); wait = setTimeout(refresh, 250); };
   function refresh() { ask('buy', pay, got).then(() => ask('sell', sell, back)); }
   pay.addEventListener('input', later); sell.addEventListener('input', later);
   const node = el('div', {class: 'calc'},
-    el('div', {}, el('label', {for: 'pay'}, 'Je paie, en RGC'), el('div', {class: 'row'}, pay, got)),
-    el('div', {}, sellLabel, el('div', {class: 'row'}, sell, back)),
+    el('div', {}, el('label', {for: 'pay'}, 'Je paie, en RGC'), el('div', {class: 'row'}, pay, got, buy)),
+    el('div', {}, sellLabel, el('div', {class: 'row'}, sell, back, sold)),
     el('p', {class: 'small muted'}, 'Le prix bouge à chaque achat et à chaque vente. Le nombre exact est fixé au moment où la transaction passe.'));
   return {node, update(s) { sheet = s; sellLabel.textContent = 'Je vends, en ' + symbolOf(s); refresh(); }};
 }
@@ -493,8 +509,11 @@ function drawSheet(addr, s) {
   const cursor = typing ? typing.selectionStart : 0;
   const price = el('section', {}, el('h2', {}, 'Liquidité et prix'), pricePart(s), calc.node);
   const how = el('section', {}, el('h2', {}, 'Acheter ou vendre'),
-    el('p', {}, 'Pour l’instant, l’achat et la vente se font depuis le ', el('a', {href: '/portefeuille'}, 'portefeuille'),
-       ', onglet « Contrats », avec l’adresse de ce pool. Le bouton d’achat arrivera sur cette page.'));
+    window.isSecureContext
+      ? el('p', {id: 'how'}, 'Tape un montant plus haut : le bouton « Acheter » ou « Vendre » apparaît avec le prix. Tu confirmes ensuite dans ton ',
+           el('a', {href: '/portefeuille'}, 'portefeuille'), '. Ta clé n’en sort pas, et cette page ne la voit jamais.')
+      : el('p', {class: 'note', id: 'insecure'}, 'Pour acheter ou vendre, il faut ouvrir cette page par une adresse en https : ' +
+           'à cette adresse-ci, le portefeuille ne peut pas s’ouvrir. La fiche, elle, se lit normalement.'));
   v.replaceChildren(whoPart(s), lockPart(s), signalsPart(s), price, tokenPart(s), activityPart(s), how, limitsPart(s));
   if (typing) { typing.focus(); try { typing.setSelectionRange(cursor, cursor); } catch (e) { /* not a text field */ } }
   calc.update(s);

@@ -13,6 +13,7 @@ import functools
 import os
 
 from .logo import LOGO_DATA_URI
+from .rsvm.script import selector_of
 
 WALLET_HEADERS = (
     "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; "
@@ -20,6 +21,11 @@ WALLET_HEADERS = (
     "form-action 'none'; frame-ancestors 'none'\r\n"
     "X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\n"
 )
+
+# The two functions of the pool with a lock the wallet calls by itself (docs/POOL.md):
+# their selectors, as REGAM Script computes them from the signatures.
+POOL_BUY = selector_of("buy(u256)").to_bytes(4, "big").hex()
+POOL_SELL = selector_of("sell(u256)").to_bytes(4, "big").hex()
 
 _PAGE = r"""<!doctype html>
 <html lang="fr">
@@ -73,6 +79,7 @@ input[type=checkbox] { width:auto; margin-right:8px; vertical-align:middle; }
 .check { display:flex; gap:10px; align-items:flex-start; margin-top:12px; font-size:14px; }
 .check input { width:auto; margin-top:4px; }
 .fn { border-top:1px solid var(--line); margin-top:14px; padding-top:10px; }
+select { font:inherit; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
 textarea { min-height:90px; font-family:ui-monospace,Menlo,monospace; font-size:12px; }
 </style>
 </head>
@@ -346,6 +353,7 @@ function lockScreen() {
   pw.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   screen(el('div', {class: 'card'},
     el('h2', {}, 'Portefeuille verrouillé'),
+    poolLink() ? el('p', {class: 'muted', id: 'pool-next'}, 'Ouvre ton portefeuille pour continuer vers le pool.') : '',
     el('p', {class: 'mono'}, s.address),
     el('label', {}, 'Mot de passe'), pw, box,
     el('button', {on: {click: go}}, 'Ouvrir'),
@@ -373,6 +381,7 @@ function home() {
   const panel = el('div');
   const tabs = el('div', {class: 'tabs'});
   const views = {'Envoyer': sendView, 'Historique': historyView, 'Dépôt': stakeView, 'Miner': mineView, 'Ma clé': keyView};
+  const want = poolLink();               // arrived from the sheet of a pool (/pools)
   // Native tokens and unique pieces: the tab appears once the network has them.
   api('/status').then(s => {
     if (s.tokens && !views['Jetons']) {
@@ -385,6 +394,11 @@ function home() {
       views['Contrats'] = contractsView;
       const b = el('button', {on: {click: () => show('Contrats')}}, 'Contrats');
       tabs.insertBefore(b, tabs.children[3] || null);
+    }
+    if (want && s.contracts && !views['Pool']) {
+      views['Pool'] = () => poolView(want);
+      tabs.append(el('button', {on: {click: () => show('Pool')}}, 'Pool'));
+      show('Pool');
     }
   }).catch(() => {});
   const show = name => {
@@ -973,6 +987,145 @@ function contractsView() {
     file, paste, el('button', {class: 'light', on: {click: () => load(paste.value)}}, 'Charger le texte collé'), box, out);
 }
 
+// ------------------------------------------ a pool with a lock: buy from it, sell to it
+// Reached from the sheet of a pool (/pools): #/pool/<address>/acheter|vendre[/<amount>].
+// The link only chooses the pool and fills the form: anybody can write such a link. The
+// pool is therefore checked with the node (code recognised, or nothing is offered), the
+// price is asked again when the button is pressed, and nothing is signed before the same
+// question as for any transaction. The least accepted in return is written in the
+// transaction itself: if the price moved further, the contract refuses and gives back.
+const POOL_BUY = '__POOL_BUY__', POOL_SELL = '__POOL_SELL__', POOL_GAS = 150000;
+const POOL_WHY = {
+  'price moved: less than the minimum asked': 'Le prix a bougé de plus que l’écart accepté.',
+  'lock ended: buying is closed': 'Le cadenas est terminé : ce pool ne vend plus.',
+  'pool not open': 'Ce pool n’est pas ouvert.', 'pool closed': 'Ce pool est fermé.',
+  'amount too small': 'Montant trop petit pour ce pool.', 'wrong token': 'Ce n’est pas le jeton de ce pool.',
+};
+function cleanName(text, most) {       // a name chosen by a stranger: no hidden or reversing character
+  const t = String(text).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').trim();
+  return t.length > most ? t.slice(0, most) + '…' : t;
+}
+function lasting(ms) {
+  const d = Math.floor(ms / 86400000), h = Math.floor(ms / 3600000), m = Math.max(Math.floor(ms / 60000), 1);
+  return d >= 2 ? d.toLocaleString('fr-FR') + ' jours' : h >= 2 ? h + ' heures' : m + (m > 1 ? ' minutes' : ' minute');
+}
+function poolLink() {
+  const m = location.hash.match(/^#\/pool\/(RG[0-9a-f]{72})\/(acheter|vendre)(?:\/(\d{1,20}))?$/);
+  return m ? {address: m[1], side: m[2] === 'acheter' ? 'buy' : 'sell', amount: m[3] || ''} : null;
+}
+function poolView(want) {
+  const title = () => el('h2', {}, 'Pool avec cadenas');
+  const root = el('div', {id: 'pool'}, title(), el('p', {class: 'muted'}, 'lecture de la chaîne…'));
+  const refuse = text => root.replaceChildren(title(), el('div', {class: 'msg bad', id: 'pool-refused'}, text));
+  api('/pool/' + want.address).then(s => {
+    if (!s.recognized || !s.token || !s.token.known)
+      return refuse('Ce contrat n’est pas un pool reconnu. Rien ne sera signé pour lui.');
+    poolForm(root, title(), want, s);
+  }).catch(e => refuse(e.refused ? 'Aucun pool à cette adresse sur ce réseau.' : 'Le nœud ne répond pas : ' + e.message));
+  return root;
+}
+function poolForm(root, title, want, s) {
+  const t = s.token, sym = t.symbol, to = parseAddress(want.address);
+  const where = want.address.slice(0, 10) + '…' + want.address.slice(-6), ident = t.id.slice(0, 10) + '…' + t.id.slice(-6);
+  const alerts = s.signals.filter(g => g.level === 'danger').length;
+  const lock = s.state !== 'open' ? (s.state === 'created' ? 'Ce pool n’est pas encore ouvert.' : 'Ce pool est fermé.')
+    : s.lock.locked ? 'Liquidité sous cadenas encore ' + lasting(s.lock.remaining_ms) + '.' : 'Le cadenas est terminé : ce pool ne vend plus, il rachète encore.';
+  let side = want.side, turn = 0, wait = null;
+  const field = el('input', {id: 'pool-amount', inputmode: 'decimal', autocomplete: 'off'});
+  const label = el('label', {for: 'pool-amount'}), held = el('p', {class: 'muted', id: 'pool-held'});
+  const quote = el('p', {id: 'pool-quote'}), box = el('div'), go = el('button', {id: 'pool-go'});
+  const tol = el('select', {id: 'pool-tol'}, ...[[50, '0,5 %'], [100, '1 %'], [300, '3 %'], [500, '5 %']].map(
+    ([bp, text]) => { const o = el('option', {value: String(bp)}, text); if (bp === 100) o.selected = true; return o; }));
+  const tabBuy = el('button', {id: 'pool-buy', on: {click: () => mode('buy')}}, 'J’achète');
+  const tabSell = el('button', {id: 'pool-sell', on: {click: () => mode('sell')}}, 'Je vends');
+  const least = q => { const v = q * BigInt(10000 - parseInt(tol.value, 10)) / 10000n; return v > 0n ? v : 1n; };
+  const read = () => side === 'buy' ? parseAmount(field.value) : parseTokenAmount(field.value, t.decimals);
+  const shown = (v, s2) => s2 === 'buy' ? tokenAmount(v, t.decimals) + ' ' + sym : amount(v) + ' RGC';
+  async function price() {               // what the pool would give now, shown as it is typed
+    const mine = ++turn;
+    quote.textContent = '';
+    if (!field.value.trim()) return;
+    let v; try { v = read(); } catch (e) { quote.textContent = e.message; return; }
+    try {
+      const q = BigInt((await api('/pool/' + want.address + '/' + side + '/' + v)).out);
+      if (mine !== turn) return;
+      quote.textContent = q > 0n ? 'Tu reçois environ ' + shown(q, side) + ', au moins ' + shown(least(q), side) + '.'
+        : (side === 'buy' ? 'Ce pool ne vend pas en ce moment, ou le montant est trop petit.' : 'Ce pool ne rachète pas en ce moment, ou le montant est trop petit.');
+    } catch (e) { if (mine === turn) quote.textContent = 'Devis indisponible : ' + e.message; }
+  }
+  async function holding() {
+    try { held.textContent = 'Tu détiens ' + tokenAmount((await api('/token/' + t.id + '/' + wallet.address)).balance, t.decimals) + ' ' + sym + '.'; }
+    catch (e) { held.textContent = ''; }
+  }
+  function mode(next) {
+    side = next;
+    tabBuy.className = side === 'buy' ? '' : 'light'; tabSell.className = side === 'sell' ? '' : 'light';
+    label.textContent = side === 'buy' ? 'Je paie, en RGC' : 'Je vends, en ' + sym;
+    go.textContent = side === 'buy' ? 'Acheter' : 'Vendre';
+    box.textContent = ''; box.className = '';
+    price(); holding();
+  }
+  async function trade() {
+    try {
+      const v = read();
+      if (v >= 1n << 64n) throw new Error('montant trop grand');
+      // Asked again now: the pool may have changed since the page was drawn.
+      const now = await api('/pool/' + want.address);
+      if (!now.recognized) throw new Error('ce contrat n’est pas un pool reconnu, rien n’est signé');
+      if (side === 'buy' ? !now.buying : !now.selling)
+        throw new Error((side === 'buy' ? 'ce pool ne vend pas' : 'ce pool ne rachète pas') + ' en ce moment, rien n’est signé');
+      const q = BigInt((await api('/pool/' + want.address + '/' + side + '/' + v)).out);
+      if (q <= 0n) throw new Error('montant trop petit pour ce pool, rien n’est signé');
+      const min = least(q);
+      if (side === 'buy') {
+        const acc = await api('/account/' + wallet.address);
+        if (BigInt(acc.spendable) < v) throw new Error('solde insuffisant : ' + amount(acc.spendable, 4) + ' RGC disponibles, rien n’est signé');
+      } else {
+        const mine = BigInt((await api('/token/' + t.id + '/' + wallet.address)).balance);
+        if (mine < v) throw new Error('tu ne détiens que ' + tokenAmount(mine, t.decimals) + ' ' + sym + ', rien n’est signé');
+      }
+      const text = (side === 'buy' ? 'Acheter au pool ' : 'Vendre au pool ') + where + '\n\n' +
+        (side === 'buy' ? 'Je paie ' + amount(v) + ' RGC' : 'Je vends ' + tokenAmount(v, t.decimals) + ' ' + sym) +
+        '\nJe reçois environ ' + shown(q, side) + ', au moins ' + shown(min, side) +
+        '\n(jeton ' + sym + ' ' + ident + ')' +
+        (alerts ? '\n\nAttention : la fiche de ce pool signale ' + (alerts > 1 ? alerts + ' alertes.' : 'une alerte.') : '') + '\n\nConfirmer ?';
+      const r = side === 'buy'
+        ? await contractTx(box, go, text, KINDS.CONTRACT_CALL, to, v, concat(unhex(POOL_BUY), be(min, 32)), POOL_GAS)
+        : await contractTx(box, go, text, KINDS.CONTRACT_CALL_TOKEN, to, 0n,
+                           concat(unhex(t.id), be(v, 8), unhex(POOL_SELL), be(min, 32)), POOL_GAS);
+      if (!r) return;
+      if (!r.rec.success) {
+        const why = refusal(r.rec);
+        say(box, 'Rien n’a été échangé. ' + (POOL_WHY[why] || why) + ' ' +
+            (side === 'buy' ? 'Tes RGC te restent' : 'Tes jetons te restent') + ', seuls les frais sont payés.', false);
+      } else {
+        const got = r.rec.output ? BigInt('0x' + r.rec.output) : 0n;
+        say(box, side === 'buy' ? 'Acheté : ' + shown(got, 'buy') + ' reçus pour ' + amount(v) + ' RGC.'
+                                : 'Vendu : ' + tokenAmount(v, t.decimals) + ' ' + sym + ' contre ' + amount(got) + ' RGC.', true);
+      }
+      price(); holding();
+    } catch (e) { say(box, e.message, false); }
+  }
+  go.addEventListener('click', trade);
+  field.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(price, 250); });
+  tol.addEventListener('change', price);
+  if (want.amount) {
+    try { field.value = want.side === 'buy' ? amount(want.amount) : tokenAmount(want.amount, t.decimals); } catch (e) { /* the form stays empty */ }
+  }
+  root.replaceChildren(title,
+    el('p', {id: 'pool-token'}, el('b', {}, sym), ' ', el('span', {class: 'muted'}, cleanName(t.name, 60))),
+    el('p', {class: 'muted'}, 'Contrat reconnu : ' + s.version + '. ' + lock),
+    alerts ? el('div', {class: 'msg bad', id: 'pool-alerts'}, 'La fiche de ce pool signale ' + (alerts > 1 ? alerts + ' alertes' : 'une alerte') + '. Relis-la avant d’acheter.') : '',
+    el('p', {}, el('a', {href: '/pools#/' + want.address}, 'Voir la fiche du pool')),
+    el('div', {class: 'row'}, tabBuy, tabSell),
+    label, field, held,
+    el('label', {for: 'pool-tol'}, 'Écart de prix accepté'), tol,
+    quote, box, go,
+    el('p', {class: 'muted', style: 'margin-top:14px'}, 'Si le prix bouge de plus que cet écart avant que ta transaction passe, ' +
+       'rien n’est échangé : tout te reste, seuls les frais sont payés.'));
+  mode(side);
+}
+
 function keyView() {
   const pw = el('input', {type: 'password', autocomplete: 'current-password'});
   const out = el('div'), box = el('div');
@@ -993,6 +1146,8 @@ function keyView() {
     el('button', {class: 'danger', on: {click: forget}}, 'Retirer ce portefeuille du navigateur'));
 }
 
+// A link to another pool followed while the wallet is open: the page is drawn again for it.
+window.addEventListener('hashchange', () => { if (wallet && !expired()) home(); });
 if (!window.crypto || !crypto.subtle) screen(el('div', {class: 'card'}, 'Ce navigateur ne permet pas un portefeuille sûr (il faut une page en HTTPS).'));
 else if (stored()) lockScreen(); else welcome();
 </script>
@@ -1008,4 +1163,6 @@ def wallet_page(chain_id: int = 7342) -> str:
     with open(os.path.join(os.path.dirname(__file__), "vendor", "regam_pq.js"),
               encoding="utf-8") as f:
         return (_PAGE.replace("__LOGO__", LOGO_DATA_URI)
-                .replace("__CHAIN_ID__", str(int(chain_id))).replace("__PQ__", f.read()))
+                .replace("__CHAIN_ID__", str(int(chain_id)))
+                .replace("__POOL_BUY__", POOL_BUY).replace("__POOL_SELL__", POOL_SELL)
+                .replace("__PQ__", f.read()))

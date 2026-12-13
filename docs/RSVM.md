@@ -344,7 +344,9 @@ nœud, pour les pages.
   transaction `CONTRACT_CALL_TOKEN`. Elle refuse de signer sur un réseau sans la règle.
 - **Pools avec cadenas** : `GET /pools` (la page), `GET /pool/list` (la liste, d'après un
   index des pools tenu par le nœud) et `GET /pool/<adresse>` (la fiche) : contrat reconnu
-  ou non, cadenas, liquidité, jeton, signaux (`docs/POOL.md`).
+  ou non, cadenas, liquidité, jeton, signaux (`docs/POOL.md`). Les boutons « Acheter » et
+  « Vendre » de la fiche sont des liens vers le portefeuille, qui revérifie le pool, écrit
+  le minimum accepté dans la transaction et demande avant de signer.
 - **Explorateur et historique** : les genres 15, 16 et 17 sont nommés (« Déploiement de
   contrat », « Appel de contrat », « Appel de contrat avec jetons »), avec le contrat
   appelé et les REGAM envoyés. Pour le genre 17, `GET /block/…` et `GET /history/…`
