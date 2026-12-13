@@ -15,7 +15,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 4a | L'état et sa racine (`state`), lecture d'un point de reprise (`checkpoint`) | la racine d'état d'un bloc retrouvée depuis le point de reprise d'un nœud Python | **fait** |
 | 4b | Les règles : transactions, époques, comité, jetons, pièces, contrats (`exec`, `chain`, `genesis`) | des chaînes entières rejouées depuis leur genesis : même racine d'état à chaque bloc ; des milliers de transactions acceptées ou refusées comme Python, avec le même motif | **fait** |
 | 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
-| 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc | **fait** en local ; essai sur le testnet de Paris puis sur le mainnet : à lancer |
+| 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
 | 5b | L'API et la file des transactions | les mêmes réponses que le nœud Python | à faire |
 | 5c | Le consensus : proposer et voter | testnet seulement | à faire |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
@@ -265,8 +265,37 @@ mainnet sans faire passer 330 000 blocs par le réseau.
   les 40 font échouer les tests, 25 par les vecteurs et les essais Rust, 15 par les essais
   en direct avec Python.
 
-Cela prouve que le nœud Rust parle le protocole sur des réseaux d'essai locaux. L'essai sur
-les serveurs reste à lancer : le testnet de Paris d'abord, le mainnet ensuite.
+### Sur les serveurs, 13 décembre 2026
+
+Le script ci-dessous, lancé sur le serveur de Paris. Les deux nœuds Python observés ont
+continué de tourner.
+
+| | Testnet RSVM | Mainnet |
+| --- | --- | --- |
+| Départ | le genesis | le point de reprise du validateur, bloc 330 900 |
+| Blocs reçus par le réseau chiffré et vérifiés | 7 457 | 313 |
+| Dont reçus en direct | 56 | 54 |
+| Dernier bloc | 7 457, `afacd47c…77d89fec` | 331 213, `03214ef2…51571483` |
+| Racine d'état | `cdcad17e…8f6c717b` | `b0c33b7a…50fadccd` |
+| Validateurs | 4 | 5 |
+| Entre l'heure d'un bloc et son arrivée, au plus | 0,1 s | 0,4 s |
+
+Dans les deux cas le dernier bloc suivi par Rust est celui de la base du nœud Python
+(comparaison faite par le script). Pour le mainnet, l'explorateur public affiche la même
+empreinte et la même racine d'état au bloc 331 213.
+
+Sur le mainnet, les blocs en direct allaient de 331 160 à 331 213 : le changement d'époque
+(dernier bloc d'une époque : 331 200) est donc tombé pendant l'observation, et des blocs
+portant des transactions aussi. Sur le testnet, où toutes les règles sont actives, les
+blocs en direct qui ont été relevés étaient vides ; ses transactions étaient dans la partie
+rattrapée.
+
+Les certificats relevés sur le mainnet portaient 4 votes (40 voix, le quorum est de 34).
+L'explorateur affiche 5 signataires pour le bloc 331 213 : il y ajoute le vote arrivé après
+la finalité, que le bloc suivant porte.
+
+Ce que cela ne dit pas : deux minutes d'observation ne sont pas des jours. Un nœud qui doit
+tenir longtemps (reconnexion, plusieurs pairs, état sur disque) reste à écrire.
 
 ### L'essayer sur un serveur
 
