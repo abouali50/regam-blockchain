@@ -118,9 +118,9 @@ class Node:
         return out[:limit]
 
     # -------------------------------------------------------------- light mining
-    def mining_job(self) -> tuple[int, bytes] | None:
-        """(epoch, puzzle seed) when this node's identity still has to mine its
-        ticket for the epoch, else None."""
+    def mining_job(self) -> tuple | None:
+        """(epoch, puzzle seed, puzzle version, hash onion) when this node's identity
+        still has to mine its ticket for the epoch, else None."""
         if self.kp is None:
             return None
         c = self.chain
@@ -130,7 +130,7 @@ class Node:
             return None
         if self.address in self.mempool.tickets:
             return None
-        return epoch, seed
+        return epoch, seed, c.puzzle_version(), c.onion_of(self.address)
 
     def make_ticket(self, epoch: int, puzzle_nonce: bytes) -> Transaction:
         p = self.chain.params
@@ -262,7 +262,7 @@ class Node:
         else:
             c.drop_pending()
             candidates = self.mempool.select(c.next_base_fee(), c.params.max_block_txs,
-                                             c.params.max_block_tickets)
+                                             c.ticket_cap(c.height + 1))
             block = c.build_block(candidates, list(self.evidence.values()), self.address, now_ms,
                                   self._select_inbound())
             pol_round, pol = -1, ()

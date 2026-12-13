@@ -16,9 +16,9 @@ from .crypto import (ALGORITHMS, EMPTY_ROOT, PUB_LEN, ZERO_ADDR, address_from_pu
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
-from .upgrades import (CONTRACT_RECEIPTS, CONTRACTS, MANDATE_LOCK, TOKENS, activation_heights,
-                       create_fees, recoveries)
-from . import checkpoint, nfts, tokens
+from .upgrades import (CONTRACT_RECEIPTS, CONTRACTS, MANDATE_LOCK, POLW2, POLW2_BLOCK_TICKETS,
+                       TOKENS, activation_heights, create_fees, recoveries)
+from . import beacon, checkpoint, nfts, polw, tokens
 from .rsvm import contracts as rsvm
 from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
                           Transaction, TxError)
@@ -364,6 +364,28 @@ class Blockchain:
             seed = self.state.committed_scalars()["epoch_seed"]
         return epoch_of(self.params, nxt), seed
 
+    def ticket_cap(self, height: int) -> int:
+        """Tickets the block at `height` may carry (upgrades.POLW2_BLOCK_TICKETS)."""
+        if self.state.rule(POLW2, height):
+            return POLW2_BLOCK_TICKETS
+        return self.params.max_block_tickets
+
+    def puzzle_version(self) -> int:
+        """The form of a ticket accepted in the next block: 1, or 2 under POLW2."""
+        return 2 if self.state.rule(POLW2, self.height + 1) else 1
+
+    def puzzle_info(self) -> dict:
+        """What a miner needs to solve the puzzle of the next block's epoch."""
+        p = self.params
+        if self.puzzle_version() == 2:
+            return {"version": 2, "algorithm": "equihash", "c": polw.eq_c(p), "k": polw.EQ_K}
+        return {"version": 1, "algorithm": "scrypt", "log_n": p.puzzle_log_n, "r": p.puzzle_r,
+                "bits": p.puzzle_bits}
+
+    def onion_of(self, address: bytes) -> tuple[int, int, bytes] | None:
+        """A miner's hash onion in the committed state (beacon.py), or None."""
+        return beacon.read_onion(self.state.committed_record(beacon.onion_key(address)))
+
     def _refresh_validators(self) -> None:
         self._apply_recovery()
         self.validators = self.state.validator_set()
@@ -539,7 +561,7 @@ class Blockchain:
             raise BlockError("block comes too early after its parent")
         if hdr.tx_count != len(block.txs) or len(block.txs) > p.max_block_txs:
             raise BlockError("bad transaction count")
-        if sum(1 for tx in block.txs if tx.kind == TICKET) > p.max_block_tickets:
+        if sum(1 for tx in block.txs if tx.kind == TICKET) > self.ticket_cap(hdr.height):
             raise BlockError("too many mining tickets in the block")
         if hdr.base_fee != self.next_base_fee():
             raise BlockError("wrong base fee")
@@ -563,9 +585,10 @@ class Blockchain:
         self.warm_sig_cache(block.txs)
         with_tokens = self.state.rule(TOKENS, hdr.height)
         with_contracts = self.state.rule(CONTRACTS, hdr.height)
+        with_polw2 = self.state.rule(POLW2, hdr.height)
         for tx in block.txs:
             try:
-                tx.check_static(p, with_tokens, with_contracts)
+                tx.check_static(p, with_tokens, with_contracts, with_polw2)
             except TxError as e:
                 raise BlockError(f"invalid transaction: {e}") from e
             if not self.verify_tx_sig(tx):
@@ -643,10 +666,11 @@ class Blockchain:
                 continue
             included_in.append(inb)
         txs, fees, tickets = [], 0, 0
+        cap = self.ticket_cap(height)
         for tx in candidates:
             if len(txs) >= p.max_block_txs:
                 break
-            if tx.kind == TICKET and tickets >= p.max_block_tickets:
+            if tx.kind == TICKET and tickets >= cap:
                 continue
             try:
                 fees += apply_tx(st, tx, base_fee, height)

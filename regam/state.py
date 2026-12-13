@@ -19,12 +19,12 @@ Receipts between two shards are numbered, so each is credited once, in order.
 """
 from __future__ import annotations
 
-from . import polw
+from . import beacon, polw
 from .codec import Writer
 from .config import block_reward, epoch_of, fee_burn, is_epoch_start
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
-from .upgrades import CONTRACTS, CREATE_FEE, MANDATE_LOCK, TOKENS, fee_at
+from .upgrades import CONTRACTS, CREATE_FEE, MANDATE_LOCK, POLW2, TOKENS, fee_at
 from . import nfts, tokens
 from .rsvm import contracts as rsvm
 from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CONTRACT_DEPLOY,
@@ -455,6 +455,13 @@ class State:
         return {a: n for a, n in zip(self.committee, self.committee_votes)
                 if self.eligible(get(a))}
 
+    def _roll_beacon(self, closed_epoch: int) -> bytes:
+        """Fold the values revealed in the epoch that just closed into the beacon."""
+        previous, mix = beacon.read_beacon(self.record(beacon.BEACON_KEY))
+        value = beacon.roll(previous, closed_epoch, mix)
+        self.set_record(beacon.BEACON_KEY, value + beacon.ZERO)
+        return value
+
     def _close_epoch(self, seed: bytes, epoch_start: int = 0) -> None:
         """Pay the miners of the epoch that just ended, then draw the committee
         of the next epoch among those of them who stood as candidates."""
@@ -497,7 +504,11 @@ class State:
                 acc.unbonding = tuple((a, r) for a, r in acc.unbonding if r > height)
         if is_epoch_start(self.params, height):
             if height > 1:
-                self._close_epoch(parent_hash, height)
+                seed = parent_hash
+                if self.rule(POLW2, height):
+                    # The draw uses the random beacon, never a block hash (beacon.py).
+                    seed = self._roll_beacon(epoch_of(self.params, height) - 1)
+                self._close_epoch(seed, height)
             self.epoch_seed = parent_hash           # unknown before the previous block is final
             self.tickets = ()
             self.candidates = ()
@@ -622,6 +633,43 @@ def verify_account_proof(root: bytes, addr: bytes, proof: dict) -> bool:
     return h(b"regam/state", cur, meta) == root
 
 
+def ticket_parts(params, tx: Transaction) -> tuple[bytes, int, bytes]:
+    """A version 2 ticket's puzzle proof, beacon mode and beacon value."""
+    proof = tx.ticket_proof
+    n = polw.proof_len(params)
+    if len(proof) != n + beacon.PART_LEN:
+        raise TxError("malformed ticket")
+    return proof[:n], proof[n], proof[n + 1:]
+
+
+def check_ticket2(state: State, tx: Transaction, sender: bytes, epoch: int,
+                  onion_raw: bytes | None = None, seed: bytes | None = None) -> None:
+    """The puzzle and the beacon part of a version 2 ticket (rule POLW2)."""
+    proof, mode, value = ticket_parts(state.params, tx)
+    if not polw.verify2(state.params, state.epoch_seed if seed is None else seed, sender, proof):
+        raise TxError("the ticket does not solve the puzzle")
+    if onion_raw is None:
+        onion_raw = state.record(beacon.onion_key(sender))
+    try:
+        beacon.check(beacon.read_onion(onion_raw), epoch, mode, value)
+    except beacon.BeaconError as e:
+        raise TxError(str(e)) from e
+
+
+def record_beacon_part(state: State, tx: Transaction, sender: bytes, epoch: int) -> None:
+    """A miner's chain moves on; a revealed value is folded into the epoch's mix."""
+    _, mode, value = ticket_parts(state.params, tx)
+    key = beacon.onion_key(sender)
+    if mode == beacon.ANCHOR:
+        state.set_record(key, beacon.write_onion(epoch, epoch, value))
+        return
+    anchor_epoch = beacon.read_onion(state.record(key))[0]
+    state.set_record(key, beacon.write_onion(anchor_epoch, epoch, value))
+    current, mix = beacon.read_beacon(state.record(beacon.BEACON_KEY))
+    mix = beacon.xor(mix, beacon.contribution(sender, epoch, value))
+    state.set_record(beacon.BEACON_KEY, current + mix)
+
+
 def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
     """Apply one transaction. All checks happen before any mutation, so a failing
     transaction leaves the state untouched. Returns the part of the fee owed to
@@ -667,7 +715,9 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
             raise TxError("this identity already has a ticket for the epoch")
         if spendable < fee:
             raise TxError("insufficient balance for fee")
-        if not polw.verify(p, state.epoch_seed, tx.sender_pub, tx.puzzle_nonce):
+        if state.rule(POLW2, height):
+            check_ticket2(state, tx, sender, epoch)
+        elif not polw.verify(p, state.epoch_seed, tx.sender_pub, tx.puzzle_nonce):
             raise TxError("the ticket does not solve the puzzle")
     elif kind in TOKEN_KINDS and state.rule(TOKENS, height):
         if shards > 1:
@@ -848,6 +898,8 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
         state.tickets += (sender,)
         if tx.ticket_candidate:
             state.candidates += (sender,)
+        if state.rule(POLW2, height):
+            record_beacon_part(state, tx, sender, epoch)
     burned = fee_burn(p, height, fee)
     state.burn(burned)
     return fee - burned

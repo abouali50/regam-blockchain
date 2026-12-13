@@ -100,13 +100,15 @@ Sans tirage, ces seuils ne dépendent d'aucun hasard : un attaquant qui détient
 ### Le minage léger (Proof of Light Work, PoLW)
 
 1. **Dépôt** : bloquer au moins 1 000 RGC (paramètre à ajuster), rendus 21 jours après la sortie.
-2. **Travail** : résoudre un puzzle à mémoire intensive (type Argon2id, 256 Mo), à difficulté fixe : environ 10 secondes sur un PC ordinaire.
+2. **Travail** : résoudre un puzzle à difficulté fixe. Version définitive proposée le 13 décembre 2026 (règle POLW2) : **Equihash** (n = 96, k = 5), environ une seconde et quelques dizaines de Mo sur un PC ordinaire, un peu plus sur un téléphone, et **quelques microsecondes** à vérifier.
 3. **Ticket** : un seul ticket par identité et par époque. Plus de matériel ne donne pas plus de tickets, donc pas de course aux ASIC.
 4. **Récompense** : une part égale du pool de l'époque pour chaque ticket valide.
 
 La difficulté ne monte pas quand le réseau grandit : c'est ce qui garde la consommation basse.
 
-Limite constatée sur le testnet : avec ce type de puzzle, vérifier un ticket demande de refaire un essai complet, soit environ 0,8 seconde et 256 Mo. Pour 100 000 tickets par époque, chaque validateur y consacrerait environ 22 cœurs de processeur en permanence. Le testnet utilise donc un puzzle plus léger (scrypt, 16 Mo : 2 à 6 secondes à résoudre, environ 45 millisecondes à vérifier) et accepte au plus 8 tickets par bloc, soit 14 400 par époque. Le choix définitif reste ouvert (chapitre 10).
+Limite constatée sur le testnet : avec un puzzle à mémoire intensive de type Argon2id ou scrypt, vérifier un ticket demande de refaire un essai complet, soit environ 0,8 seconde et 256 Mo. Pour 100 000 tickets par époque, chaque validateur y consacrerait environ 22 cœurs de processeur en permanence. Le réseau a donc d'abord utilisé un puzzle plus léger (scrypt, 16 Mo : 2 à 6 secondes à résoudre, environ 45 millisecondes à vérifier), avec au plus 8 tickets par bloc, soit 14 400 par époque.
+
+La version définitive (règle POLW2) remplace scrypt par **Equihash**, une preuve coûteuse à produire mais presque gratuite à vérifier. Le mineur remplit et trie une liste de 131 072 empreintes BLAKE2b (algorithme de Wagner) pour trouver 32 indices dont les empreintes s'annulent ; le nœud n'en recalcule que 32. Mesure du 13 décembre 2026 en Python : 0,9 seconde pour résoudre, 23 microsecondes pour vérifier, soit 2 000 fois moins que scrypt. Un bloc peut alors porter 64 tickets, soit 115 200 par époque : l'objectif de 100 000 identités devient atteignable. Le puzzle reste lié à l'identité (son adresse) et à l'époque (sa graine), et plus de matériel ne donne toujours pas plus de tickets.
 
 ### Groupes de minage (optionnel)
 
@@ -126,7 +128,7 @@ Pour les appareils très lents, 2 à 5 personnes peuvent former un groupe et se 
 | Nœuds | 10 000 nœuds × 100 W en continu | environ 8,8 GWh/an |
 | Bitcoin | ordre de grandeur, estimations variables | plus de 100 TWh/an |
 
-Même en comptant les nœuds, REGAM consommerait environ 10 000 fois moins que Bitcoin. Ces chiffres sont des estimations à confirmer par mesure sur le testnet. Celui de 100 000 identités suppose un puzzle rapide à vérifier : avec son plafond actuel, le testnet accepte 14 400 tickets par époque.
+Même en comptant les nœuds, REGAM consommerait environ 10 000 fois moins que Bitcoin. Ces chiffres sont des estimations à confirmer par mesure sur le testnet. Celui de 100 000 identités suppose un puzzle rapide à vérifier : c'est le cas avec Equihash (règle POLW2, 115 200 tickets par époque au plus) ; avant cette règle, le plafond est de 14 400. Avec un puzzle d'environ une seconde au lieu de dix, la part des mineurs légers est encore dix fois plus faible.
 
 ## 5. Comptes, transactions et blocs
 
@@ -255,11 +257,11 @@ Ces points sont les plus importants du document : ils disent ce que ce brouillon
 - **Aucune garantie de zéro faille.** On réduit le risque par audit, tests et bug bounty, sans pouvoir l'annuler.
 - **Cadre juridique.** Créer, distribuer ou vendre un token peut être réglementé selon les pays. Un réseau décentralisé n'exonère pas ses fondateurs (chapitre 12). Un avocat spécialisé doit valider ce point avant toute vente publique ou cotation.
 - **Nom du ticker.** Vérifié le 13 novembre 2026 : « RGC », le symbole de la v0.2, est déjà utilisé par d'autres projets, dont Ringcold et RGCoin (sources en fin de chapitre 11). Le 1er décembre 2026, le symbole était devenu « REGAM ». Décision du 11 décembre 2026, prise en connaissance de ces homonymes : la monnaie suit le modèle de Bitcoin (nom Bitcoin, unité « un bitcoin », symbole BTC). Le nom est **REGAM Coin**, chaque pièce minée s'appelle **un REGAM**, et le symbole des montants est **RGC** (R et G de REGAM, C de Coin). Un symbole de trois lettres n'est jamais unique ; ce qui identifie la monnaie, c'est le nom de la chaîne, REGAM, et son identifiant de réseau (7342). Le dépôt de la marque reste à voir avec un avocat avant tout lancement public.
-- **Coût de vérification des tickets.** Avec un puzzle à mémoire intensive, vérifier un ticket coûte autant qu'un essai du mineur (chapitre 4). Il faut choisir : une preuve coûteuse à produire mais rapide à vérifier, ou un plafond de tickets par époque. Le nombre d'identités que le réseau peut accueillir en dépend. Décision du 1er décembre 2026 : on suit la feuille de route. Le testnet garde son puzzle léger et son plafond pendant les phases fermées ; le puzzle définitif se choisit avant le testnet public (phase 4).
+- **Coût de vérification des tickets.** Avec un puzzle à mémoire intensive, vérifier un ticket coûte autant qu'un essai du mineur (chapitre 4). Décision du 1er décembre 2026 : le puzzle définitif se choisit avant le testnet public (phase 4). Proposition du 13 décembre 2026, écrite dans le code (règle POLW2) : **Equihash**, une preuve coûteuse à produire et presque gratuite à vérifier (environ une seconde contre 23 microsecondes), et 64 tickets par bloc. La règle n'est pas programmée sur le mainnet : elle doit d'abord tourner sur un réseau d'essai, puis son bloc d'activation sera choisi. Les mineurs (logiciel, portefeuille web, validateurs) savent déjà produire les deux formes de ticket.
 - **Taille du comité.** Décidée le 1er décembre 2026 : une voix par part de dépôt, tous les candidats siègent jusqu'à 201, puis 201 voix sont tirées au sort (chapitre 4). Le chiffre de 201 reste à confirmer par mesure de vitesse sur le testnet ; 301 serait plus sûr si le réseau le supporte (chapitre 11).
 - **Sièges muets.** Un membre du comité qui ne vote pas restait sans pénalité jusqu'à la version 0.7 du code. Décision du 1er décembre 2026 : exclusion sans amende. Un membre qui manque 300 blocs de suite (dix minutes) sort aussitôt du comité et n'y revient pas pendant un jour (24 époques), le double à chaque récidive, jusqu'à 30 jours ; son dépôt n'est pas touché. Le code applique la règle depuis la version 0.8 (chapitre 4). Le seuil de 300 blocs et la durée d'un jour restent à confirmer sur le testnet.
 - **Comité bloqué.** Si 1/3 des voix cessent de voter, la chaîne s'arrête et ne repart pas seule (chapitre 4). Procédure écrite le 13 décembre 2026 (`docs/RELANCE.md`) : on essaie d'abord de faire revenir les membres ; si leur perte est définitive, les opérateurs publient une version qui les met à l'écart, sans amende et dépôt intact, à partir du bloc bloqué, et les membres restants relancent la chaîne. Aucune relance automatique : elle pourrait diviser la chaîne en deux.
-- **Graine du tirage.** Elle vient aujourd'hui du hash du dernier bloc de l'époque, que son proposeur peut influencer. Avant d'activer le tirage du comité ou les shards, il faut une valeur que personne ne peut choisir, par exemple une fonction aléatoire vérifiable (VRF).
+- **Graine du tirage.** Avant la règle POLW2, elle vient du hash du dernier bloc de l'époque, que son proposeur peut influencer. Les fonctions aléatoires vérifiables (VRF) post-quantiques ne sont pas encore mûres ; la proposition du 13 décembre 2026 (règle POLW2) n'utilise que des fonctions de hachage, comme le RANDAO d'Ethereum : chaque mineur s'engage une fois sur la fin d'une chaîne de hachages (un « oignon »), puis son ticket de chaque époque en révèle la valeur suivante. Chaque valeur est fixée d'avance : le mineur peut seulement la montrer ou la garder. Les valeurs de l'époque sont combinées dans un ordre indifférent, et aucun hash de bloc n'entre dans la graine : un proposeur ne peut plus l'orienter en changeant son bloc. Reste une influence limitée : un mineur peut taire sa valeur (il perd alors sa part du pool de l'époque), et les proposeurs des derniers blocs d'une époque peuvent laisser de côté un ticket arrivé à la toute fin ; avec k telles possibilités, un attaquant choisit le meilleur de 2^k tirages, rien de plus. Pas encore programmée sur le mainnet, comme le puzzle.
 - **Shards.** Le chapitre 16 propose leur conception. Elle reste à simuler, à tester sur testnet et à faire auditer avant toute construction.
 - **Contrats intelligents.** La RSVM (chapitre 19) n'est pas active sur le mainnet et ne le sera qu'après les conditions listées dans ce chapitre. Un contrat est du code que personne ne peut corriger une fois déployé : la machine qui l'exécute doit être prouvée stable avant d'y mettre de vraies valeurs.
 
@@ -390,7 +392,7 @@ Le travail de calcul est presque gratuit pour un attaquant : la sécurité contr
 
 | Point | Chapitres corrigés en v0.3 | Ce qu'il reste à décider |
 | --- | --- | --- |
-| 1. Vérifier un ticket coûte autant que le résoudre | 4 et 10 | Le puzzle définitif, avant le testnet public (phase 4) |
+| 1. Vérifier un ticket coûte autant que le résoudre | 4 et 10 | Proposé le 13 décembre 2026 : Equihash (règle POLW2), à essayer sur un réseau d'essai, puis à activer sur le mainnet |
 | 2. Un mineur sans nœud ne doit pas siéger au comité | 3, 4 et 10 | Rien : exclusion sans amende, appliquée par le code depuis la version 0.8 (chapitres 4 et 10) |
 | 3. Le testnet utilisait encore le ticker « RGC » | 10 | Rien : décision du 11 décembre 2026, le symbole est « RGC » (nom REGAM Coin, unité « un REGAM ») |
 | 4. Les shards n'étaient pas décrits | 3, 9, 10 et 16 | Valider la conception du chapitre 16 par simulation et audit |
@@ -398,7 +400,7 @@ Le travail de calcul est presque gratuit pour un attaquant : la sécurité contr
 | 6. Deux blocs finals sont possibles avec un peu plus de 1/3 des voix | 4, 7 et 11 | Rien : le double vote coûte déjà le dépôt |
 | 7. Un siège par identité rendait un siège trop bon marché | 4, 7, 10, 11 et 14 | Confirmer la taille de 201 par mesure sur le testnet |
 | 8. Un comité bloqué ne repart pas tout seul | 4 et 10 | La procédure de reprise, avant le mainnet |
-| 9. Le proposeur peut influencer la graine du tirage | 4 et 10 | Une graine que personne ne peut choisir, avant d'activer le tirage |
+| 9. Le proposeur peut influencer la graine du tirage | 4 et 10 | Proposé le 13 décembre 2026 : graine à oignon de hachage (règle POLW2), avant d'activer le tirage |
 
 ### 1. Vérifier un ticket coûte autant que le résoudre
 
@@ -408,7 +410,7 @@ Un cœur de processeur vérifie donc environ 4 500 tickets par heure. Pour 100 0
 
 Le testnet utilise pour l'instant un puzzle plus léger : scrypt (même famille qu'Argon2id) avec 16 Mo, 2 à 6 secondes pour le résoudre, environ 45 millisecondes pour le vérifier. Il accepte 8 tickets par bloc au plus, soit 14 400 par époque.
 
-Reporté en v0.3 aux chapitres 4 et 10. À décider : remplacer le puzzle par une preuve coûteuse à produire mais rapide à vérifier, ou garder un plafond de tickets par époque. Le chiffre de 100 000 identités du chapitre 4 dépend de ce choix. Décision du 1er décembre 2026 : on suit la feuille de route, et ce choix se fait avant le testnet public (phase 4).
+Reporté en v0.3 aux chapitres 4 et 10. À décider : remplacer le puzzle par une preuve coûteuse à produire mais rapide à vérifier, ou garder un plafond de tickets par époque. Le chiffre de 100 000 identités du chapitre 4 dépend de ce choix. Décision du 1er décembre 2026 : on suit la feuille de route, et ce choix se fait avant le testnet public (phase 4). Proposition du 13 décembre 2026 : Equihash, une preuve rapide à vérifier (règle POLW2, chapitres 4 et 10).
 
 ### 2. Un mineur sans nœud ne doit pas siéger au comité
 
@@ -503,7 +505,7 @@ Le tirage du comité utilise comme graine le hash du dernier bloc de l'époque p
 
 Aujourd'hui cela ne change rien, puisque tous les candidats siègent. Mais avant d'activer le tirage du comité ou la répartition entre shards, la graine doit venir d'une valeur que personne ne peut choisir, par exemple une fonction aléatoire vérifiable (VRF).
 
-Reporté aux chapitres 4 et 10.
+Reporté aux chapitres 4 et 10. Proposition du 13 décembre 2026 : une graine faite des valeurs révélées par les tickets (oignons de hachage, règle POLW2), sans hash de bloc (chapitre 10).
 
 ## 16. Shards : conception proposée
 

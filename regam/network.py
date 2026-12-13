@@ -97,7 +97,9 @@ class LocalNetwork:
                 continue
             if kp.address in ref.mempool.tickets:
                 continue
-            tx = ticket(kp, epoch, polw.solve(p, seed, kp.public),
+            proof = polw.make_proof(p, chain.puzzle_version(), seed, kp, epoch,
+                                    chain.onion_of(kp.address))
+            tx = ticket(kp, epoch, proof,
                         ref.mempool.pending_nonce(kp.address),
                         p.base_fee * p.max_fee_multiplier, p.chain_id, candidate=is_node)
             sent += bool(self.submit(tx, offline))

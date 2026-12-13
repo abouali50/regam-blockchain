@@ -42,6 +42,16 @@ Rules:
                 this height the header has no such field and is encoded as before.
                 Not scheduled on the mainnet, like CONTRACTS (13 December 2026).
 
+  POLW2         Light mining, version 2 (polw.py, beacon.py; white paper, chapters 4
+                and 10). The puzzle becomes Equihash: about a second to solve, a few
+                microseconds to check, so a block may carry 64 tickets instead of
+                the genesis limit. Each ticket also carries a value of the miner's
+                hash onion (or a new anchor); the values of an epoch make the random
+                beacon that draws the next committee, in place of the hash of the
+                last block, which its proposer could grind. From this height a
+                ticket has the version 2 form only. Not scheduled on the mainnet:
+                to be tried on a test network first (13 December 2026).
+
 Restart of a stopped chain (RECOVERIES, decided 13 December 2026). When a third of the
 votes or more stop voting for good (a server lost, a key lost), no block is final any
 more, the epoch never ends and the committee is never renewed: the chain stops and
@@ -70,9 +80,15 @@ MANDATE_LOCK = "mandate_lock"
 TOKENS = "tokens"
 CONTRACTS = "contracts"
 CONTRACT_RECEIPTS = "contract_receipts"
+POLW2 = "polw2"
 
-RULES = (MANDATE_LOCK, TOKENS, CONTRACTS, CONTRACT_RECEIPTS)
+RULES = (MANDATE_LOCK, TOKENS, CONTRACTS, CONTRACT_RECEIPTS, POLW2)
 NEVER = 1 << 62
+
+# Tickets a block may carry once POLW2 applies (before it: Params.max_block_tickets).
+# Checking an Equihash ticket costs a few microseconds: what limits them now is the
+# size of a ticket (about 5 KB with its post-quantum signature).
+POLW2_BLOCK_TICKETS = 64
 
 # "<genesis hash, hex>": {rule: first height where it applies}
 # A height is always the first block of an epoch: the committee drawn there
@@ -90,6 +106,8 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         # CONTRACTS (docs/RSVM.md) is deliberately absent: never on the mainnet
         # until the RSVM has run on a test network long enough and a height is
         # chosen here. CONTRACT_RECEIPTS (RSVM v0.1) is absent for the same reason.
+        # POLW2 (Equihash puzzle, random beacon) is absent too: a height is chosen
+        # here only after it has run on a test network.
     },
 }
 
