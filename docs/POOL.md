@@ -109,6 +109,86 @@ Lu dans la chaîne, sans contrat :
 Sur REGAM, un jeton n'est pas un programme : les règles sont les mêmes pour tous. Un
 créateur ne peut pas cacher une fonction piégée dans son jeton.
 
+## La fiche du pool : la page et la réponse du nœud
+
+Un nœud d'un réseau qui a les contrats sert la fiche d'un pool, en lecture seule :
+
+- **la page** : `GET /pools`, puis l'adresse du pool dans le champ, ou directement
+  `/pools#/RG…`. Aucune clé, rien à signer. L'explorateur y mène par le lien « Pools »,
+  visible seulement là où les contrats existent ;
+- **la réponse qu'elle lit** : `GET /pool/<adresse>`, une seule réponse JSON, que toute
+  autre application peut lire aussi (`regam/pools.py`) ;
+- **un devis** : `GET /pool/<adresse>/buy/<montant>` (RGC, plus petite unité) et
+  `GET /pool/<adresse>/sell/<montant>` (unités du jeton) : ce que le pool donnerait
+  maintenant. C'est la lecture `quote_buy` ou `quote_sell` du contrat, pas un calcul refait
+  ailleurs.
+
+Tout est lu au dernier bloc final, dans le bloc où passerait une transaction envoyée
+maintenant (comme `POST /contract/call`). Le temps qui reste au cadenas se compte donc à
+l'heure de la chaîne, pas à celle de l'ordinateur du lecteur.
+
+### D'abord : est-ce bien le pool ?
+
+N'importe qui peut déployer un contrat qui répond comme un pool et qui ment. Le nœud compare
+donc l'empreinte du code déployé (`code_hash`) aux versions qu'il connaît
+(`POOL_VERSIONS` dans `regam/pools.py`) :
+
+| Version | Empreinte du code |
+|---|---|
+| PoolCadenas 1 | `4587f6a3b01d230626b00c9e8aeebd1a2d0873fa720f93c5d8affbcbd355cede` |
+
+Le jeton et la date sont rangés dans le stockage, pas dans le code : tous les pools ont la
+même empreinte. Pour un autre code, la réponse dit `"recognized": false` et **ne répète rien
+de ce que ce contrat prétend** ; la page affiche une alerte et rien d'autre. Un devis lui
+est refusé. Une nouvelle version du contrat **s'ajoute** à la table ; une ancienne n'en sort
+jamais, les pools déjà déployés gardent leur code. Un test échoue si `pool.rsc` ou le
+compilateur change sans que la table suive.
+
+### Les signaux
+
+Des faits lus sur la chaîne, classés par des seuils fixes. Ces seuils sont des décisions de
+la plateforme, pas de la chaîne : ils se changent dans `regam/pools.py` et ici ensemble.
+
+| Signal | Rien à signaler | À regarder | Alerte |
+|---|---|---|---|
+| Cadenas (pool ouvert) | il reste 30 jours ou plus | moins de 30 jours | moins de 7 jours, ou date passée |
+| Jeton | quantité fixe pour toujours | jeton « ouvert » : son créateur peut en émettre | jeton inconnu sur ce réseau |
+| Nom du jeton | | le symbole est `RGC` ou `REGAM` : ce n'est pas la monnaie | |
+| Ce que gardent les créateurs | 20 % de la quantité ou moins | plus de 20 % | plus de la moitié |
+| Recoupement | le pool détient ce qu'il annonce | | il détient moins que ce qu'il annonce |
+| État | | pas encore ouvert (information) | pool fermé |
+
+« Les créateurs » : le créateur du pool, et celui du jeton si c'est quelqu'un d'autre ; leurs
+jetons s'additionnent. La part se compare exactement, pas sur un pourcentage arrondi : un
+jeton au-dessus d'un seuil est au-dessus. Le recoupement compare les réserves que le contrat
+annonce au solde en RGC et en jetons que la chaîne connaît à son adresse ; avec le vrai
+contrat l'alerte ne se produit pas, la fiche le vérifie quand même à chaque lecture.
+
+**Ce que la fiche ne dit pas.** Elle ne dit pas si le projet est sérieux, ni si le prix
+montera. Un long cadenas sur un jeton sans valeur reste un long cadenas. La page l'écrit en
+bas de chaque fiche.
+
+### La page
+
+- **Tout ce qui vient de la chaîne est écrit comme du texte**, jamais comme du HTML : le nom
+  d'un jeton est choisi par celui qui le crée. Les caractères de contrôle et ceux qui
+  inversent le sens de lecture en sont retirés, et un nom trop long est coupé.
+- **En-têtes** : la page ne charge aucun fichier extérieur, n'exécute aucun code qui ne soit
+  le sien, ne parle qu'au nœud qui la sert et ne peut pas être affichée dans le cadre d'un
+  autre site (mêmes en-têtes que le portefeuille).
+- **Une couleur, un sens** : l'or désigne ce qui est sous cadenas (le temps qui reste, les
+  jetons détenus par le pool), et rien d'autre.
+- Elle se met à jour seule toutes les 20 secondes, sans effacer ce qui est tapé dans le
+  devis.
+
+### Ce qui n'y est pas encore
+
+- **La liste des pools.** La page montre un pool dont on donne l'adresse. Lister tous les
+  pools demande au nœud un index des contrats par empreinte, à écrire.
+- **Le bouton d'achat.** Acheter et vendre passent par le portefeuille (plus bas).
+- **D'autres langues que le français** : les textes sont regroupés dans la page pour être
+  traduits.
+
 ## L'essayer sur le testnet RSVM
 
 **En une commande.** Elle crée un jeton, déploie un pool avec un cadenas de 30 jours, achète,
@@ -227,9 +307,9 @@ La règle reste à relire, et elle est absente du mainnet.
 - **Les frais (0,3 %) restent dans le pool**, donc reviennent au créateur après la date.
   Une part pour la plateforme est une décision à prendre.
 - **Pas de durée minimale de cadenas dans le contrat.** La date doit seulement être dans le
-  futur. C'est à la fiche d'afficher clairement un cadenas court.
+  futur. La fiche signale un cadenas court (moins de 30 jours, puis moins de 7).
 - **Le contrat ne lit pas si le jeton est ouvert ou fermé**, ni ce que détient le créateur.
-  La fiche le lit dans la chaîne.
+  La fiche le lit dans la chaîne et le signale.
 - **Des jetons envoyés au pool par un simple envoi vont au créateur** au retrait, pas à
   celui qui les a envoyés. Pour vendre, on joint ses jetons à l'appel de `sell`.
 - **Les REGAM reçus d'une vente n'apparaissent pas dans l'historique** : c'est le contrat
@@ -262,3 +342,11 @@ nomment ces transactions : « Appel de contrat » et « Appel de contrat avec je
 - `tests/test_portefeuille_contrats.py` : un achat puis une vente depuis le portefeuille
   web, dans un vrai navigateur, sur un réseau local ; le jeton acheté dans l'onglet
   « Jetons », les deux appels nommés dans l'historique et dans l'explorateur.
+- `tests/test_fiche_pool.py` : la fiche (41 tests) sur un vrai état de chaîne : contrat
+  reconnu, contrat qui imite le pool, chaque seuil des signaux à une unité près, pool d'un
+  autre que le créateur du jeton, recoupement, devis. Vingt-huit fautes introduites exprès
+  dans `regam/pools.py` sont toutes détectées.
+- `tests/test_page_pool.py` : la page dans un vrai navigateur, sur un réseau local de
+  quatre validateurs : un jeton au nom hostile (du HTML, un caractère qui inverse la
+  lecture) affiché comme du texte, le contrat qui imite le pool, la mise à jour seule après
+  un achat, les en-têtes de sécurité.

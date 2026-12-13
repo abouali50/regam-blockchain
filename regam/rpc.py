@@ -15,6 +15,11 @@
   GET  /contract/<address>/code         its bytecode (hex)
   GET  /contract/<address>/storage/<k>  one 32-byte storage slot (k: 64 hex characters)
   GET  /receipt/<tx hash>               what a recent contract transaction did
+  GET  /pools                           the page of a pool with a lock (HTML, read-only)
+  GET  /pool/<address>                  the sheet of a pool: recognised code or not, lock,
+                                        liquidity, token, what its creators keep, signals
+  GET  /pool/<address>/buy/<amount>     tokens the pool gives now for that much RGC
+  GET  /pool/<address>/sell/<amount>    RGC the pool gives now for that many token units
   POST /tx  {"tx": "<hex>"}    submit a signed transaction
   POST /contract/call {"to": "RG…", "data": "<hex>", "from": "RG…", "amount": "0", "gas": 2000000}
                                run a contract without a transaction (nothing is written);
@@ -47,11 +52,12 @@ from .crypto import ZERO_ADDR, format_address, h, parse_address
 from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
-from . import nfts, tokens
+from . import nfts, pools, tokens
 from .upgrades import CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, POLW2, TOKENS
 from . import rsvm
 from .transaction import (CALL_TOKEN_HEAD, COLLECTION_CREATE, CONTRACT_CALL_TOKEN, NFT_BURN, NFT_KINDS,
                           NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_KINDS, Transaction, TxError)
+from .pool_page import POOL_HEADERS, POOL_PAGE
 from .wallet_page import WALLET_HEADERS, wallet_page
 from .webpage import STATUS_PAGE
 
@@ -144,6 +150,7 @@ class RpcServer:
         self._open = 0
         self._blocks: dict[int, tuple] = {}      # height -> (decoded block, size in bytes)
         self._cached = 0
+        self._sheets: tuple[int, dict] = (-1, {})   # pool sheets of the last final block
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._handle, self.host, self.port)
@@ -200,6 +207,8 @@ class RpcServer:
                 status, result, ctype = (200, wallet_page(self.service.node.chain.params.chain_id),
                                          "text/html; charset=utf-8")
                 extra = WALLET_HEADERS
+            elif method == "GET" and path.rstrip("/") == "/pools":
+                status, result, ctype, extra = 200, POOL_PAGE, "text/html; charset=utf-8", POOL_HEADERS
             else:
                 status, result = self._route(method, path, body)
         except (ValueError, KeyError, IndexError, TxError, asyncio.IncompleteReadError,
@@ -221,6 +230,18 @@ class RpcServer:
             pass
         finally:
             writer.close()
+
+    def _pool_sheet(self, chain, addr: bytes, where: tuple[int, int, int]):
+        """A sheet costs a dozen read-only runs of the contract: one per pool and per
+        final block is enough, whoever asks."""
+        if self._sheets[0] != chain.height:
+            self._sheets = (chain.height, {})
+        cache = self._sheets[1]
+        if addr not in cache:
+            if len(cache) >= 256:
+                cache.clear()
+            cache[addr] = pools.sheet(chain.state, addr, *where)
+        return cache[addr]
 
     @staticmethod
     def _client(writer, lines, public: bool = False) -> str:
@@ -365,6 +386,24 @@ class RpcServer:
                 value = chain.state.committed_record(rsvm.storage_key(addr, key)) or bytes(32)
                 return 200, {"address": parts[1], "key": key.hex(), "value": value.hex()}
             return 404, {"error": "unknown route"}
+        if method == "GET" and len(parts) in (2, 4) and parts[0] == "pool":
+            # The sheet of a pool with a lock, or what it would give now for an amount.
+            # Read, like any read-only call, in the block a transaction sent now would
+            # run in: next height, earliest time that block may carry.
+            addr = parse_address(parts[1])
+            height = chain.height + 1
+            where = (height, chain.tip.timestamp_ms + chain.params.block_time_ms,
+                     epoch_of(chain.params, height))
+            try:
+                if len(parts) == 2:
+                    found = self._pool_sheet(chain, addr, where)
+                else:
+                    found = pools.quote(chain.state, addr, parts[2], int(parts[3]), *where)
+            except pools.PoolError as e:
+                return 400, {"error": str(e)}
+            if found is None:
+                return 404, {"error": "no contract at this address"}
+            return 200, found
         if method == "GET" and len(parts) == 2 and parts[0] == "receipt":
             try:
                 found = chain.receipts_rsvm.get(bytes.fromhex(parts[1]))
