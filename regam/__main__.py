@@ -1428,7 +1428,10 @@ def script_compile(source: str, out: str | None) -> None:
                 f.write(c.init.hex())
         with open(base + ".abi.json", "w", encoding="utf-8") as f:
             json.dump(c.abi, f, ensure_ascii=False, indent=2)
+        with open(base + ".contrat.json", "w", encoding="utf-8") as f:
+            json.dump(c.package(), f, ensure_ascii=False)
         print(f"écrit : {base}.bin" + (f", {base}-init.bin" if c.init else "") + f", {base}.abi.json")
+        print(f"pour le portefeuille web (onglet Contrats) : {base}.contrat.json")
 
 
 def rsvm_assemble(source: str, out: str | None) -> None:

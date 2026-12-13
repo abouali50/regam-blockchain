@@ -49,7 +49,7 @@ a { color:inherit; }
 .big { font-size:34px; font-weight:700; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; overflow-wrap:anywhere; }
 label { display:block; font-size:14px; color:var(--muted); margin:12px 0 4px; }
-input { width:100%; font:inherit; padding:11px 13px; border-radius:10px; border:1px solid var(--line);
+input, textarea { width:100%; font:inherit; padding:11px 13px; border-radius:10px; border:1px solid var(--line);
         background:var(--bg); color:var(--text); }
 button { font:inherit; font-weight:600; padding:11px 16px; border-radius:10px; border:0; cursor:pointer;
          background:var(--accent); color:var(--bg); margin-top:14px; }
@@ -72,6 +72,8 @@ input[type=checkbox] { width:auto; margin-right:8px; vertical-align:middle; }
 .hidden { display:none; }
 .check { display:flex; gap:10px; align-items:flex-start; margin-top:12px; font-size:14px; }
 .check input { width:auto; margin-top:4px; }
+.fn { border-top:1px solid var(--line); margin-top:14px; padding-top:10px; }
+textarea { min-height:90px; font-family:ui-monospace,Menlo,monospace; font-size:12px; }
 </style>
 </head>
 <body>
@@ -89,7 +91,8 @@ Si tu perds à la fois ce navigateur et ta copie papier de la clé, tes REGAM so
 <script>
 "use strict";
 const UNIT = 1000000000n, ALG = 0x01, STORE = 'regam-portefeuille-v1', ITER = 600000;
-const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3, TICKET: 4, TOKEN_TRANSFER: 6, NFT_TRANSFER: 12};
+const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3, TICKET: 4, TOKEN_TRANSFER: 6, NFT_TRANSFER: 12,
+               CONTRACT_DEPLOY: 15, CONTRACT_CALL: 16};
 const enc = new TextEncoder();
 const $ = id => document.getElementById(id);
 let wallet = null;        // {seed, pub, sk, address} once unlocked; only in memory
@@ -219,15 +222,17 @@ function parseTokenAmount(text, decimals) {
   return v;
 }
 
-async function prepareTx(kind, to, value, payload) {
+async function prepareTx(kind, to, value, payload, fee) {
   if (!wallet || expired()) { lockNow(); throw new Error('portefeuille verrouillé, rien n’est signé'); }
   const opened = session;
   const info = await api('/mining/' + wallet.address);
   if (info.chain_id !== CHAIN_ID) throw new Error('la passerelle répond pour un autre réseau (' + info.chain_id + '), rien n’est signé');
+  // A contract transaction carries its own fee: the block fee plus the gas it allows.
+  const paid = fee === undefined ? BigInt(info.fee) : BigInt(fee);
   const signing = concat(be(CHAIN_ID, 4), be(kind, 1), wallet.pub, be(info.pending_nonce, 8),
-                         to, be(value, 8), be(info.fee, 8), be(0, 1),
+                         to, be(value, 8), be(paid, 8), be(0, 1),
                          be(payload ? payload.length : 0, 4), payload || new Uint8Array(0));
-  return {signing, fee: info.fee, nonce: info.pending_nonce, session: opened};
+  return {signing, fee: paid, nonce: info.pending_nonce, session: opened};
 }
 
 async function sendTx(prepared) {
@@ -370,10 +375,17 @@ function home() {
   const views = {'Envoyer': sendView, 'Historique': historyView, 'Dépôt': stakeView, 'Miner': mineView, 'Ma clé': keyView};
   // Native tokens and unique pieces: the tab appears once the network has them.
   api('/status').then(s => {
-    if (!s.tokens || views['Jetons']) return;
-    views['Jetons'] = assetsView;
-    const b = el('button', {on: {click: () => show('Jetons')}}, 'Jetons');
-    tabs.insertBefore(b, tabs.children[2]);
+    if (s.tokens && !views['Jetons']) {
+      views['Jetons'] = assetsView;
+      const b = el('button', {on: {click: () => show('Jetons')}}, 'Jetons');
+      tabs.insertBefore(b, tabs.children[2]);
+    }
+    // Smart contracts: only on a network that has them (a test network, not the mainnet).
+    if (s.contracts && !views['Contrats']) {
+      views['Contrats'] = contractsView;
+      const b = el('button', {on: {click: () => show('Contrats')}}, 'Contrats');
+      tabs.insertBefore(b, tabs.children[3] || null);
+    }
   }).catch(() => {});
   const show = name => {
     for (const b of tabs.children) b.className = b.textContent === name ? 'on' : '';
@@ -695,6 +707,174 @@ function mineView() {
     el('label', {}, auto, ' Miner tout seul à chaque heure tant que cette page reste ouverte. ' +
        'Le portefeuille reste alors déverrouillé, même caché : ne coche cette case que sur ton propre appareil. ' +
        'Ce choix est retenu : après ton mot de passe, le minage reprend tout seul.'));
+}
+
+// ------------------------------------------------------ contracts (RSVM)
+// A contract written in REGAM Script is compiled by "regam script-compile", which
+// writes a .contrat.json: its functions (the ABI) and its code. That file is all
+// the page needs to deploy the contract and to call it by name.
+const MAX_GAS = 2000000;
+let contractPkg = null, contractAt = '';
+function readPackage(text) {
+  let p;
+  try { p = JSON.parse(text); } catch (e) { throw new Error('fichier illisible : un .contrat.json est attendu'); }
+  if (!p || !p.abi || typeof p.abi.functions !== 'object') throw new Error('ce n’est pas la description d’un contrat REGAM Script');
+  for (const k of ['runtime', 'init']) if (p[k] && !/^([0-9a-f]{2})*$/.test(p[k])) throw new Error('code abîmé dans le fichier');
+  for (const f of Object.values(p.abi.functions)) if (!/^[0-9a-f]{8}$/.test(f.selector)) throw new Error('sélecteur abîmé dans le fichier');
+  return p;
+}
+function wordOf(type, text) {          // one argument, as the 32-byte word the machine reads
+  const t = text.trim();
+  if (type === 'address') return parseAddress(t);
+  if (type === 'bool') {
+    if (t !== 'true' && t !== 'false') throw new Error('true ou false attendu');
+    return be(t === 'true' ? 1 : 0, 32);
+  }
+  const c = t.replace(/[\s_]/g, ''), m = c.match(/^(.+)rgc$/i);
+  let v;
+  if (m) v = parseAmount(m[1]);
+  else if (/^(0x[0-9a-fA-F]+|\d+)$/.test(c)) v = BigInt(c);
+  else throw new Error('nombre entier attendu (ou un montant suivi de rgc, ex. 1,5 rgc)');
+  if (v >= 1n << 256n) throw new Error('nombre trop grand');
+  return be(v, 32);
+}
+function argInputs(params) {
+  return params.map(([name, type]) => ({name, type, input: el('input', {
+    autocomplete: 'off', spellcheck: 'false',
+    placeholder: type === 'address' ? 'RG…' : type === 'bool' ? 'true ou false' : 'nombre, ou 1,5 rgc'})}));
+}
+function argWords(fields) {
+  return fields.map(f => { try { return wordOf(f.type, f.input.value); }
+                           catch (e) { throw new Error(f.name + ' : ' + e.message); } });
+}
+function shownValue(type, out) {
+  if (out.length !== 32) return out.length ? '0x' + hex(out) : '(rien)';
+  if (type === 'address') return formatAddress(out);
+  const v = BigInt('0x' + hex(out));
+  if (type === 'bool') return v ? 'true' : 'false';
+  return v.toLocaleString('fr-FR') + (v >= UNIT ? '  (soit ' + amount(v) + ' RGC si c’est un montant)' : '');
+}
+function refusal(rec) {
+  let why = rec.error || 'refusé';
+  if (rec.output) { try { why = new TextDecoder('utf-8', {fatal: true}).decode(unhex(rec.output)); } catch (e) {} }
+  return why;
+}
+async function receiptOf(hash) {       // the receipt of a contract transaction, once it is in a block
+  for (let i = 0; i < 45; i++) {
+    try { return await api('/receipt/' + hash); }
+    catch (e) { if (!e.refused) throw e; }
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  throw new Error('pas encore de reçu pour ' + hash + ' : regarde l’historique dans un moment');
+}
+async function contractTx(box, button, text, kind, to, value, payload, gas) {
+  button.disabled = true;
+  try {
+    const status = await api('/status');
+    if (!status.contracts) throw new Error('ce réseau n’a pas les contrats, rien n’est signé');
+    const g = Math.min(gas, MAX_GAS), fee = BigInt(status.base_fee) + BigInt(g);
+    const tx = await prepareTx(kind, to, value, payload, fee);
+    if (!confirm(text + '\n\nGas autorisé ' + g.toLocaleString('fr-FR') + ' · frais maximum ' + amount(tx.fee) +
+                 ' RGC (seul le gas utilisé est payé).\nRéseau REGAM ' + CHAIN_ID)) return null;
+    say(box, 'signature et envoi…', true);
+    const sent = await sendTx(tx);
+    say(box, 'Transmise. En attente du reçu (quelques secondes)… Transaction ' + sent.hash, true);
+    const rec = await receiptOf(sent.hash);
+    return {rec, nonce: tx.nonce};
+  } catch (e) { say(box, (e.unknown ? 'Attention : ' : 'Refusé : ') + e.message, false); return null; }
+  finally { button.disabled = false; }
+}
+function contractsView() {
+  const out = el('div');
+  const file = el('input', {type: 'file', accept: '.json,application/json'});
+  const paste = el('textarea', {placeholder: 'ou colle ici le contenu du fichier .contrat.json', spellcheck: 'false'});
+  const box = el('div');
+  const draw = () => {
+    out.textContent = '';
+    if (!contractPkg) return;
+    const abi = contractPkg.abi;
+    out.append(el('p', {}, 'Contrat ', el('b', {}, abi.contract || '?'), ' — ', abi.language || ''));
+    if (contractPkg.runtime) out.append(deployPart());
+    out.append(usePart());
+  };
+  const load = text => {
+    try { contractPkg = readPackage(text); say(box, 'Description chargée.', true); draw(); }
+    catch (e) { contractPkg = null; draw(); say(box, e.message, false); }
+  };
+  file.addEventListener('change', () => {
+    const f = file.files[0]; if (!f) return;
+    const r = new FileReader(); r.onload = () => load(String(r.result)); r.readAsText(f);
+  });
+  const deployPart = () => {
+    const fields = argInputs(contractPkg.abi.init || []);
+    const endow = el('input', {placeholder: '0 (facultatif)', inputmode: 'decimal'});
+    const gas = el('input', {value: '1000000', inputmode: 'numeric'});
+    const res = el('div');
+    const btn = el('button', {on: {click: async () => {
+      try {
+        const args = concat(...argWords(fields));
+        const init = unhex(contractPkg.init || ''), code = unhex(contractPkg.runtime);
+        const payload = concat(be(init.length, 4), init, be(code.length, 4), code, be(args.length, 4), args);
+        const v = endow.value.trim() ? parseAmount(endow.value) : 0n;
+        const r = await contractTx(res, btn, 'Déployer le contrat ' + (contractPkg.abi.contract || '') +
+                                   (v ? ' avec ' + amount(v) + ' RGC' : '') + ' ?', KINDS.CONTRACT_DEPLOY,
+                                   new Uint8Array(32), v, payload, parseInt(gas.value, 10) || 0);
+        if (!r) return;
+        if (!r.rec.success) { say(res, 'Déploiement refusé par le contrat : ' + refusal(r.rec), false); return; }
+        contractAt = r.rec.contract;
+        draw();                              // the address goes into "Utiliser un contrat déployé"
+        say(box, 'Contrat déployé à l’adresse ' + contractAt + ' (gas utilisé ' + r.rec.gas_used.toLocaleString('fr-FR') + ').', true);
+      } catch (e) { say(res, e.message, false); }
+    }}}, 'Déployer');
+    return el('div', {class: 'fn'}, el('h2', {}, 'Déployer ce contrat'),
+      ...fields.flatMap(f => [el('label', {}, f.name + ' (' + f.type + ')'), f.input]),
+      el('label', {}, 'REGAM confiés au contrat (RGC)'), endow, el('label', {}, 'Gas autorisé'), gas, res, btn);
+  };
+  const usePart = () => {
+    const at = el('input', {placeholder: 'RG… (adresse du contrat)', value: contractAt, autocomplete: 'off', spellcheck: 'false'});
+    at.addEventListener('change', () => { contractAt = at.value.trim(); });
+    const parts = Object.entries(contractPkg.abi.functions).map(([name, f]) => {
+      const fields = argInputs(f.params || []);
+      const val = f.payable ? el('input', {placeholder: 'REGAM envoyés (RGC)', inputmode: 'decimal'}) : null;
+      const gas = f.view ? null : el('input', {value: '300000', inputmode: 'numeric'});
+      const res = el('div');
+      const calldata = () => concat(unhex(f.selector), ...argWords(fields));
+      const btn = el('button', {class: f.view ? 'light' : '', on: {click: async () => {
+        try {
+          const to = parseAddress(at.value);
+          if (f.view) {                      // a read: nothing is signed, nothing is paid
+            const r = await api('/contract/call', {to: at.value.trim(), data: hex(calldata()), from: wallet.address});
+            if (r.success) say(res, f.returns ? name + ' = ' + shownValue(f.returns, unhex(r.output)) : 'Exécuté sans erreur.', true);
+            else say(res, 'Refusé : ' + refusal(r), false);
+            return;
+          }
+          const v = val && val.value.trim() ? parseAmount(val.value) : 0n;
+          const r = await contractTx(res, btn, 'Appeler ' + name + ' sur\n' + at.value.trim() +
+                                     (v ? '\navec ' + amount(v) + ' RGC' : '') + ' ?',
+                                     KINDS.CONTRACT_CALL, to, v, calldata(), parseInt(gas.value, 10) || 0);
+          if (!r) return;
+          if (!r.rec.success) { say(res, 'Refusé par le contrat : ' + refusal(r.rec) + ' (le gas utilisé est payé, rien d’autre n’a changé).', false); return; }
+          const back = f.returns && r.rec.output ? ' — résultat : ' + shownValue(f.returns, unhex(r.rec.output)) : '';
+          say(res, 'Fait (gas utilisé ' + r.rec.gas_used.toLocaleString('fr-FR') + ')' + back +
+              (r.rec.logs.length ? ' — ' + r.rec.logs.length + ' événement(s)' : '') + '.', true);
+        } catch (e) { say(res, e.message, false); }
+      }}}, f.view ? 'Lire' : 'Envoyer');
+      const tags = [f.view ? 'lecture seule, gratuit' : '', f.payable ? 'accepte des REGAM' : ''].filter(Boolean).join(', ');
+      return el('div', {class: 'fn fnc'}, el('b', {class: 'mono'}, f.signature + (f.returns ? ' → ' + f.returns : '')),
+        tags ? el('div', {class: 'muted'}, tags) : '',
+        ...fields.flatMap(x => [el('label', {}, x.name + ' (' + x.type + ')'), x.input]),
+        ...(val ? [el('label', {}, 'REGAM envoyés (RGC)'), val] : []),
+        ...(gas ? [el('label', {}, 'Gas autorisé'), gas] : []), res, btn);
+    });
+    return el('div', {class: 'fn'}, el('h2', {}, 'Utiliser un contrat déployé'),
+      el('label', {}, 'Adresse du contrat'), at, ...parts);
+  };
+  draw();
+  return el('div', {}, el('h2', {}, 'Contrats'),
+    el('p', {class: 'muted'}, 'Charge la description d’un contrat écrit en REGAM Script (le fichier .contrat.json ' +
+       'fait par « regam script-compile »), puis déploie-le ou appelle ses fonctions. Les lectures sont gratuites ; ' +
+       'un appel qui change quelque chose est signé ici, comme un envoi, et ne coûte que le gas utilisé.'),
+    file, paste, el('button', {class: 'light', on: {click: () => load(paste.value)}}, 'Charger le texte collé'), box, out);
 }
 
 function keyView() {

@@ -159,6 +159,26 @@ rsvm contract --address RG…contrat --script docs/exemples-rsvm/sequestre.rsc -
 Les valeurs se séparent par des espaces : adresses `RG…`, `true`/`false`, nombres entiers,
 montants en REGAM terminés par `rgc` (`1,5rgc`).
 
+### Depuis le portefeuille web (onglet « Contrats »)
+
+Sur un réseau qui a les contrats (un testnet, pas le mainnet : l'onglet n'apparaît pas
+ailleurs), le portefeuille du navigateur déploie et appelle un contrat **par nom**, sans
+terminal :
+
+1. `regam script-compile --source mon-contrat.rsc --out dossier` écrit
+   `NomDuContrat.contrat.json` : la description des fonctions et le code ;
+2. dans l'onglet **Contrats**, on choisit ce fichier (ou on colle son contenu) ;
+3. **Déployer ce contrat** : on remplit les valeurs de `init`, les REGAM confiés au contrat
+   et le gas ; la transaction est signée dans le navigateur, comme un envoi, et la page
+   affiche l'adresse du contrat ;
+4. **Utiliser un contrat déployé** : chaque fonction a ses champs. Une fonction `view` se
+   **lit** gratuitement, sans signature ; les autres s'**envoient** (signées, seul le gas
+   utilisé est payé). Un refus du contrat s'affiche avec son message (« not owner »…).
+
+Les valeurs s'écrivent comme en ligne de commande : `RG…`, `true`/`false`, un entier, ou un
+montant en REGAM suivi de `rgc` (`1,5 rgc`). Une valeur mal écrite est refusée avant toute
+signature.
+
 En Python :
 
 ```python
