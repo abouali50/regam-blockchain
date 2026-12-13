@@ -1046,6 +1046,12 @@ class Compiled:
     def init_args(self, *args) -> bytes:
         return _encode(self.abi["init"], args, "init")
 
+    def package(self) -> dict:
+        """Everything a wallet needs to deploy and call the contract by name: its
+        description (functions, selectors, events) and its code (.contrat.json)."""
+        return {"format": "regam-contrat/1", "abi": self.abi, "runtime": self.runtime.hex(),
+                "init": self.init.hex()}
+
     def topic(self, event: str) -> bytes:
         return bytes.fromhex(self.abi["events"][event]["topic"])
 

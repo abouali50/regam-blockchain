@@ -16,9 +16,11 @@
 	# Une seule ecriture possible : POST /tx, une transaction deja signee par son
 	# proprietaire, transmise a la passerelle publique (un observateur sans cle).
 	# Tout le reste est en lecture seule.
+	# POST /contract/call : une exécution de contrat en lecture seule (rien n'est
+	# écrit, aucuns frais, gas borné par le nœud), pour le portefeuille web.
 	@transaction {
 		method POST
-		path /tx
+		path /tx /contract/call
 	}
 	handle @transaction {
 		request_body {
