@@ -16,7 +16,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 4b | Les règles : transactions, époques, comité, jetons, pièces, contrats (`exec`, `chain`, `genesis`) | des chaînes entières rejouées depuis leur genesis : même racine d'état à chaque bloc ; des milliers de transactions acceptées ou refusées comme Python, avec le même motif | **fait** |
 | 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
-| 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** en local ; comparaison des deux API sur le testnet puis le mainnet : à lancer |
+| 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** en local et sur le testnet de Paris ; comparaison des deux API sur le mainnet : à refaire (voir plus bas) |
 | 5c | Le consensus : proposer et voter | testnet seulement | à faire |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
@@ -405,5 +405,27 @@ suit le nœud Python, il ouvre son API en lecture seule sur le serveur, et
 `deploy/comparer-api-rust.py` pose aux deux nœuds les mêmes questions (état, comité, comptes
 et minage des validateurs et des comptes vus dans les derniers blocs, trente derniers
 blocs). La chaîne avance pendant ce temps : une série de questions ne compte que si les deux
-nœuds étaient au même bloc au début et à la fin. Essayé en local sur une chaîne qui avance
-(un bloc par seconde) ; sur les serveurs, à lancer.
+nœuds étaient au même bloc au début et à la fin.
+
+Chaque valeur que les deux nœuds donnent doit être la même. Un champ qu'un seul des deux
+donne est listé à part, sans être compté comme un écart : le nœud Rust répond comme la
+dernière version du nœud Python, et un serveur peut faire tourner une version plus ancienne.
+
+**Testnet RSVM de Paris, 13 décembre 2026.** 9 685 blocs suivis depuis le genesis, dont 55
+en direct ; 42 réponses comparées au bloc 9 631, les mêmes octets pour les deux nœuds. Aucune
+transaction n'a circulé pendant l'essai : la file du nœud Rust n'y a rien reçu.
+
+**Mainnet, le même soir, premier essai.** Le suivi a réussi, et la comparaison a annoncé des
+écarts qui n'en étaient pas. Le validateur du mainnet tourne avec le code Python d'avant la
+règle `CONTRACT_RECEIPTS` (la passerelle publique le montre : pas de champ `rsvm_root` dans
+un bloc, pas de `polw2` dans l'état). Son API a donc moins de champs que celle de Rust, et le
+comparateur comptait un champ absent comme une différence. Dans ce que le terminal a montré,
+les valeurs étaient les mêmes des deux côtés.
+
+Le comparateur a été corrigé comme dit plus haut, puis la situation du mainnet a été
+répétée en local : quatre validateurs lancés avec le code Python du 12 décembre, un nœud
+Rust qui les suit (les règles plus récentes données comme inactives), 48 réponses comparées :
+les mêmes valeurs dans tous les champs communs, et sept champs que cette version de Python
+ne donne pas (`block.rsvm_root`, `mining.onion`, `mining.puzzle.algorithm`,
+`mining.puzzle.version`, `status.call_tokens`, `status.contract_receipts`, `status.polw2`).
+Second essai sur le mainnet : à lancer.

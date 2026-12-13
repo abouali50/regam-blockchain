@@ -261,8 +261,10 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
             assert (await ask(there, "/tx", {"tx": b.encode().hex()}))[0] == 200
             bad = transfer(bob, alice.address, UNIT, 3, FEE, P.chain_id)
             bad.signature = bytes(len(bad.signature))
+            # (a validator's ticket may wait too, if the chain stopped as an epoch began: both hold it)
             for _ in range(100):
-                if len(nodes[0].node.mempool) == 2 and json.loads((await ask(there, "/status"))[2])["mempool"] == 2:
+                waiting = len(nodes[0].node.mempool)
+                if waiting >= 2 and json.loads((await ask(there, "/status"))[2])["mempool"] == waiting:
                     break
                 await asyncio.sleep(0.05)
 
@@ -282,7 +284,8 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
             py_status, rs_status = json.loads(py[2]), json.loads(rs[2])
             assert py[:2] == rs[:2] and list(py_status) == list(rs_status)
             assert {k: v for k, v in py_status.items() if k not in own} == {k: v for k, v in rs_status.items() if k not in own}
-            assert rs_status["mempool"] == 2 and rs_status["is_validator"] is False and rs_status["peers"] == 1
+            assert rs_status["mempool"] == len(nodes[0].node.mempool) >= 2
+            assert rs_status["is_validator"] is False and rs_status["peers"] == 1
 
             measured = {"exec_ms", "gas_used", "exec_source"}        # timings a node takes for itself
             kinds, tickets, late = set(), 0, 0
@@ -337,13 +340,18 @@ def test_the_api_comparer_tells_same_from_different():
     import threading
     address = format_address(bytes(range(32)))
 
-    def answers(height=5, votes=10, held_from=1):
+    def answers(height=5, votes=10, held_from=1, old=False):
         block = {"height": 0, "proposer": address, "txs": [{"from": address, "to": address}], "exec_ms": None,
-                 "signers": [address]}
-        out = {"/status": (200, {"height": height, "is_validator": False, "peers": 1, "known_addresses": 0}),
+                 "rsvm_root": None, "signers": [address]}
+        status = {"height": height, "polw2": False, "is_validator": False, "peers": 1, "known_addresses": 0}
+        puzzle = {"version": 1, "log_n": 4}
+        if old:                                  # an earlier version of the API: fewer fields, the same values
+            del block["rsvm_root"], status["polw2"], puzzle["version"]
+        out = {"/status": (200, status),
                "/validators": (200, {"validators": [{"address": address, "votes": votes}], "excluded": []}),
                f"/account/{address}": (200, {"address": address, "nonce": 3}),
-               f"/mining/{address}": (200, {"epoch": 1}), "/account/RG00": (400, {"error": "malformed address"})}
+               f"/mining/{address}": (200, {"epoch": 1, "puzzle": puzzle}),
+               "/account/RG00": (400, {"error": "malformed address"})}
         for h in range(held_from, height + 1):
             out[f"/block/{h}"] = (200, {**block, "height": h})
         return out
@@ -376,15 +384,24 @@ def test_the_api_comparer_tells_same_from_different():
         return done.returncode, done.stdout
 
     code, said = compare(answers(), answers())
-    assert code == 0 and "10 réponses comparées au bloc 5" in said, said
+    assert code == 0 and "10 réponses comparées au bloc 5, les mêmes pour le nœud Python" in said, said
     # the node asked second holds only the last blocks, and its own fields differ: still the same
     mine = answers(held_from=3)
-    mine["/status"] = (200, {"height": 5, "is_validator": True, "peers": 4, "known_addresses": 9})
+    mine["/status"] = (200, {**mine["/status"][1], "is_validator": True, "peers": 4, "known_addresses": 9})
     mine["/block/4"] = (200, {**mine["/block/4"][1], "exec_ms": 1.5})
     code, said = compare(answers(), mine)
-    assert code == 0 and "8 réponses comparées" in said, said
-    code, said = compare(answers(), answers(votes=11))                # one field of one answer
-    assert code == 1 and "1 réponses différentes" in said and "/validators" in said, said
+    assert code == 0 and "8 réponses comparées au bloc 5, les mêmes pour le nœud Python" in said, said
+    # the first node runs an earlier version of the API: the fields it lacks are named, and are
+    # not differences as long as every value both give is the same
+    code, said = compare(answers(old=True), answers())
+    assert code == 0 and "les mêmes valeurs dans tous les champs que les deux nœuds donnent" in said, said
+    assert "ne donne pas (son code est d'une version plus ancienne) : block.rsvm_root, mining.puzzle.version, " \
+           "status.polw2" in said and "le nœud Rust ne donne pas" not in said, said
+    code, said = compare(answers(), answers(old=True))                # the other way round: said too
+    assert code == 0 and "champs que le nœud Rust ne donne pas : block.rsvm_root" in said, said
+    code, said = compare(answers(old=True), answers(votes=11))        # one value of one answer, old API or not
+    assert code == 1 and "1 valeurs différentes dans 10 réponses au bloc 5" in said, said
+    assert "/validators : validators[].votes : Python 10, Rust 11" in said, said
     code, said = compare(answers(), answers(height=4))                # never on the same block
     assert code == 2 and "bloc stable" in said, said
 
@@ -419,7 +436,17 @@ def test_the_rust_api_at_the_turn_of_an_epoch(noeud, tmp_path):
             for _ in range(3):                                     # up to three epochs to catch the moment
                 await wait_until(lambda: chain.height and chain.height % P.epoch_blocks == 0, timeout=40)
                 top = chain.height
-                answers = [(await asyncio.to_thread(_get, here, p), await asyncio.to_thread(_get, there, p)) for p in paths]
+                answers = []
+                for path in paths:
+                    # A validator solves its ticket of the new epoch within moments, and the
+                    # Rust node hears it a moment after the Python node took it: a question
+                    # that falls between the two is asked again.
+                    for _ in range(4):
+                        both = (await asyncio.to_thread(_get, here, path), await asyncio.to_thread(_get, there, path))
+                        if both[0] == both[1]:
+                            break
+                        await asyncio.sleep(0.05)
+                    answers.append(both)
                 status = json.loads((await asyncio.to_thread(_get, there, "/status"))[2])
                 if chain.height == top and status["height"] == top:
                     break
@@ -430,7 +457,10 @@ def test_the_rust_api_at_the_turn_of_an_epoch(noeud, tmp_path):
                 assert py == rs, (path, py, rs)
             mining, account = json.loads(answers[0][1][2]), json.loads(answers[1][1][2])
             assert mining["seed"] == chain.tip_hash.hex() and mining["epoch"] == top // P.epoch_blocks
-            assert mining["can_mine"] is True and account["has_ticket"] is False
+            # no ticket of the new epoch is in a block yet; the validator's own may already wait
+            assert account["has_ticket"] is False
+            assert mining["reason"] in ("", "this identity already has its ticket for the epoch")
+            assert mining["can_mine"] is (mining["reason"] == "")
             assert chain.state.committed(vkeys[0].address).ticket_epoch == mining["epoch"] - 1   # it mined the epoch that ends
         finally:
             if rust is not None and rust.returncode is None:
