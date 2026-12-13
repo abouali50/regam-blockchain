@@ -178,6 +178,7 @@ c.abi                        # fonctions, sélecteurs, événements
 | `docs/exemples-rsvm/coffre.rsc` | dépôts de tous, retrait par le seul propriétaire |
 | `docs/exemples-rsvm/sequestre.rsc` | séquestre acheteur / vendeur / arbitre |
 | `docs/exemples-rsvm/multisig.rsc` | portefeuille à 3 signataires, paiement à 2 approbations |
+| `docs/exemples-rsvm/vente.rsc` | vente de jetons natifs à prix fixe, limite par acheteur, arrêt et reprise des invendus |
 
 Tous sont testés (`tests/test_script.py`) : compilés, déployés, appelés, refus compris.
 
@@ -188,9 +189,11 @@ rsvm rsvm-essais --key /var/lib/regam-rsvm/faucet.json
 ```
 
 crée quatre personnages (acheteur, vendeur, arbitre, bénéficiaire), leur donne 20 RGC chacun,
-puis déploie et utilise le séquestre et la multisignature par de vraies transactions. Chaque
-étape est vérifiée sur la chaîne (reçus, soldes, lectures) : 19 vérifications, dont les refus
-attendus (un vendeur qui veut se payer lui-même, un non-signataire, une double approbation).
+puis déploie et utilise le séquestre, la multisignature et la vente de jetons (avec un vrai
+jeton natif créé pour l'occasion) par de vraies transactions. Chaque étape est vérifiée sur la
+chaîne (reçus, soldes, lectures) : 29 vérifications, dont les refus attendus (un vendeur qui
+veut se payer lui-même, un non-signataire, une double approbation, un achat au-delà de la
+limite, un achat après l'arrêt de la vente).
 La commande refuse un réseau sans contrats, donc le mainnet.
 
 ## Limites de la version 0.2
@@ -203,4 +206,4 @@ La commande refuse un réseau sans contrats, donc le mainnet.
   ML-DSA-65 fait 1 953 octets, elle demande des données plus longues qu'un mot.
 - Un événement a un seul sujet (son nom) ; ses valeurs sont dans ses données.
 - Le compilateur n'optimise pas : le code est sûr et lisible avant d'être court. Les
-  quatre exemples font de 300 à 1 200 octets, loin de la limite de 9 013 octets en v0.
+  cinq exemples font de 450 à 1 400 octets, loin de la limite de 9 013 octets en v0.
