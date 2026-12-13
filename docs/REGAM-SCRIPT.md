@@ -181,6 +181,18 @@ c.abi                        # fonctions, sélecteurs, événements
 
 Tous sont testés (`tests/test_script.py`) : compilés, déployés, appelés, refus compris.
 
+### Les essayer pour de vrai sur un testnet
+
+```
+rsvm rsvm-essais --key /var/lib/regam-rsvm/faucet.json
+```
+
+crée quatre personnages (acheteur, vendeur, arbitre, bénéficiaire), leur donne 20 RGC chacun,
+puis déploie et utilise le séquestre et la multisignature par de vraies transactions. Chaque
+étape est vérifiée sur la chaîne (reçus, soldes, lectures) : 19 vérifications, dont les refus
+attendus (un vendeur qui veut se payer lui-même, un non-signataire, une double approbation).
+La commande refuse un réseau sans contrats, donc le mainnet.
+
 ## Limites de la version 0.2
 
 - Trois types seulement, pas de tableaux ni de structures, pas de chaînes de caractères
