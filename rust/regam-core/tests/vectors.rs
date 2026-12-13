@@ -175,3 +175,74 @@ fn blocks() {
         assert!(Block::decode(&bytes(bad)).is_err());
     }
 }
+
+fn hash32(v: &Value) -> [u8; 32] {
+    bytes(v).try_into().expect("32 bytes")
+}
+
+#[test]
+fn equihash() {
+    use regam_core::polw;
+    let v = vectors();
+    let (mut good, mut bad) = (0, 0);
+    for case in list(&v, "equihash") {
+        let log_n = case["log_n"].as_u64().unwrap() as u32;
+        let (seed, addr, proof) = (hash32(&case["seed"]), hash32(&case["addr"]), bytes(&case["proof"]));
+        let ok = polw::verify2(log_n, &seed, &addr, &proof);
+        assert_eq!(ok, case["ok"].as_bool().unwrap(), "proof {}", case["proof"]);
+        if ok {
+            good += 1;
+            // packing is the same both ways, and Rust solves the same puzzle
+            let c = polw::eq_c(log_n);
+            let indices = polw::unpack(c, &proof[8..]).unwrap();
+            assert_eq!(polw::pack(c, &indices), &proof[8..]);
+            let mine = polw::solve2(log_n, &seed, &addr, 0);
+            assert!(polw::verify2(log_n, &seed, &addr, &mine));
+            assert_eq!(mine.len(), polw::proof_len(c));
+        } else {
+            bad += 1;
+        }
+    }
+    assert!(good > 0 && bad > good);
+}
+
+#[test]
+fn beacon() {
+    use regam_core::beacon::{self, Onion};
+    let v = vectors();
+    assert_eq!(beacon::beacon_key().to_vec(), bytes(&v["beacon_key"]));
+    for case in list(&v, "onions") {
+        let seed = hash32(&case["seed"]);
+        let anchor = case["anchor_epoch"].as_u64().unwrap();
+        assert_eq!(beacon::anchor_value(&seed, anchor), hash32(&case["anchor"]));
+        for reveal in list(case, "reveals") {
+            let epoch = reveal[0].as_u64().unwrap();
+            let value = beacon::reveal_value(&seed, anchor, epoch);
+            assert_eq!(value, hash32(&reveal[1]));
+            assert_eq!(beacon::walk(&value, epoch - anchor), hash32(&case["anchor"]));
+        }
+    }
+    for case in list(&v, "beacon_parts") {
+        let seed = hash32(&case["seed"]);
+        let epoch = case["epoch"].as_u64().unwrap();
+        let onion = case["onion"].as_array().map(|o| Onion {
+            anchor_epoch: o[0].as_u64().unwrap(),
+            last_epoch: o[1].as_u64().unwrap(),
+            value: hash32(&o[2]),
+        });
+        assert_eq!(beacon::part(&seed, onion.as_ref(), epoch), bytes(&case["part"]));
+        for check in list(case, "checks") {
+            let ok = beacon::check(onion.as_ref(), epoch, check[0].as_u64().unwrap() as u8, &hash32(&check[1])).is_ok();
+            assert_eq!(ok, check[2].as_bool().unwrap());
+        }
+    }
+    for case in list(&v, "beacon_mix") {
+        let (addr, value) = (hash32(&case["addr"]), hash32(&case["value"]));
+        let (prev, mix) = (hash32(&case["beacon"]), hash32(&case["mix"]));
+        let epoch = case["epoch"].as_u64().unwrap();
+        assert_eq!(beacon::contribution(&addr, epoch, &value), hash32(&case["contribution"]));
+        assert_eq!(beacon::xor(&prev, &mix), hash32(&case["xor"]));
+        assert_eq!(beacon::roll(&prev, epoch, &mix), hash32(&case["roll"]));
+        assert_eq!(beacon::onion_key(&addr), hash32(&case["onion_key"]));
+    }
+}

@@ -165,6 +165,58 @@ def make(size: int, rng: random.Random) -> dict:
     assert Header.decode(old_header.encode()) == old_header and Commit.decode(commits[0].encode()) == commits[0]
     whole = blocks[0].encode()
     out["bad_blocks"] = [hx(whole[:-1]), hx(whole + b"\x00"), hx(whole[:50]), ""]
+
+    # --- light mining, version 2: Equihash proofs and what must be refused
+    out["equihash"] = []
+    for log_n, count in ((4, 20 * size), (14, 2)):
+        params = Params(puzzle_log_n=log_n)
+        for _ in range(count):
+            seed, addr = rb(32), rb(32)
+            proof = polw.solve2(params, seed, addr)
+            cases = [(seed, addr, proof)]
+            flipped = bytearray(proof)
+            flipped[rng.randrange(len(proof))] ^= 1 << rng.randrange(8)
+            c = polw.eq_c(params)
+            idx = polw.unpack(c, proof[8:])
+            cases += [(seed, addr, bytes(flipped)), (rb(32), addr, proof), (seed, rb(32), proof),
+                      (seed, addr, proof[:-1]), (seed, addr, proof[:8] + polw.pack(c, idx[16:] + idx[:16])),
+                      (seed, addr, proof[:8] + polw.pack(c, idx[:2] * 16))]
+            for s_, a_, p_ in cases:
+                out["equihash"].append({"log_n": log_n, "seed": hx(s_), "addr": hx(a_), "proof": hx(p_),
+                                        "ok": polw.verify2(params, s_, a_, p_)})
+
+    # --- the seed of the draw: hash onions
+    out["onions"] = []
+    for _ in range(2 + size):
+        seed, anchor = rb(32), rng.randrange(1000)
+        epochs = [anchor + 1, anchor + rng.randint(2, 150), anchor + beacon.ONION_LENGTH - 1]
+        out["onions"].append({"seed": hx(seed), "anchor_epoch": anchor,
+                              "anchor": hx(beacon.anchor_value(seed, anchor)),
+                              "reveals": [[e, hx(beacon.reveal_value(seed, anchor, e))] for e in epochs]})
+    out["beacon_parts"] = []
+    seed = rb(32)
+    chain = (40, 42, beacon.reveal_value(seed, 40, 42))
+    for onion, epoch in ((None, 5), (chain, 43), (chain, 42 + beacon.MAX_GAP), (chain, 43 + beacon.MAX_GAP),
+                         (chain, 42), ((0, beacon.ONION_LENGTH - 1, rb(32)), beacon.ONION_LENGTH)):
+        part = beacon.part(seed, onion, epoch)
+        checks = []
+        for mode, value in ((part[0], part[1:]), (beacon.REVEAL, rb(32)), (2, part[1:]), (beacon.ANCHOR, rb(32))):
+            try:
+                beacon.check(onion, epoch, mode, value)
+                ok = True
+            except beacon.BeaconError:
+                ok = False
+            checks.append([mode, hx(value), ok])
+        out["beacon_parts"].append({"seed": hx(seed), "epoch": epoch, "part": hx(part), "checks": checks,
+                                    "onion": None if onion is None else [onion[0], onion[1], hx(onion[2])]})
+    out["beacon_mix"] = []
+    for _ in range(20 * size):
+        addr, epoch, value, prev, mix = rb(32), rng.getrandbits(40), rb(32), rb(32), rb(32)
+        out["beacon_mix"].append({"addr": hx(addr), "epoch": epoch, "value": hx(value), "beacon": hx(prev),
+                                  "mix": hx(mix), "contribution": hx(beacon.contribution(addr, epoch, value)),
+                                  "xor": hx(beacon.xor(prev, mix)), "roll": hx(beacon.roll(prev, epoch, mix)),
+                                  "onion_key": hx(beacon.onion_key(addr))})
+    out["beacon_key"] = hx(beacon.BEACON_KEY)
     return out
 
 
@@ -179,4 +231,4 @@ if __name__ == "__main__":
     with open(args.sortie, "w") as f:
         json.dump(data, f, separators=(",", ":"))
     print(f"{args.sortie} : {os.path.getsize(args.sortie) // 1024} Ko, "
-          + ", ".join(f"{len(v)} {k}" for k, v in data.items()))
+          + ", ".join(f"{len(v)} {k}" for k, v in data.items() if isinstance(v, list)))

@@ -10,7 +10,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | Étape | Ce qui est écrit en Rust | La preuve | État |
 | --- | --- | --- | --- |
 | 1 | Les bases : encodage, BLAKE2b, adresses, arbres de Merkle, signatures ML-DSA-65, transactions, blocs, votes | vecteurs produits par Python, signature Rust acceptée par Python | **fait** (`regam-core`) |
-| 2 | Le puzzle Equihash et la graine du tirage | solutions croisées Rust / Python | à faire |
+| 2 | Le puzzle Equihash et la graine du tirage (`polw`, `beacon`) | preuves de Python vérifiées par Rust, preuves et valeurs de Rust acceptées par Python | **fait** |
 | 3 | La machine RSVM | mêmes reçus et même gas que Python | à faire |
 | 4 | L'état et l'exécution des blocs | rejeu complet du mainnet, racine d'état identique à chaque bloc | à faire |
 | 5 | Réseau chiffré, consensus, API | un nœud Rust observateur suit le mainnet | à faire |
@@ -18,7 +18,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 
 Tant que l'étape 4 n'est pas prouvée sur tout le mainnet, aucun nœud Rust ne vote.
 
-## Étape 1 : `regam-core`
+## Étapes 1 et 2 : `regam-core`
 
 ```bash
 cd rust && cargo test --release          # contre les vecteurs du dépôt
@@ -37,7 +37,12 @@ Mesure du 13 décembre 2026 (un cœur, même machine) :
 | --- | --- | --- |
 | Décoder un bloc | 41 µs | 2,2 µs |
 | Vérifier une signature | 169 µs | 114 µs |
+| Résoudre le puzzle Equihash du mainnet | 0,9 s | 0,13 s |
+| Vérifier une preuve Equihash | 23 µs | 5,5 µs |
 
 La vérification des signatures gagne peu : Python la confie déjà à OpenSSL, écrit en C.
 Le gain attendu de Rust est ailleurs : l'exécution des blocs et la machine RSVM (étapes 3
 et 4), aujourd'hui en Python pur.
+
+Un mineur plus rapide ne gagne rien de plus : la règle reste un ticket par identité et par
+époque. Résoudre plus vite sert seulement à consommer moins.
