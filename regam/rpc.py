@@ -17,7 +17,9 @@
   GET  /receipt/<tx hash>               what a recent contract transaction did
   POST /tx  {"tx": "<hex>"}    submit a signed transaction
   POST /contract/call {"to": "RG…", "data": "<hex>", "from": "RG…", "amount": "0", "gas": 2000000}
-                               run a contract without a transaction (nothing is written)
+                               run a contract without a transaction (nothing is written);
+                               "token" (id, hex) and "token_amount" (units) imagine tokens
+                               joined to the call (rule CALL_TOKENS)
 
 Each client address is rate limited (HTTP 429 beyond it). Behind a reverse proxy on
 the same machine (Caddy), the client is the last address of X-Forwarded-For.
@@ -46,7 +48,7 @@ from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from . import nfts, tokens
-from .upgrades import CONTRACT_RECEIPTS, CONTRACTS, POLW2, TOKENS
+from .upgrades import CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, POLW2, TOKENS
 from . import rsvm
 from .transaction import (COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_TRANSFER, TICKET, TOKEN_CREATE,
                           TOKEN_KINDS, Transaction, TxError)
@@ -253,6 +255,8 @@ class RpcServer:
         scalars = chain.state.committed_scalars()
         epoch, seed = chain.mining_info()        # epoch of the next block
         if method == "GET" and parts == ["status"]:
+            call_tokens = all(chain.state.rule(rule, chain.height + 1)
+                              for rule in (CALL_TOKENS, CONTRACTS, TOKENS))
             return 200, {
                 "chain_id": p.chain_id,
                 # Do native tokens and collections exist in the next block? (upgrades.py)
@@ -263,8 +267,11 @@ class RpcServer:
                 "contract_receipts": chain.state.rule(CONTRACT_RECEIPTS, chain.height + 1),
                 # Mining version 2: Equihash puzzle and random beacon (polw.py, beacon.py).
                 "polw2": chain.state.rule(POLW2, chain.height + 1),
-                # The gas schedule this node's machine applies (rsvm/opcodes.py).
-                "gas_schedule": rsvm.GAS_SCHEDULE,
+                # May a contract call join native tokens in the next block? (upgrades.py)
+                "call_tokens": call_tokens,
+                # The gas schedule this node's machine applies to the next block
+                # (rsvm/opcodes.py): 2 where the rule CALL_TOKENS applies, 1 elsewhere.
+                "gas_schedule": rsvm.GAS_SCHEDULE_CALL_TOKENS if call_tokens else rsvm.GAS_SCHEDULE,
                 "create_fee": chain.state.create_fee(chain.height + 1),
                 "shard": chain.shard_id,
                 "shards": p.shard_count,
@@ -374,12 +381,23 @@ class RpcServer:
             if chain.state.committed_record(rsvm.code_key(to)) is None:
                 return 404, {"error": "no contract at this address"}
             height = chain.height + 1
+            # Tokens imagined with the call: as the transaction CONTRACT_CALL_TOKEN
+            # would join them, and only where its rule applies.
+            token, token_amount = b"", 0
+            if req.get("token"):
+                token = bytes.fromhex(req["token"])
+                token_amount = int(req.get("token_amount", 0) or 0)
+                if len(token) != 32 or not 0 < token_amount < 1 << 64:
+                    return 400, {"error": "bad call"}
+                if not (chain.state.rule(CALL_TOKENS, height) and chain.state.rule(TOKENS, height)):
+                    return 400, {"error": "this network does not join tokens to a call"}
             timestamp_ms = chain.tip.timestamp_ms + chain.params.block_time_ms
             epoch = epoch_of(chain.params, height)
             result, logs = rsvm.simulate(chain.state, sender, to, data, amount, gas, height,
-                                         timestamp_ms, epoch)
+                                         timestamp_ms, epoch, token, token_amount)
             execution = gas - result.gas_left
-            intrinsic = rsvm.intrinsic_gas(data, False)
+            intrinsic = rsvm.intrinsic_gas(bytes(40) + data if token else data, False,
+                                           joins_tokens=bool(token))
             return 200, {
                 "success": result.success, "output": result.output[:rsvm.MAX_OUTPUT].hex(),
                 "output_size": len(result.output),

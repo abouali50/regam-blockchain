@@ -16,6 +16,8 @@ the EVM does not use:
   0xB1 PQVERIFY   verify an ML-DSA-65 signature (FIPS 204, post-quantum)
   0xB2 TOKENBAL   balance of a native token (tokens.py) held by an address
   0xB3 TOKENSEND  pay units of a native token the contract holds
+  0xB4 TOKENID    the native token joined to this call, 0 if none   (rule CALL_TOKENS)
+  0xB5 TOKENVALUE how many units of it were joined, 0 if none       (rule CALL_TOKENS)
 
 Gas. Each instruction has a fixed price; the instructions that read or write
 memory add the cost of growing it, and the ones that call, store or verify add
@@ -64,6 +66,10 @@ SWAP1, SWAP16 = 0x90, 0x9F
 LOG0, LOG4 = 0xA0, 0xA4
 # --- REGAM
 TRANSFER, PQVERIFY, TOKENBAL, TOKENSEND = 0xB0, 0xB1, 0xB2, 0xB3
+TOKENID, TOKENVALUE = 0xB4, 0xB5
+# The instructions that exist only where the rule CALL_TOKENS applies (upgrades.py).
+# Elsewhere the machine treats them as it always did: invalid instructions.
+CALL_TOKEN_OPS = frozenset((TOKENID, TOKENVALUE))
 # --- calls and exits
 CALL, RETURN, REVERT = 0xF1, 0xF3, 0xFD
 
@@ -78,6 +84,13 @@ CALL, RETURN, REVERT = 0xF1, 0xF3, 0xFD
 # a rule with its own activation height; the machine must keep the old schedule
 # for the blocks before that height.
 GAS_SCHEDULE = 1
+# Schedule 2 is schedule 1, with no price changed, plus what the rule CALL_TOKENS adds:
+# the two instructions TOKENID and TOKENVALUE (they read the frame, like CALLVALUE, and
+# cost the same) and GAS_CALL_TOKEN, paid before the first instruction by a call that
+# joins tokens (it writes the same two balances as TOKENSEND, and costs the same).
+# These three prices are a proposal of 13 December 2026, to be confirmed by
+# Aziz Mernissi before the rule is given a height on any network that must last.
+GAS_SCHEDULE_CALL_TOKENS = 2
 CHEAP_FACTOR = 8           # the cheap instructions, times their EVM price (see above)
 GAS_ZERO = 0
 GAS_BASE, GAS_VERYLOW, GAS_LOW, GAS_MID, GAS_HIGH = (2 * CHEAP_FACTOR, 3 * CHEAP_FACTOR,
@@ -98,6 +111,7 @@ GAS_TRANSFER = 9_000
 GAS_PQVERIFY = 50_000      # an ML-DSA-65 verification: the heaviest thing a contract can ask
 GAS_TOKENBAL = 400
 GAS_TOKENSEND = 10_000
+GAS_CALL_TOKEN = 10_000    # schedule 2: moving the tokens joined to a call
 GAS_MEMORY_WORD = 3        # linear part of growing the memory ...
 GAS_MEMORY_QUAD = 512      # ... and the divisor of its quadratic part
 
@@ -123,6 +137,7 @@ _SIMPLE = {
     GAS: (0, 1, GAS_BASE), JUMPDEST: (0, 0, GAS_JUMPDEST),
     TRANSFER: (2, 1, GAS_TRANSFER), PQVERIFY: (6, 1, GAS_PQVERIFY), TOKENBAL: (2, 1, GAS_TOKENBAL),
     TOKENSEND: (3, 1, GAS_TOKENSEND),
+    TOKENID: (0, 1, GAS_BASE), TOKENVALUE: (0, 1, GAS_BASE),
     CALL: (7, 1, GAS_CALL), RETURN: (2, 0, GAS_ZERO), REVERT: (2, 0, GAS_ZERO),
 }
 
@@ -138,6 +153,7 @@ _NAMES = {
     MLOAD: "MLOAD", MSTORE: "MSTORE", MSTORE8: "MSTORE8", SLOAD: "SLOAD", SSTORE: "SSTORE",
     JUMP: "JUMP", JUMPI: "JUMPI", PC: "PC", MSIZE: "MSIZE", GAS: "GAS", JUMPDEST: "JUMPDEST",
     TRANSFER: "TRANSFER", PQVERIFY: "PQVERIFY", TOKENBAL: "TOKENBAL", TOKENSEND: "TOKENSEND",
+    TOKENID: "TOKENID", TOKENVALUE: "TOKENVALUE",
     CALL: "CALL", RETURN: "RETURN", REVERT: "REVERT",
 }
 

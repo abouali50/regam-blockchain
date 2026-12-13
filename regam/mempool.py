@@ -15,12 +15,13 @@ from .state import check_ticket2, mandate_backing
 from .upgrades import MANDATE_LOCK
 from . import nfts, tokens
 from .rsvm import contracts as rsvm
-from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CONTRACT_DEPLOY,
+from .transaction import (CALL_KINDS, COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL_TOKEN,
+                          CONTRACT_DEPLOY,
                           CONTRACT_KINDS, NFT_BURN, NFT_KINDS,
                           NFT_MINT, NFT_TRANSFER, STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE,
                           TOKEN_KINDS, TOKEN_MINT, TOKEN_TRANSFER, TRANSFER, UNSTAKE,
                           Transaction, TxError)
-from .upgrades import CONTRACTS, POLW2, TOKENS
+from .upgrades import CALL_TOKENS, CONTRACTS, POLW2, TOKENS
 
 
 class MempoolError(Exception):
@@ -84,7 +85,8 @@ class Mempool:
         try:
             tx.check_static(p, chain.state.rule(TOKENS, chain.height + 1),
                             chain.state.rule(CONTRACTS, chain.height + 1),
-                            chain.state.rule(POLW2, chain.height + 1))
+                            chain.state.rule(POLW2, chain.height + 1),
+                            chain.state.rule(CALL_TOKENS, chain.height + 1))
         except TxError as e:
             raise MempoolError(str(e)) from e
         if tx.chain_id != p.chain_id:
@@ -124,10 +126,9 @@ class Mempool:
                 if token.supply + queued + tx.amount > tokens.MAX_SUPPLY:
                     raise MempoolError("the token would exceed the largest supply")
             else:
-                # Same rule for a token: all that is pending for it, sent or destroyed,
-                # must fit in what is held.
-                queued = sum(t.amount for t in others
-                             if t.kind in (TOKEN_TRANSFER, TOKEN_BURN) and t.payload == tx.payload)
+                # Same rule for a token: all that is pending for it, sent, destroyed
+                # or joined to a contract call, must fit in what is held.
+                queued = sum(_token_spent(t, tx.payload) for t in others)
                 if tokens.balance_of(chain.state, tx.payload, sender,
                                      committed=True) < tx.amount + queued:
                     raise MempoolError("insufficient token balance")
@@ -138,16 +139,27 @@ class Mempool:
             # that can never run does not sit in the queue: a call to an address
             # without a contract (as of the last final block), or a fee that does
             # not even buy the gas the transaction needs before its first instruction.
-            if tx.kind == CONTRACT_CALL and \
+            if tx.kind in CALL_KINDS and \
                     chain.state.committed_record(rsvm.code_key(tx.to)) is None:
                 raise MempoolError("no contract at this address")
             if tx.kind == CONTRACT_DEPLOY:
                 runtime = rsvm.parse_deploy(tx.payload)[1]
                 needed = rsvm.intrinsic_gas(tx.payload, True, len(runtime))
             else:
-                needed = rsvm.intrinsic_gas(tx.payload, False)
+                needed = rsvm.intrinsic_gas(tx.payload, False,
+                                            joins_tokens=tx.kind == CONTRACT_CALL_TOKEN)
             if rsvm.gas_limit_of(tx.fee, chain.next_base_fee()) < needed:
                 raise MempoolError("the fee does not cover the gas of the transaction")
+            if tx.kind == CONTRACT_CALL_TOKEN:
+                # The tokens joined to the call are spent like a transfer: with all
+                # that already waits for this token, they must fit in what is held.
+                tid = tx.call_token
+                if tokens.get_token(chain.state, tid, committed=True) is None:
+                    raise MempoolError("unknown token")
+                queued = sum(_token_spent(t, tid) for t in others)
+                if tokens.balance_of(chain.state, tid, sender,
+                                     committed=True) < tx.call_token_amount + queued:
+                    raise MempoolError("insufficient token balance")
         if tx.kind == UNSTAKE and \
                 acc.stake < tx.amount + sum(t.amount for t in others if t.kind == UNSTAKE):
             raise MempoolError("insufficient deposit")
@@ -301,6 +313,16 @@ class Mempool:
                           if self._born.get((sender, n), horizon) < horizon]:
                     self._remove(sender, n)
         self._roll_epoch(self.chain.mining_info()[0])
+
+
+def _token_spent(tx: Transaction, tid: bytes) -> int:
+    """Units of the token `tid` that a pending transaction takes from its sender:
+    sent, destroyed, or joined to a contract call."""
+    if tx.kind in (TOKEN_TRANSFER, TOKEN_BURN):
+        return tx.amount if tx.payload == tid else 0
+    if tx.kind == CONTRACT_CALL_TOKEN:
+        return tx.call_token_amount if tx.call_token == tid else 0
+    return 0
 
 
 def _cost(tx: Transaction, created: int) -> int:

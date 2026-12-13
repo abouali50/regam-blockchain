@@ -39,6 +39,10 @@ change ce qui doit l'être :
   destinataire.
 - **Les jetons natifs sont dans la machine.** `TOKENBAL` et `TOKENSEND` lisent et déplacent
   les jetons de REGAM (`docs/JETONS.md`) ; un contrat n'a pas à réinventer un jeton.
+- **Un appel peut porter des jetons** (règle `CALL_TOKENS`, proposée le 13 décembre 2026) :
+  ils passent du signataire au contrat dans la transaction même de l'appel, et reviennent
+  s'il échoue. Pas d'autorisation donnée d'avance à un contrat, donc pas d'autorisation
+  oubliée qu'un contrat pourrait vider plus tard (le modèle « approve » d'Ethereum).
 - **Post-quantique.** `PQVERIFY` vérifie une signature ML-DSA-65 : portefeuilles à
   plusieurs signatures, ordres délégués, preuves de consentement, sans courbe elliptique.
 - **Hachage de la chaîne.** `HASH` est BLAKE2b-256, comme partout dans REGAM.
@@ -162,6 +166,8 @@ d'activation ; le changer est un changement de consensus.
 | B1 | PQVERIFY | pub_off pub_len msg_off msg_len sig_off sig_len → 1/0 | 50 000 | **REGAM** : ML-DSA-65 |
 | B2 | TOKENBAL | jeton détenteur → solde | 400 | **REGAM** : jeton natif |
 | B3 | TOKENSEND | jeton à montant → 1/0 | 10 000 | **REGAM** : jeton natif du contrat |
+| B4 | TOKENID | → jeton joint à l'appel | 16 | **REGAM**, règle `CALL_TOKENS` : 0 si aucun jeton joint |
+| B5 | TOKENVALUE | → unités jointes | 16 | **REGAM**, règle `CALL_TOKENS` : 0 si aucun jeton joint |
 | F1 | CALL | gas à valeur in_off in_len out_off out_len → 1/0 | 700 (+ 9 000 avec valeur) | réentrance refusée |
 | F3 | RETURN | off len → | 0 | |
 | FD | REVERT | off len → | 0 | annule, rend le gas restant |
@@ -183,7 +189,8 @@ adresse sans code transfère simplement la valeur.
 ## Les contrats comme transactions
 
 Deux nouveaux genres de transactions, qui n'existent que là où la règle `CONTRACTS` est
-active (`upgrades.py`) :
+active (`upgrades.py`). Un troisième, l'appel qui joint des jetons, demande en plus la règle
+`CALL_TOKENS` : voir « Jetons joints à un appel » plus bas.
 
 | Genre | `to` | `amount` | `payload` |
 |---|---|---|---|
@@ -240,6 +247,95 @@ soit bouge : mauvais nonce, frais sous les frais du bloc, gas autorisé sous le 
 départ, solde insuffisant pour `frais + gas autorisé + montant`, appel d'une adresse sans
 contrat, bloc sans gas restant, payload trop grand. Une fois le code lancé, la transaction
 est incluse quoi qu'il fasse.
+
+## Jetons joints à un appel (règle `CALL_TOKENS`)
+
+**Proposition du 13 décembre 2026, à relire et à décider.** Absente du mainnet, comme
+`CONTRACTS` ; un réseau neuf (un testnet) l'a dès son premier bloc.
+
+### Le problème
+
+Un contrat ne voit pas qui lui envoie des jetons : recevoir un jeton n'exécute aucun code.
+Pour vendre des jetons à un pool, il fallait donc deux transactions (envoyer les jetons,
+puis appeler le contrat), et entre les deux n'importe qui pouvait appeler le contrat le
+premier et se faire payer à la place du vendeur (`docs/POOL.md`).
+
+### La règle
+
+Un troisième genre de transaction de contrat, qui n'existe que là où les règles `CONTRACTS`,
+`TOKENS` et `CALL_TOKENS` sont actives toutes les trois :
+
+| Genre | `to` | `amount` | `payload` |
+|---|---|---|---|
+| `CONTRACT_CALL_TOKEN` (17) | le contrat | REGAM envoyés avec l'appel | identifiant du jeton (32 octets) ‖ unités (8 octets, gros-boutiste, jamais zéro) ‖ données d'appel (4 096 octets au plus) |
+
+1. **Avant d'exécuter**, en plus des refus d'un appel ordinaire : le jeton doit exister et
+   le signataire doit détenir les unités (« unknown token », « insufficient token
+   balance »). Une transaction refusée ici n'entre pas dans le bloc et ne coûte rien.
+2. Les REGAM de l'appel passent au contrat, **puis les unités du jeton**, puis le code
+   tourne.
+3. Si le code échoue ou annule, les unités et les REGAM **reviennent au signataire** : c'est
+   le même journal qui annule tout. La transaction est incluse et son gas payé.
+4. Le contrat lit `TOKENID` (le jeton) et `TOKENVALUE` (les unités). Sans jeton joint, les
+   deux valent 0.
+5. **Seule une transaction joint des jetons.** Un contrat qui en appelle un autre (`CALL`)
+   ne lui en transmet pas : le contrat appelé lit 0 et 0.
+
+Un appel ne joint qu'un seul jeton. Aucun jeton ne se joint à un déploiement.
+
+### Ce que ça coûte (barème n° 2)
+
+Le barème n° 2 est le barème n° 1, **sans aucun prix changé**, plus trois prix nouveaux
+(`GET /status` montre `gas_schedule` : 2 là où la règle s'applique, 1 ailleurs) :
+
+| Prix | Gas | Pourquoi ce montant |
+|---|---|---|
+| `TOKENID`, `TOKENVALUE` | 16 chacune | elles lisent le cadre d'appel, comme `CALLVALUE` : même prix |
+| Déplacement des jetons joints | 10 000, avant la première instruction | il écrit les deux mêmes soldes que `TOKENSEND` : même prix |
+
+Le gas de départ d'un tel appel est donc `21 000 + 16 × octets de payload + 10 000` (le
+payload compte ses 40 octets d'en-tête). **Ces trois prix sont une proposition** : ils sont
+à confirmer par Aziz Mernissi avant que la règle reçoive une hauteur sur un réseau qui doit
+durer, car un prix ne se change plus sur place une fois des blocs enregistrés.
+
+### Sans la règle, rien ne change
+
+Avant la hauteur de la règle (et sur un réseau qui ne la programme pas, donc le mainnet) :
+la transaction 17 est une transaction inconnue, et les octets `B4` et `B5` sont des
+instructions invalides, **exactement comme avant que la règle existe**. Vérifié de deux
+façons. Le 13 décembre 2026, un scénario de 41 transactions (les six contrats d'exemple
+d'alors, des contrats qui exécutent `B4` et `B5`, une transaction 17) a donné les mêmes
+reçus, octet pour octet, et la même racine d'état avec le code d'avant la règle et avec ce
+code, règle éteinte. Et `tests/test_jetons_joints.py` garde pour toujours la racine d'état
+et les reçus qu'un petit scénario donnait avant la règle : un changement qui les
+modifierait, règle éteinte, fait échouer les tests.
+
+Un testnet déjà en marche qui n'est pas listé dans `upgrades.py` prend la règle depuis son
+premier bloc. Il se relit tel quel si aucun de ses contrats n'a jamais exécuté les octets
+`B4` ou `B5` (aucun contrat compilé par REGAM Script ne les contenait). Dans le doute, le
+recréer (`RSVM_RESET=1`).
+
+### Dans le langage, la ligne de commande et l'API
+
+- REGAM Script : `token_payable`, `token_in`, `token_value` (`docs/REGAM-SCRIPT.md`).
+- Ligne de commande : `contract-call … --token <identifiant> --token-amount <quantité>`,
+  et les mêmes options sur `contract` pour une lecture seule. Avec `--script`, joindre des
+  jetons à une fonction qui n'est pas `token_payable` est refusé avant tout envoi.
+- API : `GET /status` donne `call_tokens` ; `POST /contract/call` accepte `token` et
+  `token_amount` pour imaginer des jetons joints (l'appel échoue si `from` ne les détient
+  pas).
+
+### Ce qui reste à faire
+
+- Relecture extérieure de cette règle, puis décision : prix, puis hauteur sur un testnet.
+- Le portefeuille web (onglet « Contrats ») ne sait pas encore joindre des jetons : par la
+  ligne de commande pour l'instant.
+- L'explorateur et l'historique ne nomment pas encore ce genre de transaction (il s'affiche
+  « type 17 », comme 15 et 16).
+- La liste des jetons d'une adresse (`GET /assets/<adresse>`) ne connaît que les jetons
+  reçus par une transaction de jeton : un jeton reçu d'un contrat (un achat au pool) est
+  bien détenu, mais n'apparaît pas encore dans cette liste.
+- La version Rust (v1) devra reproduire cette règle à l'identique.
 
 ### Reçus
 
@@ -478,6 +574,15 @@ d'ordonnancement, bloc rejoué à l'identique par deux nœuds, réseau local de 
 `tests/test_rsvm_reseau.py` déploie et appelle un contrat sur un vrai réseau local par la
 ligne de commande et l'API.
 
+`tests/test_jetons_joints.py` (33 tests) couvre la règle `CALL_TOKENS` : la machine (les
+jetons arrivent, reviennent si l'appel échoue, un contrat appelé n'en voit pas), la
+transaction (sa forme, ce qui est refusé avant d'exécuter, le gas), le mempool, un réseau de
+quatre nœuds, le langage, et l'absence de tout effet quand la règle est éteinte. Vingt-trois
+fautes introduites exprès dans le code de la règle (jetons non rendus après un échec, règle
+non exigée, solde non vérifié, déplacement gratuit, garde du langage oubliée…) sont toutes
+détectées par ces tests. `tests/test_pool_reseau.py` joue une vente par la ligne de commande
+sur un vrai réseau local.
+
 ## Feuille de route
 
 | Étape | Contenu |
@@ -485,6 +590,7 @@ ligne de commande et l'API.
 | v0 (faite) | machine, hôte, transactions, assembleur, API, ligne de commande, tests |
 | v0.1 | **fait (13 décembre 2026)** : racine des reçus RSVM écrite dans l'en-tête de bloc (`rsvm_root`), vérifiée par chaque validateur, par la règle `CONTRACT_RECEIPTS` (testnet dès le premier bloc, absente du mainnet). **Reste** : événements dans l'explorateur et l'historique ; nouvelle campagne de mesure avec les critères corrigés ; rejeu de l'historique réel du mainnet sur la version candidate ; arithmétique signée si un besoin réel apparaît |
 | v0.2 | **fait (13 décembre 2026)** : REGAM Script, un langage simple compilé vers le bytecode RSVM, avec vérification des types, arithmétique protégée contre les dépassements, fonctions `view` et `payable`, événements ; commande `regam script-compile`, déploiement et appel par nom (`docs/REGAM-SCRIPT.md`). **Reste** : outillage portefeuille (appeler un contrat depuis le portefeuille web), appels entre contrats depuis le langage |
+| jetons joints | **proposé (13 décembre 2026)** : règle `CALL_TOKENS`, transaction `CONTRACT_CALL_TOKEN`, instructions `TOKENID` et `TOKENVALUE`, barème n° 2 ; `token_payable` dans REGAM Script ; vente au pool en une transaction (`docs/POOL.md`). **Reste** : relecture, décision des prix, portefeuille web |
 | réseau de test | ouverture des contrats sur un testnet public pendant plusieurs mois ; aucune hauteur sur le mainnet avant la fin de cette période et une relecture complète du code |
 | v1 | réécriture de la machine en Rust pour les validateurs ; la v0 Python reste l'oracle : mêmes programmes, mêmes résultats, mêmes reçus ; plafonds de gas relevés |
 

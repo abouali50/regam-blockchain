@@ -52,6 +52,17 @@ Rules:
                 ticket has the version 2 form only. Not scheduled on the mainnet:
                 to be tried on a test network first (13 December 2026).
 
+  CALL_TOKENS   Native tokens joined to a contract call (docs/RSVM.md, « Jetons joints
+                à un appel »). The transaction CONTRACT_CALL_TOKEN exists from this
+                height: it calls a contract and moves units of one native token from
+                its sender to the contract in the same transaction, given back if the
+                call fails. From the same height the machine has two more
+                instructions, TOKENID and TOKENVALUE (gas schedule 2: schedule 1 plus
+                these two and the price of the move). Before this height the
+                transaction is unknown and the two instructions are invalid, exactly
+                as they were before this rule existed. Needs CONTRACTS and TOKENS. Not
+                scheduled on the mainnet, like CONTRACTS (13 December 2026).
+
 Restart of a stopped chain (RECOVERIES, decided 13 December 2026). When a third of the
 votes or more stop voting for good (a server lost, a key lost), no block is final any
 more, the epoch never ends and the committee is never renewed: the chain stops and
@@ -81,8 +92,9 @@ TOKENS = "tokens"
 CONTRACTS = "contracts"
 CONTRACT_RECEIPTS = "contract_receipts"
 POLW2 = "polw2"
+CALL_TOKENS = "call_tokens"
 
-RULES = (MANDATE_LOCK, TOKENS, CONTRACTS, CONTRACT_RECEIPTS, POLW2)
+RULES = (MANDATE_LOCK, TOKENS, CONTRACTS, CONTRACT_RECEIPTS, POLW2, CALL_TOKENS)
 NEVER = 1 << 62
 
 # Tickets a block may carry once POLW2 applies (before it: Params.max_block_tickets).
@@ -108,6 +120,8 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         # chosen here. CONTRACT_RECEIPTS (RSVM v0.1) is absent for the same reason.
         # POLW2 (Equihash puzzle, random beacon) is absent too: a height is chosen
         # here only after it has run on a test network.
+        # CALL_TOKENS (tokens joined to a contract call) is absent: it has no meaning
+        # without CONTRACTS, and follows the same path as it.
     },
 }
 

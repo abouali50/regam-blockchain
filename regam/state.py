@@ -24,10 +24,11 @@ from .codec import Writer
 from .config import block_reward, epoch_of, fee_burn, is_epoch_start
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
-from .upgrades import CONTRACTS, CREATE_FEE, MANDATE_LOCK, POLW2, TOKENS, fee_at
+from .upgrades import CALL_TOKENS, CONTRACTS, CREATE_FEE, MANDATE_LOCK, POLW2, TOKENS, fee_at
 from . import nfts, tokens
 from .rsvm import contracts as rsvm
-from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CONTRACT_DEPLOY,
+from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CONTRACT_CALL_TOKEN,
+                          CONTRACT_DEPLOY,
                           CONTRACT_KINDS, NFT_BURN, NFT_KINDS, NFT_MINT, NFT_TRANSFER, STAKE,
                           TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_KINDS, TOKEN_MINT,
                           TOKEN_TRANSFER, TRANSFER, UNSTAKE, Transaction, TxError)
@@ -786,10 +787,14 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
                         raise TxError("only the owner of a piece may give it or destroy it")
         except nfts.NftError as e:
             raise TxError(str(e)) from e
-    elif kind in CONTRACT_KINDS and state.rule(CONTRACTS, height):
+    elif kind in CONTRACT_KINDS and state.rule(CONTRACTS, height) and (
+            kind != CONTRACT_CALL_TOKEN
+            or (state.rule(CALL_TOKENS, height) and state.rule(TOKENS, height))):
         # Smart contracts (rsvm/contracts.py). Everything that can be refused is
         # refused here, before anything moves; once the code runs, the transaction
         # is included whatever the code does, and pays the gas it used.
+        # A call that joins tokens exists only under the rule CALL_TOKENS: before it,
+        # it falls through to "unknown transaction kind" below, as it always did.
         if shards > 1:
             raise TxError("contracts are not available on a network with several shards")
         gas_limit = rsvm.gas_limit_of(tx.fee, base_fee)
@@ -802,13 +807,21 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
         else:
             if not state.record(rsvm.code_key(tx.to)):
                 raise TxError("no contract at this address")
-            needed = rsvm.intrinsic_gas(tx.payload, False)
+            needed = rsvm.intrinsic_gas(tx.payload, False,
+                                        joins_tokens=kind == CONTRACT_CALL_TOKEN)
         if gas_limit < needed:
             raise TxError("the fee does not cover the gas of the transaction")
         if state.block_gas_used + gas_limit > rsvm.BLOCK_GAS_LIMIT:
             raise TxError("the block has no gas left for this transaction")
         if spendable < base_fee + gas_limit * rsvm.GAS_PRICE + tx.amount:
             raise TxError("insufficient balance for the gas and the amount")
+        if kind == CONTRACT_CALL_TOKEN:
+            # The tokens joined to the call are held before anything runs, like the
+            # amount: a call that could not bring them is refused, not included.
+            if tokens.get_token(state, tx.call_token) is None:
+                raise TxError("unknown token")
+            if tokens.balance_of(state, tx.call_token, sender) < tx.call_token_amount:
+                raise TxError("insufficient token balance")
     else:
         raise TxError("unknown transaction kind")
 
