@@ -107,11 +107,34 @@ def test_the_pool_page_shows_what_the_chain_says(tmp_path, procs):
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
 
-        # l'accueil : une invitation, pas une page vide
+        # l'accueil : la liste des pools. Le vrai pool y est, le contrat qui l'imite non.
+        listed = read("/pool/list")
+        assert listed["count"] == 1 and listed["next"] is None
+        assert [p["address"] for p in listed["pools"]] == [pool]
+        line = listed["pools"][0]
+        assert line["state"] == "open" and line["rgc"] == str(2025 * 10 ** 9)
+        assert line["token"]["symbol"] == "ATLAS" and line["lock"] == sheet["lock"] | {
+            "remaining_ms": line["lock"]["remaining_ms"]}
+        assert (line["alerts"], line["cautions"]) == (
+            sum(s["level"] == "danger" for s in sheet["signals"]),
+            sum(s["level"] == "warn" for s in sheet["signals"]))
         page.goto(url + "/pools")
-        page.wait_for_selector(".intro h1")
+        page.wait_for_selector(".list .item")
         assert "Voir le cadenas avant d’acheter" in page.inner_text(".intro")
         assert page.locator("#nocontracts").count() == 0      # ce réseau a les contrats
+        assert page.inner_text("#count") == "Un seul pool pour l’instant."
+        assert page.locator(".list .item").count() == 1 and page.locator("#more").is_hidden()
+        row = page.inner_text(".list .item")
+        assert "ATLAS" in row and "Sous cadenas encore 89 jours" in row and "2\u202f025 RGC" in row
+        assert "<img src=x onerror=alert(1)>Atlas" in row and "\u202e" not in row
+        assert page.locator("#view img").count() == 0 and not dialogs
+        assert page.get_attribute(".list .item", "data-address") == pool
+        # la ligne entière mène à la fiche ; le logo ramène à la liste
+        page.click(".list .item")
+        page.wait_for_selector(".lock h2")
+        assert page.url.endswith("#/" + pool)
+        page.click(".brand")
+        page.wait_for_selector(".list .item")
 
         # la fiche du pool, par son adresse collée dans le champ
         page.fill("#q", pool)
