@@ -82,7 +82,8 @@ def test_the_pool_page_shows_what_the_chain_says(tmp_path, procs):
     assert get(rpc, f"/pool/{pool}/buy/0")[0] == 400 and get(rpc, f"/pool/{pool}/swap/5")[0] == 400
     assert get(rpc, f"/pool/{pool}/buy/dix")[0] == 400
     assert get(rpc, f"/pool/{creator}")[0] == 404 and get(rpc, f"/pool/{creator}/buy/5")[0] == 404
-    assert get(rpc, f"/pool/{pool[:-1]}0")[0] == 400       # une lettre mal copiée
+    wrong = pool[:-1] + ("0" if pool[-1] != "0" else "1")
+    assert get(rpc, f"/pool/{wrong}")[0] == 400            # une lettre mal copiée
     lie = read(f"/pool/{fake}")
     assert lie["recognized"] is False and lie["signals"] == [{"level": "danger", "code": "unknown_code"}]
     assert "reserves" not in lie and "lock" not in lie and "token" not in lie
@@ -167,6 +168,64 @@ def test_the_pool_page_shows_what_the_chain_says(tmp_path, procs):
         page.fill("#pay", "abc")
         page.locator("#got", has_text="Écris un nombre").wait_for()
 
+        # le poids de l'échange dans le pool : rien pour un petit achat, puis « à regarder »,
+        # puis une alerte. Le nombre est celui du nœud, coupé, jamais arrondi vers le haut.
+        def poids(side: str, amount: int) -> tuple[str, str]:
+            q = read(f"/pool/{pool}/{side}/{amount}")
+            bp = q["impact_bp"]
+            lost = str(bp // 100) if bp >= 1000 else f"{bp // 10 / 10:.1f}".replace(".", ",")
+            return q["impact"], f"tu reçois {lost} % de moins qu’au prix du moment."
+        assert page.locator("#weight-buy").is_hidden() and page.locator("#weight-sell").is_hidden()
+        assert poids("buy", 10 * 10 ** 9)[0] == "ok"
+        page.fill("#pay", "10")
+        page.locator("#got", has_text=f"Tu reçois {got} ATLAS").wait_for()
+        assert page.locator("#weight-buy").is_hidden()            # 10 RGC dans 2 025 : rien à dire
+        level, said = poids("buy", 150 * 10 ** 9)
+        assert level == "warn"
+        page.fill("#pay", "150")
+        page.locator("#weight-buy.warn", has_text="Ton achat pèse dans ce pool : " + said).wait_for()
+        assert "moins cher par jeton" not in page.inner_text("#weight-buy")
+        assert page.inner_text("#weight-buy .mark") == "!"
+        level, said = poids("buy", 1_000 * 10 ** 9)
+        assert level == "danger"
+        page.fill("#pay", "1000")
+        page.locator("#weight-buy.danger", has_text="Ton achat pèse lourd dans ce pool : " + said
+                     + " Acheter moins coûte moins cher par jeton.").wait_for()
+        assert page.locator("#weight-buy.warn").count() == 0 and page.inner_text("#weight-buy .mark") == "✕"
+        assert page.locator("#buy").is_visible()                  # la page le dit, elle ne bloque pas
+        level, said = poids("sell", 200_000)
+        assert level == "danger"
+        page.fill("#sell", "200000")
+        page.locator("#weight-sell.danger", has_text="Ta vente pèse lourd dans ce pool : " + said
+                     + " Vendre moins rapporte plus par jeton.").wait_for()
+        assert page.locator("#weight-buy.danger").count() == 1    # chaque devis garde sa ligne
+        # un nombre que le nœud n'aurait pas pu donner : rien n'est affiché à sa place
+        # (chaque réponse donne un autre nombre de jetons : on attend bien celle-là)
+        answer = lambda out, level, bp: (lambda r: r.fulfill(json={   # noqa: E731
+            "address": pool, "side": "buy", "in": "7", "out": str(out), "impact": level, "impact_bp": bp}))
+        for out, odd in enumerate(("64", 64.5, -1, 10_001, None), start=11):
+            page.route(f"**/pool/{pool}/buy/*", answer(out, "danger", odd))
+            page.fill("#pay", str(out))
+            page.locator("#got", has_text=f"Tu reçois {out} ATLAS").wait_for()
+            assert page.locator("#weight-buy").is_hidden(), odd
+            page.unroute(f"**/pool/{pool}/buy/*")
+        page.route(f"**/pool/{pool}/buy/*", answer(21, "danger", 9_000))    # un vrai nombre : la ligne revient
+        page.fill("#pay", "21")
+        page.locator("#weight-buy.danger", has_text="tu reçois 90 % de moins").wait_for()
+        page.unroute(f"**/pool/{pool}/buy/*")
+        page.route(f"**/pool/{pool}/buy/*", answer(22, "ok", 9_000))
+        page.fill("#pay", "22")
+        page.locator("#got", has_text="Tu reçois 22 ATLAS").wait_for()
+        assert page.locator("#weight-buy").is_hidden()            # le niveau décide, pas le nombre
+        page.unroute(f"**/pool/{pool}/buy/*")
+        page.fill("#pay", "1000")
+        page.locator("#weight-buy.danger").wait_for()
+        page.fill("#pay", "abc")                                  # plus de prix : plus de ligne
+        page.locator("#got", has_text="Écris un nombre").wait_for()
+        assert page.locator("#weight-buy").is_hidden()
+        page.fill("#sell", "")
+        page.locator("#weight-sell").wait_for(state="hidden")
+
         # un achat se fait ailleurs : la fiche se met à jour seule, et garde ce qui est tapé
         page.fill("#sell", "500")
         page.focus("#sell")
@@ -187,7 +246,7 @@ def test_the_pool_page_shows_what_the_chain_says(tmp_path, procs):
         # une adresse sans contrat, puis une adresse mal copiée
         page.goto(url + "/pools#/" + creator)
         page.locator("#message", has_text="Aucun contrat à cette adresse").wait_for()
-        page.goto(url + "/pools#/" + pool[:-1] + "0")
+        page.goto(url + "/pools#/" + wrong)
         page.locator("#message", has_text="Cette adresse n’est pas valide").wait_for()
 
         # l'explorateur mène aux pools, puisque ce réseau a les contrats

@@ -22,6 +22,7 @@
                                         liquidity, token, what its creators keep, signals
   GET  /pool/<address>/buy/<amount>     tokens the pool gives now for that much RGC
   GET  /pool/<address>/sell/<amount>    RGC the pool gives now for that many token units
+                                        (both with the weight of the trade in the pool)
   POST /tx  {"tx": "<hex>"}    submit a signed transaction
   POST /contract/call {"to": "RG…", "data": "<hex>", "from": "RG…", "amount": "0", "gas": 2000000}
                                run a contract without a transaction (nothing is written);
