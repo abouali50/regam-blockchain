@@ -182,7 +182,7 @@ vérifie que ces coûts ne sont pas dépassés :
 | Déploiement (3 805 octets de code) | 939 154 |
 | `open` | 107 572 |
 | `buy` | 62 135 à 92 135 |
-| `sell` | 71 753 à 86 753 (dont 10 000 pour les jetons joints, prix proposé) |
+| `sell` | 71 753 à 86 753 (dont 10 000 pour les jetons joints) |
 | `extend` | 31 204 |
 | `withdraw` | 62 437 |
 
@@ -207,8 +207,8 @@ chaîne elle-même : un appel de contrat porte des unités d'un jeton, comme il 
 RGC. Elles passent du vendeur au contrat dans la transaction de l'appel et reviennent s'il
 échoue. `sell` est donc **une seule transaction**, sans fenêtre pour un voleur.
 
-Cette règle est une **proposition** : elle est à relire, ses trois prix en gas sont à
-confirmer par Aziz Mernissi, et elle n'a de hauteur sur aucun réseau qui doit durer.
+Les trois prix en gas de cette règle ont été décidés par Aziz Mernissi le 13 décembre 2026.
+La règle reste à relire, et elle est absente du mainnet.
 
 ## Limites de cette étape
 

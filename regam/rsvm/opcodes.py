@@ -88,8 +88,9 @@ GAS_SCHEDULE = 1
 # the two instructions TOKENID and TOKENVALUE (they read the frame, like CALLVALUE, and
 # cost the same) and GAS_CALL_TOKEN, paid before the first instruction by a call that
 # joins tokens (it writes the same two balances as TOKENSEND, and costs the same).
-# These three prices are a proposal of 13 December 2026, to be confirmed by
-# Aziz Mernissi before the rule is given a height on any network that must last.
+# These three prices were decided by Aziz Mernissi on 13 December 2026. Like every
+# price of a schedule, they can no longer be changed in place once a network has
+# recorded blocks under them: a change would be a new schedule, under a new rule.
 GAS_SCHEDULE_CALL_TOKENS = 2
 CHEAP_FACTOR = 8           # the cheap instructions, times their EVM price (see above)
 GAS_ZERO = 0
