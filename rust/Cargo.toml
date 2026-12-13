@@ -1,5 +1,5 @@
 [workspace]
-members = ["regam-core"]
+members = ["regam-core", "regam-noeud"]
 resolver = "2"
 
 [profile.release]

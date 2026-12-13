@@ -67,6 +67,27 @@ impl Rules {
         Self::all_from_start()
     }
 
+    /// Rules given apart, for a test network whose rules do not all start at its
+    /// first block: `{"mandate_lock": 0, "polw2": 16, ...}`. A rule that is not
+    /// named starts at the first block.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let given: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("règles illisibles : {e}"))?;
+        let mut rules = Self::all_from_start();
+        for (name, height) in given.as_object().ok_or("règles illisibles")? {
+            let height = height.as_u64().ok_or(format!("règle {name} : une hauteur est attendue"))?;
+            match name.as_str() {
+                "mandate_lock" => rules.mandate_lock = height,
+                "tokens" => rules.tokens = height,
+                "contracts" => rules.contracts = height,
+                "contract_receipts" => rules.contract_receipts = height,
+                "polw2" => rules.polw2 = height,
+                "call_tokens" => rules.call_tokens = height,
+                other => return Err(format!("règle inconnue : {other}")),
+            }
+        }
+        Ok(rules)
+    }
+
     /// The creation fee that applies to the block at `height`.
     pub fn create_fee(&self, height: u64) -> u128 {
         let mut fee = self.create_fees[0].1;
