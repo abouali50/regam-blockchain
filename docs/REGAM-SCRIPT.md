@@ -199,8 +199,10 @@ c.abi                        # fonctions, sélecteurs, événements
 | `docs/exemples-rsvm/sequestre.rsc` | séquestre acheteur / vendeur / arbitre |
 | `docs/exemples-rsvm/multisig.rsc` | portefeuille à 3 signataires, paiement à 2 approbations |
 | `docs/exemples-rsvm/vente.rsc` | vente de jetons natifs à prix fixe, limite par acheteur, arrêt et reprise des invendus |
+| `docs/exemples-rsvm/pool.rsc` | pool « un jeton contre des RGC » à liquidité bloquée jusqu'à une date (`docs/POOL.md`) |
 
-Tous sont testés (`tests/test_script.py`) : compilés, déployés, appelés, refus compris.
+Tous sont testés (`tests/test_script.py`, et `tests/test_pool.py` pour le pool) : compilés,
+déployés, appelés, refus compris.
 
 ### Les essayer pour de vrai sur un testnet
 
