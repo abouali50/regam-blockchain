@@ -261,8 +261,10 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
             assert (await ask(there, "/tx", {"tx": b.encode().hex()}))[0] == 200
             bad = transfer(bob, alice.address, UNIT, 3, FEE, P.chain_id)
             bad.signature = bytes(len(bad.signature))
+            # (a validator's ticket may wait too, if the chain stopped as an epoch began: both hold it)
             for _ in range(100):
-                if len(nodes[0].node.mempool) == 2 and json.loads((await ask(there, "/status"))[2])["mempool"] == 2:
+                waiting = len(nodes[0].node.mempool)
+                if waiting >= 2 and json.loads((await ask(there, "/status"))[2])["mempool"] == waiting:
                     break
                 await asyncio.sleep(0.05)
 
@@ -282,7 +284,8 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
             py_status, rs_status = json.loads(py[2]), json.loads(rs[2])
             assert py[:2] == rs[:2] and list(py_status) == list(rs_status)
             assert {k: v for k, v in py_status.items() if k not in own} == {k: v for k, v in rs_status.items() if k not in own}
-            assert rs_status["mempool"] == 2 and rs_status["is_validator"] is False and rs_status["peers"] == 1
+            assert rs_status["mempool"] == len(nodes[0].node.mempool) >= 2
+            assert rs_status["is_validator"] is False and rs_status["peers"] == 1
 
             measured = {"exec_ms", "gas_used", "exec_source"}        # timings a node takes for itself
             kinds, tickets, late = set(), 0, 0
@@ -433,7 +436,17 @@ def test_the_rust_api_at_the_turn_of_an_epoch(noeud, tmp_path):
             for _ in range(3):                                     # up to three epochs to catch the moment
                 await wait_until(lambda: chain.height and chain.height % P.epoch_blocks == 0, timeout=40)
                 top = chain.height
-                answers = [(await asyncio.to_thread(_get, here, p), await asyncio.to_thread(_get, there, p)) for p in paths]
+                answers = []
+                for path in paths:
+                    # A validator solves its ticket of the new epoch within moments, and the
+                    # Rust node hears it a moment after the Python node took it: a question
+                    # that falls between the two is asked again.
+                    for _ in range(4):
+                        both = (await asyncio.to_thread(_get, here, path), await asyncio.to_thread(_get, there, path))
+                        if both[0] == both[1]:
+                            break
+                        await asyncio.sleep(0.05)
+                    answers.append(both)
                 status = json.loads((await asyncio.to_thread(_get, there, "/status"))[2])
                 if chain.height == top and status["height"] == top:
                     break
@@ -444,7 +457,10 @@ def test_the_rust_api_at_the_turn_of_an_epoch(noeud, tmp_path):
                 assert py == rs, (path, py, rs)
             mining, account = json.loads(answers[0][1][2]), json.loads(answers[1][1][2])
             assert mining["seed"] == chain.tip_hash.hex() and mining["epoch"] == top // P.epoch_blocks
-            assert mining["can_mine"] is True and account["has_ticket"] is False
+            # no ticket of the new epoch is in a block yet; the validator's own may already wait
+            assert account["has_ticket"] is False
+            assert mining["reason"] in ("", "this identity already has its ticket for the epoch")
+            assert mining["can_mine"] is (mining["reason"] == "")
             assert chain.state.committed(vkeys[0].address).ticket_epoch == mining["epoch"] - 1   # it mined the epoch that ends
         finally:
             if rust is not None and rust.returncode is None:
