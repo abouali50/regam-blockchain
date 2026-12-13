@@ -60,6 +60,10 @@ Ce que l'étape 4b ne fait pas encore, et qui vient avec la 4c :
 - le certificat de finalité d'un bloc et les votes qu'il porte ne sont pas vérifiés
   (un bloc donné à `Chain::apply` est tenu pour final) ;
 - la relance d'une chaîne arrêtée (`RECOVERIES`, vide sur tous les réseaux) ;
+- la règle `CALL_TOKENS` (jetons joints à un appel de contrat), une proposition absente
+  du mainnet : Rust la connaît par son nom et **refuse de suivre un réseau où elle est
+  active**, plutôt que de s'en écarter sans le dire. Sur un réseau où elle est éteinte,
+  la transaction de sorte 17 est refusée des deux côtés avec le même motif ;
 - les réseaux à plusieurs fragments : Rust refuse un genesis qui en demande plus d'un ;
 - pas de journal : un bloc refusé après exécution arrête la chaîne Rust, il n'est pas
   annulé. Exécuter une proposition puis la retirer vient avec le nœud (étape 5).
@@ -96,13 +100,21 @@ cd rust && cargo run --release --example outil -- racine reprise.ckpt
 
 `rust/vecteurs_rsvm.py` fait tourner la machine Python sur des scénarios et note, pour chaque
 transaction, le reçu exact et l'empreinte de l'état obtenu ; `tests/rsvm.rs` exige les mêmes
-de la machine Rust. Trois sources : les cinq contrats d'exemple (toutes leurs fonctions,
+de la machine Rust. Trois sources : les contrats d'exemple (toutes leurs fonctions,
 arguments et appelants au hasard, données d'appel coupées, gas insuffisant), des cas écrits à
 la main (signature post-quantique, appels imbriqués, ré-entrée refusée, 70 contrats en
 chaîne, déploiements qui échouent), et des programmes tirés au hasard instruction par
 instruction. Le 13 décembre 2026 : plus de 100 000 transactions tirées avec trois graines
 différentes, toutes les instructions exécutées, aucun écart. Un prix de gas changé d'une
 unité dans le code Rust fait échouer le test.
+
+**Règle `CALL_TOKENS` (jetons joints à un appel, `docs/RSVM.md`) : pas encore en Rust.**
+Cette règle est une proposition du 13 décembre 2026, absente du mainnet. La machine Rust
+applique le barème n° 1 : pour elle, comme pour la machine Python là où la règle est
+éteinte, `TOKENID` (B4) et `TOKENVALUE` (B5) sont des instructions invalides. Les scénarios
+ci-dessus tournent sans la règle, et le contrat du pool (`pool.rsc`), qui les emploie, y
+échoue de la même façon des deux côtés. Quand la règle sera décidée, la machine Rust devra
+la reprendre à l'identique, avec ses propres scénarios.
 
 Bibliothèques : `ml-dsa` (RustCrypto, FIPS 204, pur Rust), `blake2b_simd`, `scrypt`
 (le puzzle de la version 1) et `serde_json` (le fichier genesis). `ml-dsa` n'a

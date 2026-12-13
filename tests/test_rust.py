@@ -113,13 +113,13 @@ def test_the_rust_rules_agree_with_the_python_node(tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-def test_rust_reads_a_genesis_file_and_names_the_same_network(tmp_path):
+def test_rust_refuses_a_network_whose_rules_it_does_not_have(tmp_path):
     from regam import Blockchain, LocalNetwork
     net, _, genesis = LocalNetwork.create([10 * Params().min_deposit] * 3, {bytes(range(32)): 5})
     path = tmp_path / "genesis.json"
     path.write_text(genesis.to_json())
     done = run(cargo, "run", "--release", "--quiet", "--example", "outil", "--", "genese", str(path))
-    assert done.returncode == 0, done.stderr
-    lines = dict(line.rsplit(" ", 1) for line in done.stdout.splitlines())
-    assert lines["genese"] == Blockchain(genesis).genesis_hash.hex() and lines["mainnet"] == "non"
-    assert lines["validateurs"] == "3" and lines["regle polw2"] == "0"
+    # a new network takes every rule from its first block, CALL_TOKENS included, which
+    # the Rust code does not have yet: it says so and builds no chain
+    assert done.returncode == 1 and "CALL_TOKENS" in done.stderr
+    assert Blockchain(genesis).state.rule("call_tokens", 1)

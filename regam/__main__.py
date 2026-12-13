@@ -53,6 +53,11 @@ _FR = {
     "unknown token": "jeton inconnu",
     "no such token": "jeton inconnu",
     "insufficient token balance": "quantité de jetons insuffisante",
+    "insufficient tokens for the call": "celui qui appelle ne détient pas les jetons joints à l'appel",
+    "this network does not join tokens to a call":
+        "ce réseau ne permet pas de joindre des jetons à un appel (règle CALL_TOKENS)",
+    "a call that joins tokens names a token and a number of units":
+        "un appel qui joint des jetons nomme un jeton et une quantité",
     "unknown collection": "collection inconnue",
     "no such collection": "collection inconnue",
     "unknown piece": "pièce inconnue (jamais créée, ou détruite)",
@@ -1413,7 +1418,8 @@ def script_compile(source: str, out: str | None) -> None:
     if c.abi["receive"]:
         print("  receive : accepte des REGAM envoyés sans données")
     for name, f in c.abi["functions"].items():
-        tags = " ".join(t for t, on in (("payable", f["payable"]), ("view", f["view"])) if on)
+        tags = " ".join(t for t, on in (("payable", f["payable"]), ("view", f["view"]),
+                                        ("token_payable", f.get("token_payable"))) if on)
         print(f"  {f['selector']}  {f['signature']}" + (f" -> {f['returns']}" if f["returns"] else "")
               + (f"  [{tags}]" if tags else ""))
     for name, ev in c.abi["events"].items():
@@ -1527,17 +1533,24 @@ def contract_deploy_cmd(rpc: str, key_path: str, runtime: str, init: str | None,
     from .rsvm import ContractError, contract_address
     from .transaction import contract_deploy
     kp = _load_key(key_path)
+    needs_call_tokens = False
     if runtime.endswith(".rsc"):
         # A REGAM Script contract: compiled here; its init takes readable values.
         script = _load_script(runtime)
         code, init_code = script.runtime, script.init
         ctor = script.init_args(*_script_values(script.abi["init"], args, "init"))
+        needs_call_tokens = bool(script.abi.get("call_tokens"))
     else:
         code = _read_code(runtime)
         init_code = _read_code(init) if init else b""
         ctor = bytes.fromhex(args.replace("0x", "")) if args else b""
     value = _parse_amount(amount) if amount else 0
     status, fee, chain_id, allowed = _gas_and_fee(rpc, gas)
+    if needs_call_tokens and not status.get("call_tokens"):
+        # It would be recorded, and then every one of its calls would fail.
+        raise SystemExit("ce contrat reçoit des jetons joints à un appel (token_payable) et ce "
+                         "réseau ne le permet pas (règle CALL_TOKENS, voir docs/RSVM.md) : "
+                         "il s'y déploierait, mais aucun de ses appels ne réussirait")
     account = _rpc(rpc, f"/account/{format_address(kp.address)}")
     nonce = account["pending_nonce"]
     try:
@@ -1563,9 +1576,31 @@ def _script_call_data(script_path: str, fn: str, params: str) -> bytes:
     return script.call_data(fn, *_script_values(f["params"], params, fn))
 
 
+def _joined_tokens(rpc: str, status: dict, token: str | None, token_amount: str,
+                   script: str | None, fn: str | None) -> tuple[bytes, int, str]:
+    """The native token joined to a contract call (--token, --token-amount): its id,
+    the units, and how to say it. (b"", 0, "") when the call joins none."""
+    if not token:
+        if token_amount:
+            raise SystemExit("--token-amount demande --token (l'identifiant du jeton)")
+        return b"", 0, ""
+    if not status.get("call_tokens"):
+        raise SystemExit("ce réseau ne permet pas de joindre des jetons à un appel "
+                         "(règle CALL_TOKENS, voir docs/RSVM.md)")
+    if not token_amount:
+        raise SystemExit("--token demande --token-amount (la quantité à joindre)")
+    if script and fn and not _load_script(script).abi["functions"][fn].get("token_payable"):
+        raise SystemExit(f"la fonction « {fn} » n'accepte pas de jetons (elle n'est pas "
+                         "token_payable) : ils seraient refusés par le contrat")
+    info = _rpc(rpc, f"/token/{token}")
+    units = _token_units(token_amount, info["decimals"])
+    return bytes.fromhex(info["id"]), units, _token_amount(units, info["decimals"], info["symbol"])
+
+
 def contract_call_cmd(rpc: str, key_path: str, to: str, data: str, amount: str, gas: int,
-                      script: str | None = None, fn: str | None = None, params: str = "") -> None:
-    from .transaction import contract_call
+                      script: str | None = None, fn: str | None = None, params: str = "",
+                      token: str | None = None, token_amount: str = "") -> None:
+    from .transaction import contract_call, contract_call_token
     kp = _load_key(key_path)
     try:
         dest = parse_address(to)
@@ -1579,18 +1614,25 @@ def contract_call_cmd(rpc: str, key_path: str, to: str, data: str, amount: str, 
         calldata = bytes.fromhex(data.replace("0x", "")) if data else b""
     value = _parse_amount(amount) if amount else 0
     status, fee, chain_id, allowed = _gas_and_fee(rpc, gas)
+    tid, units, joined = _joined_tokens(rpc, status, token, token_amount, script, fn)
     _rpc(rpc, f"/contract/{to}")                      # refuses now if nothing lives there
     account = _rpc(rpc, f"/account/{format_address(kp.address)}")
-    tx = contract_call(kp, dest, calldata, account["pending_nonce"], int(status["base_fee"]),
-                       chain_id, gas, value)
+    if units:
+        tx = contract_call_token(kp, dest, tid, units, calldata, account["pending_nonce"],
+                                 int(status["base_fee"]), chain_id, gas, value)
+    else:
+        tx = contract_call(kp, dest, calldata, account["pending_nonce"], int(status["base_fee"]),
+                           chain_id, gas, value)
     tx_hash = _submit(rpc, tx)
-    print(f"appel envoyé à {to}" + (f" avec {_amount(value)}" if value else "")
+    carried = " et ".join(x for x in (_amount(value) if value else "", joined) if x)
+    print(f"appel envoyé à {to}" + (f" avec {carried}" if carried else "")
           + f"\ngas autorisé : {_n(allowed)} (frais maximum {_amount(fee)})"
           + f"\ntransaction {tx_hash}\nreçu : {rpc.rstrip('/')}/receipt/{tx_hash}")
 
 
 def contract_show(rpc: str, address: str, call: str | None, sender: str | None,
-                  script: str | None = None, fn: str | None = None, params: str = "") -> None:
+                  script: str | None = None, fn: str | None = None, params: str = "",
+                  token: str | None = None, token_amount: str = "") -> None:
     from .rsvm import to_word
     returns = None
     if script:
@@ -1605,6 +1647,9 @@ def contract_show(rpc: str, address: str, call: str | None, sender: str | None,
         body = {"to": address, "data": call.replace("0x", "")}
         if sender:
             body["from"] = sender
+        tid, units, _ = _joined_tokens(rpc, _rpc(rpc, "/status"), token, token_amount, script, fn)
+        if units:                                     # imagined with the call: --from holds them
+            body["token"], body["token_amount"] = tid.hex(), units
         r = _rpc(rpc, "/contract/call", body)
         print(f"  appel (lecture seule) : {'succès' if r['success'] else 'échec'}"
               + (f" ({_fr(r['error'])})" if r["error"] else "")
@@ -2006,6 +2051,9 @@ def main() -> None:
     ccall.add_argument("--fn", help="avec --script : la fonction publique à appeler")
     ccall.add_argument("--params", default="", help="avec --script : les valeurs, séparées par des espaces")
     ccall.add_argument("--amount", default="", help="REGAM envoyés avec l'appel")
+    ccall.add_argument("--token", help="jeton natif joint à l'appel : son identifiant (règle CALL_TOKENS)")
+    ccall.add_argument("--token-amount", default="", dest="token_amount",
+                       help="avec --token : la quantité jointe, ex. 250 ou 12,5")
     ccall.add_argument("--gas", type=int, default=200_000, help="gas autorisé (au plus 2 000 000)")
     rl = sub.add_parser("relance-preparer", help="chaîne bloquée : prépare la relance décidée par les opérateurs (docs/RELANCE.md)")
     rl.add_argument("--rpc", default=DEFAULT_RPC)
@@ -2033,6 +2081,9 @@ def main() -> None:
     cshow.add_argument("--script", help="le contrat en REGAM Script (.rsc), pour lire par nom")
     cshow.add_argument("--fn", help="avec --script : la fonction à exécuter en lecture seule")
     cshow.add_argument("--params", default="", help="avec --script : les valeurs, séparées par des espaces")
+    cshow.add_argument("--token", help="avec --call ou --fn : jeton imaginé joint à l'appel (règle CALL_TOKENS)")
+    cshow.add_argument("--token-amount", default="", dest="token_amount",
+                       help="avec --token : la quantité imaginée, détenue par --from")
     m = sub.add_parser("mine", help="mineur léger : résout le puzzle de l'époque et envoie le ticket")
     m.add_argument("--rpc", default=DEFAULT_RPC)
     m.add_argument("--key", required=True)
@@ -2113,7 +2164,7 @@ def main() -> None:
                             args.gas)
     elif args.cmd == "contract-call":
         contract_call_cmd(args.rpc, args.key, args.to, args.data, args.amount, args.gas,
-                          args.script, args.fn, args.params)
+                          args.script, args.fn, args.params, args.token, args.token_amount)
     elif args.cmd == "relance-preparer":
         recovery_prepare(args.rpc, args.epoques, args.absents)
     elif args.cmd == "rsvm-essais":
@@ -2128,7 +2179,7 @@ def main() -> None:
         script_compile(args.source, args.out)
     elif args.cmd == "contract":
         contract_show(args.rpc, args.address, args.call, args.sender, args.script, args.fn,
-                      args.params)
+                      args.params, args.token, args.token_amount)
     elif args.cmd == "rsvm-charge":
         rsvm_charge(args.rpc, args.key, args.tx, args.mode, args.senders, args.gas)
     elif args.cmd == "mine":

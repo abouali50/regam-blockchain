@@ -27,6 +27,10 @@ pub struct Rules {
     pub contracts: u64,
     pub contract_receipts: u64,
     pub polw2: u64,
+    /// Tokens joined to a contract call (transaction kind 17, instructions TOKENID
+    /// and TOKENVALUE). A proposal, not in Rust yet: a chain is built only where
+    /// this rule never applies (chain.rs).
+    pub call_tokens: u64,
     /// The fee burned to create a token or a collection over time:
     /// (first height, fee) in rising heights, starting at height 0.
     pub create_fees: Vec<(u64, u128)>,
@@ -35,20 +39,22 @@ pub struct Rules {
 impl Rules {
     /// A new chain: every rule from the start.
     pub fn all_from_start() -> Self {
-        Self { mandate_lock: 0, tokens: 0, contracts: 0, contract_receipts: 0, polw2: 0, create_fees: vec![(0, CREATE_FEE)] }
+        Self { mandate_lock: 0, tokens: 0, contracts: 0, contract_receipts: 0, polw2: 0, call_tokens: 0, create_fees: vec![(0, CREATE_FEE)] }
     }
 
     /// The rules of the network of this genesis.
     pub fn of(genesis_hash: &Hash) -> Self {
         if genesis_hash == &MAINNET_GENESIS {
             // Block 205 201 opens epoch 114, block 300 601 opens epoch 167. Contracts,
-            // their receipts root and the version 2 puzzle are not scheduled.
+            // their receipts root, the version 2 puzzle and the tokens joined to a
+            // call are not scheduled.
             return Self {
                 mandate_lock: 205_201,
                 tokens: 300_601,
                 contracts: NEVER,
                 contract_receipts: NEVER,
                 polw2: NEVER,
+                call_tokens: NEVER,
                 create_fees: vec![(0, CREATE_FEE)],
             };
         }

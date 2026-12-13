@@ -40,8 +40,8 @@ from regam.transaction import (Transaction, TxError, collection_close, collectio
                                contract_call, contract_deploy, nft_burn, nft_mint, nft_transfer, stake,
                                ticket, token_burn, token_close, token_create, token_mint,
                                token_transfer, transfer, unstake)
-from regam.upgrades import (CONTRACT_RECEIPTS, CONTRACTS, CREATE_FEE, MANDATE_LOCK, NEVER, POLW2,  # noqa: E402
-                            RULES, TOKENS, activation_heights)
+from regam.upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, CREATE_FEE, MANDATE_LOCK,  # noqa: E402
+                            NEVER, POLW2, RULES, TOKENS, activation_heights)
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 MAINNET = "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd"
@@ -76,6 +76,10 @@ class Sim:
         nodes = [Node(self.genesis, k, name=f"validateur-{i + 1}") for i, k in enumerate(self.vkeys)]
         self.net = LocalNetwork(nodes)
         self.rules = {r: 0 for r in RULES}
+        # Tokens joined to a call: a proposal the Rust code does not have yet. These
+        # networks run without it, like the mainnet; the transaction of kind 17 must
+        # then be refused the same way on both sides.
+        self.rules[CALL_TOKENS] = NEVER
         self.rules.update(rules or {})
         self.fees = tuple(fees or ((0, CREATE_FEE),))
         for n in nodes:
@@ -366,7 +370,7 @@ def probes(sim):
     height, base_fee = chain.height + 1, chain.next_base_fee()
     cid, fee = sim.cid, sim.fee
     timestamp = chain.tip.timestamp_ms + p.block_time_ms
-    flags = tuple(st.rule(r, height) for r in (TOKENS, CONTRACTS, POLW2))
+    flags = tuple(st.rule(r, height) for r in (TOKENS, CONTRACTS, POLW2, CALL_TOKENS))
     epoch, seed = chain.mining_info()
     known = sim.users + sim.vkeys + [sim.frozen]
     sitting = [k for k in sim.vkeys if k.address in st.committee]
@@ -537,7 +541,7 @@ if __name__ == "__main__":
             "payloads": [x.hex() for x in PAYLOADS],
             "formulas": formulas(rng),
             "mainnet": {"genesis_hash": MAINNET,
-                        "rules": activation_heights(bytes.fromhex(MAINNET)),
+                        "rules": activation_heights(bytes.fromhex(MAINNET)), "rule_names": list(RULES),
                         "params_hash": h(b"regam/params", default.encode()).hex()}}
     # signatures and keys make the file heavy: it is written compressed
     with (gzip.open if args.sortie.endswith(".gz") else open)(args.sortie, "wt") as f:

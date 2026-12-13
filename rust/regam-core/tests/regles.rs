@@ -65,6 +65,7 @@ fn rules(chain: &Value) -> Rules {
         contracts: at("contracts"),
         contract_receipts: at("contract_receipts"),
         polw2: at("polw2"),
+        call_tokens: at("call_tokens"),
         create_fees: chain["create_fees"].as_array().unwrap().iter().map(|f| (f[0].as_u64().unwrap(), big(&f[1]))).collect(),
     }
 }
@@ -263,9 +264,13 @@ fn formulas_and_the_rules_of_the_mainnet() {
     let r = Rules::of(&MAINNET_GENESIS);
     let at = |name: &str| m["rules"][name].as_u64().unwrap();
     assert_eq!(
-        (r.mandate_lock, r.tokens, r.contracts, r.contract_receipts, r.polw2),
-        (at("mandate_lock"), at("tokens"), at("contracts"), at("contract_receipts"), at("polw2"))
+        (r.mandate_lock, r.tokens, r.contracts, r.contract_receipts, r.polw2, r.call_tokens),
+        (at("mandate_lock"), at("tokens"), at("contracts"), at("contract_receipts"), at("polw2"), at("call_tokens"))
     );
+    assert_eq!(m["rule_names"].as_array().unwrap().len(), 6, "a new rule in upgrades.py: rules.rs must take it");
     assert_eq!(h(b"regam/params", &[&Params::default().encode()]), hash32(&m["params_hash"]));
     assert_ne!(Rules::of(&[1; 32]), r); // any other network: every rule from the start
+    // ... the tokens joined to a call included, which Rust does not have yet: no chain is built there
+    let genesis = Genesis::from_json(v["chains"][0]["genesis"].as_str().unwrap()).unwrap();
+    assert!(Chain::new(&genesis).err().is_some_and(|e| e.contains("CALL_TOKENS")));
 }

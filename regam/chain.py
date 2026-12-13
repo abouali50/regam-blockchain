@@ -16,8 +16,8 @@ from .crypto import (ALGORITHMS, EMPTY_ROOT, PUB_LEN, ZERO_ADDR, address_from_pu
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
-from .upgrades import (CONTRACT_RECEIPTS, CONTRACTS, MANDATE_LOCK, POLW2, POLW2_BLOCK_TICKETS,
-                       TOKENS, activation_heights, create_fees, recoveries)
+from .upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, MANDATE_LOCK, POLW2,
+                       POLW2_BLOCK_TICKETS, TOKENS, activation_heights, create_fees, recoveries)
 from . import beacon, checkpoint, nfts, polw, tokens
 from .rsvm import contracts as rsvm
 from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
@@ -586,9 +586,10 @@ class Blockchain:
         with_tokens = self.state.rule(TOKENS, hdr.height)
         with_contracts = self.state.rule(CONTRACTS, hdr.height)
         with_polw2 = self.state.rule(POLW2, hdr.height)
+        with_call_tokens = self.state.rule(CALL_TOKENS, hdr.height)
         for tx in block.txs:
             try:
-                tx.check_static(p, with_tokens, with_contracts, with_polw2)
+                tx.check_static(p, with_tokens, with_contracts, with_polw2, with_call_tokens)
             except TxError as e:
                 raise BlockError(f"invalid transaction: {e}") from e
             if not self.verify_tx_sig(tx):

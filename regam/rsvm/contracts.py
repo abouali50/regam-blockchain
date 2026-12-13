@@ -11,6 +11,14 @@ CONTRACTS is active (upgrades.py):
   CONTRACT_CALL    `to` is the contract, `payload` its call data, `amount` the
                    REGAM sent along with the call.
 
+One more kind exists where the rule CALL_TOKENS is active as well:
+
+  CONTRACT_CALL_TOKEN  a call that joins units of one native token: the payload is
+                   the token id, the number of units, then the call data
+                   (transaction.py). The units move from the sender to the contract
+                   before its code runs and come back if the call fails. It pays
+                   GAS_CALL_TOKEN more than a plain call before its first instruction.
+
 Gas and fees. REGAM has one fixed fee per transaction; a contract adds the gas
 it consumes, at GAS_PRICE per unit (1 nano-REGAM: a million gas costs 0.001 RGC).
 The transaction's `fee` already means "the most the sender accepts to pay", so
@@ -35,6 +43,7 @@ from ..codec import CodecError, Reader, Writer
 from ..crypto import ZERO_ADDR, h, merkle_root
 from .host import StateHost, code_key, contract_address, storage_key  # noqa: F401 (re-exported)
 from .machine import Machine, Message
+from .opcodes import GAS_CALL_TOKEN
 
 GAS_PRICE = 1                 # smallest unit of REGAM per unit of gas
 MAX_TX_GAS = 2_000_000        # for this Python reference; the Rust runtime will raise it
@@ -81,11 +90,15 @@ def parse_deploy(payload: bytes) -> tuple[bytes, bytes, bytes]:
 
 
 # ----------------------------------------------------------------------- gas
-def intrinsic_gas(payload: bytes, deploy: bool, runtime_len: int = 0) -> int:
-    """Gas paid before the first instruction runs."""
+def intrinsic_gas(payload: bytes, deploy: bool, runtime_len: int = 0,
+                  joins_tokens: bool = False) -> int:
+    """Gas paid before the first instruction runs. `payload` is the whole payload of
+    the transaction; a call that joins tokens (`joins_tokens`) also pays their move."""
     gas = TX_GAS + TX_DATA_GAS * len(payload)
     if deploy:
         gas += DEPLOY_GAS + CODE_DEPOSIT_GAS * runtime_len
+    if joins_tokens:
+        gas += GAS_CALL_TOKEN
     return gas
 
 
@@ -188,11 +201,21 @@ def run_deploy(state, tx, height: int, gas_limit: int, init: bytes, runtime: byt
 
 
 def run_call(state, tx, height: int, gas_limit: int) -> Receipt:
-    gas = gas_limit - intrinsic_gas(tx.payload, False)
+    """Run the call of `tx`, with the tokens it joins if it is a CONTRACT_CALL_TOKEN
+    (apply_tx has checked that the rule CALL_TOKENS applies and that the sender
+    holds them)."""
+    from ..transaction import CONTRACT_CALL_TOKEN
+    joins = tx.kind == CONTRACT_CALL_TOKEN
+    gas = gas_limit - intrinsic_gas(tx.payload, False, joins_tokens=joins)
     sender = tx.sender
     host = StateHost(state, height, state.block_timestamp_ms, sender)
     machine = Machine(host)
-    r = machine.call(Message(sender, tx.to, tx.amount, tx.payload, gas))
+    if joins:
+        msg = Message(sender, tx.to, tx.amount, tx.call_data, gas, token=tx.call_token,
+                      token_value=tx.call_token_amount)
+    else:
+        msg = Message(sender, tx.to, tx.amount, tx.payload, gas)
+    r = machine.call(msg)
     return _finish(host, tx, gas_limit, r, None)
 
 
@@ -207,16 +230,20 @@ def _finish(host: StateHost, tx, gas_limit: int, r, contract: bytes | None) -> R
 
 
 def simulate(state, sender: bytes, to: bytes, data: bytes, value: int, gas: int,
-             height: int, timestamp_ms: int, epoch: int | None = None):
+             height: int, timestamp_ms: int, epoch: int | None = None,
+             token: bytes = b"", token_value: int = 0):
     """Run a call without a transaction and without touching the state: what a
     node answers to a read-only query. The caller says in which block the call is
     imagined (height, timestamp, epoch): the three must describe the same block.
     Every read comes from the last final block (committed view), so the answer
     does not depend on a proposal the node happens to be executing at that moment.
     Returns the machine Result and the logs; the gas of the Result is execution gas
-    only, a transaction adds intrinsic_gas(data, False) on top of it."""
+    only, a transaction adds intrinsic_gas(data, False) on top of it. `token` and
+    `token_value` imagine tokens joined to the call (rule CALL_TOKENS): the call
+    fails, as the transaction would be refused, if `sender` does not hold them."""
     host = StateHost(state, height, timestamp_ms, sender, epoch, committed=True)
-    r = Machine(host).call(Message(sender, to, value, data, min(gas, MAX_TX_GAS)))
+    r = Machine(host).call(Message(sender, to, value, data, min(gas, MAX_TX_GAS),
+                                   token=token, token_value=token_value))
     return r, list(host.logs)
 
 

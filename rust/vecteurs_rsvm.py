@@ -153,8 +153,12 @@ def examples(rng, rounds):
 
             abi = compiled.abi
             args = compiled.init_args(*[value(t) for _, t in abi["init"]])
-            w.deploy(actors[0], attempt, deploy_payload(compiled.init, compiled.runtime, args),
-                     amount=rng.choice((0, 0, UNIT)), gas_limit=rng.choice((1_500_000, 2_000_000, 400_000)))
+            payload = deploy_payload(compiled.init, compiled.runtime, args)
+            # a large contract (the pool) needs more than the smallest of these limits
+            # before its first instruction: a deployment always gets at least that
+            gas_limit = max(rng.choice((1_500_000, 2_000_000, 400_000)),
+                            intrinsic_gas(payload, True, len(compiled.runtime)))
+            w.deploy(actors[0], attempt, payload, amount=rng.choice((0, 0, UNIT)), gas_limit=gas_limit)
             names = list(abi["functions"])
             for _ in range(25):
                 fn = rng.choice(names)
@@ -255,7 +259,10 @@ def by_hand(rng):
 
 
 # ------------------------------------------------------------------ at random
-_PLAIN = [c for c in op.OPS if not op.PUSH1 <= c <= op.PUSH32]
+# The instructions of the rule CALL_TOKENS are left out: these scenarios run without
+# the rule (the sandbox does not have it), where they are invalid instructions, and
+# the random bytes below already try invalid instructions.
+_PLAIN = [c for c in op.OPS if not op.PUSH1 <= c <= op.PUSH32 and c not in op.CALL_TOKEN_OPS]
 
 
 def random_program(rng, targets, length=None):
@@ -303,7 +310,7 @@ def random_program(rng, targets, length=None):
         if c == op.PUSH1 and rng.random() < 0.15 and i + 1 < len(code):
             code[i + 1] = rng.choice(dests) & 0xFF
         i += 1 + op.push_size(c)
-    if rng.random() < 0.1:
+    if rng.random() < 0.1 and code:                          # (a very short program may be empty)
         code = code[:rng.randrange(1, len(code) + 1)]        # a PUSH cut by the end of the code
     return bytes(code)
 

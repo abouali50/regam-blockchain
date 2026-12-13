@@ -67,6 +67,10 @@ impl Chain {
         let tip = genesis.header(&mut state);
         let genesis_hash = tip.hash();
         let rules = rules.unwrap_or_else(|| Rules::of(&genesis_hash));
+        if rules.call_tokens < crate::rules::NEVER {
+            // Better to stop here than to follow such a network and drift from it.
+            return Err("the rule CALL_TOKENS (tokens joined to a contract call) is active on this network: it is not in the Rust code yet".into());
+        }
         let validators = state.validator_set(&genesis.params);
         Ok(Self { params: genesis.params.clone(), rules, state, tip_hash: genesis_hash, tip, genesis_hash, validators, broken: false })
     }

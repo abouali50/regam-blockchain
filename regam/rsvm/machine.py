@@ -12,6 +12,11 @@ Rules that differ from the EVM, on purpose:
     re-entrancy attacks (The DAO, 2016) is impossible by construction, instead of
     being left to every author to remember.
   - TRANSFER pays REGAM without running any code, so paying is never a call.
+  - A call may carry units of one native token (rule CALL_TOKENS): they move from
+    the caller to the contract before its code runs, with the REGAM of the call,
+    and come back with them if the call fails. The contract reads which token and
+    how many with TOKENID and TOKENVALUE, as it reads the REGAM with CALLVALUE.
+    Only a transaction joins tokens: a contract calling another one (CALL) cannot.
   - Integers only, 256 bits, unsigned: nothing here depends on the machine it runs on.
   - The call depth stops at 64 (the EVM allows 1024), enough for any program and
     safe for a reference written in Python.
@@ -51,11 +56,14 @@ def _words(n: int) -> int:
 
 
 class Message:
-    """One call: who calls whom, with what value, data and gas."""
-    __slots__ = ("caller", "to", "value", "data", "gas", "code", "depth")
+    """One call: who calls whom, with what value, data and gas; and, under the rule
+    CALL_TOKENS, the native token joined to the call (`token`, its id) and how many
+    units of it (`token_value`; 0: no token joined)."""
+    __slots__ = ("caller", "to", "value", "data", "gas", "code", "depth", "token", "token_value")
 
     def __init__(self, caller: bytes, to: bytes, value: int, data: bytes, gas: int,
-                 code: bytes | None = None, depth: int = 0) -> None:
+                 code: bytes | None = None, depth: int = 0, token: bytes = b"",
+                 token_value: int = 0) -> None:
         self.caller = caller
         self.to = to
         self.value = value
@@ -63,6 +71,8 @@ class Message:
         self.gas = gas
         self.code = code            # None: the code recorded for `to`
         self.depth = depth
+        self.token = token
+        self.token_value = token_value
 
 
 class Result:
@@ -80,7 +90,7 @@ class Result:
 
 class Frame:
     __slots__ = ("code", "address", "caller", "value", "data", "gas", "stack", "memory",
-                 "memory_gas", "pc", "returndata", "dests", "depth")
+                 "memory_gas", "pc", "returndata", "dests", "depth", "token", "token_value")
 
     def __init__(self, msg: Message, code: bytes, dests: frozenset[int]) -> None:
         self.code = code
@@ -90,6 +100,8 @@ class Frame:
         self.data = msg.data
         self.gas = msg.gas
         self.depth = msg.depth
+        self.token = msg.token
+        self.token_value = msg.token_value
         self.stack: list[int] = []
         self.memory = bytearray()
         self.memory_gas = 0
@@ -151,8 +163,9 @@ class Machine:
 
     # ------------------------------------------------------------ entry points
     def call(self, msg: Message) -> Result:
-        """Run a call. Value moves first; everything the frame did is undone if it
-        fails or reverts; the logs it emitted are dropped with it."""
+        """Run a call. Value moves first, then the tokens joined to the call;
+        everything the frame did is undone if it fails or reverts, these two moves
+        included; the logs it emitted are dropped with it."""
         host = self.host
         if msg.depth > MAX_CALL_DEPTH:
             return Result(False, 0, error="call depth exceeded")
@@ -160,6 +173,10 @@ class Machine:
         cp = host.checkpoint()
         if msg.value and not host.transfer(msg.caller, msg.to, msg.value):
             return Result(False, msg.gas, error="insufficient balance for the value")
+        if msg.token_value and not (host.call_tokens and host.token_send(
+                msg.token, msg.caller, msg.to, msg.token_value)):
+            host.rollback(cp)
+            return Result(False, msg.gas, error="insufficient tokens for the call")
         if not code:
             return Result(True, msg.gas)        # paying an address without code
         if msg.to in self.active:
@@ -221,7 +238,7 @@ class Machine:
         while f.pc < n:
             c = code[f.pc]
             o = OPS.get(c)
-            if o is None:
+            if o is None or (c in op.CALL_TOKEN_OPS and not host.call_tokens):
                 raise InvalidOpcode(f"0x{c:02x} at {f.pc}")
             if len(stack) < o.pops:
                 raise StackUnderflow(o.name)
@@ -405,6 +422,10 @@ class Machine:
             elif c == op.TOKENSEND:
                 tid, to, amount = to_bytes32(stack.pop()), to_bytes32(stack.pop()), stack.pop()
                 stack.append(1 if host.token_send(tid, f.address, to, amount) else 0)
+            elif c == op.TOKENID:
+                stack.append(to_word(f.token) if f.token_value else 0)
+            elif c == op.TOKENVALUE:
+                stack.append(f.token_value)
             # ----------------------------------------------------------- calls
             elif c == op.CALL:
                 gas_asked, to, value = stack.pop(), to_bytes32(stack.pop()), stack.pop()
