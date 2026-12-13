@@ -16,6 +16,8 @@ from regam import nfts, tokens
 from regam.block import Block, Commit
 from regam.codec import Reader, Writer
 from regam.noise import NoiseXX
+from regam.driver import Timing
+from regam.service import NodeService
 from regam.p2p import MSG_BLOCKS, MSG_GET_BLOCKS, MSG_HELLO, MSG_STATUS, RECORD, Peer
 from regam.rsvm.host import contract_address
 from regam.rsvm.script import compile_script
@@ -311,6 +313,11 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
             # the routes this node does not have yet say so
             status, _, raw = await ask(there, f"/token/{'00' * 32}")
             assert status == 501 and json.loads(raw) == {"error": "not available on this node yet"}
+            # the tool the server script uses asks its own series of questions: the same answers
+            done = await asyncio.to_thread(subprocess.run, [
+                sys.executable, os.path.join(ROOT, "deploy", "comparer-api-rust.py"), f"http://127.0.0.1:{here}",
+                f"http://127.0.0.1:{there}"], capture_output=True, text=True, timeout=120)
+            assert done.returncode == 0 and "les mêmes pour le nœud Python et le nœud Rust" in done.stdout, done.stdout
             peers = json.loads((await ask(there, "/peers"))[2])
             assert peers["connected"] == [nodes[0].node_id.hex()] and list(peers) == list(json.loads((await ask(here, "/peers"))[2]))
         finally:
@@ -318,6 +325,118 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
                 rust.kill()
                 await rust.wait()
             for s in nodes[:2]:
+                await s.stop()
+
+    asyncio.run(scenario())
+
+
+def test_the_api_comparer_tells_same_from_different():
+    """deploy/comparer-api-rust.py, the tool of the server script, between two small
+    servers that answer what they are told to: the same, one field apart, one block apart."""
+    import http.server
+    import threading
+    address = format_address(bytes(range(32)))
+
+    def answers(height=5, votes=10, held_from=1):
+        block = {"height": 0, "proposer": address, "txs": [{"from": address, "to": address}], "exec_ms": None,
+                 "signers": [address]}
+        out = {"/status": (200, {"height": height, "is_validator": False, "peers": 1, "known_addresses": 0}),
+               "/validators": (200, {"validators": [{"address": address, "votes": votes}], "excluded": []}),
+               f"/account/{address}": (200, {"address": address, "nonce": 3}),
+               f"/mining/{address}": (200, {"epoch": 1}), "/account/RG00": (400, {"error": "malformed address"})}
+        for h in range(held_from, height + 1):
+            out[f"/block/{h}"] = (200, {**block, "height": h})
+        return out
+
+    def server(table):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, body = table.get(self.path, (404, {"error": "no such block"}))
+                raw = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        return httpd
+
+    def compare(a, b):
+        one, two = server(a), server(b)
+        try:
+            done = subprocess.run([sys.executable, os.path.join(ROOT, "deploy", "comparer-api-rust.py"),
+                                   f"http://127.0.0.1:{one.server_port}", f"http://127.0.0.1:{two.server_port}"],
+                                  capture_output=True, text=True, timeout=120)
+        finally:
+            one.shutdown()
+            two.shutdown()
+        return done.returncode, done.stdout
+
+    code, said = compare(answers(), answers())
+    assert code == 0 and "10 réponses comparées au bloc 5" in said, said
+    # the node asked second holds only the last blocks, and its own fields differ: still the same
+    mine = answers(held_from=3)
+    mine["/status"] = (200, {"height": 5, "is_validator": True, "peers": 4, "known_addresses": 9})
+    mine["/block/4"] = (200, {**mine["/block/4"][1], "exec_ms": 1.5})
+    code, said = compare(answers(), mine)
+    assert code == 0 and "8 réponses comparées" in said, said
+    code, said = compare(answers(), answers(votes=11))                # one field of one answer
+    assert code == 1 and "1 réponses différentes" in said and "/validators" in said, said
+    code, said = compare(answers(), answers(height=4))                # never on the same block
+    assert code == 2 and "bloc stable" in said, said
+
+
+def test_the_rust_api_at_the_turn_of_an_epoch(noeud, tmp_path):
+    """The last block of an epoch is final: the next block opens a new epoch, with a new
+    puzzle seed (the hash of that last block) and no ticket yet for anyone. What a miner
+    reads from the Rust node at that moment is what it reads from a Python node."""
+    async def scenario():
+        slow = Timing(block_interval=0.6, propose=1.0, prevote=0.5, precommit=0.5, gossip=0.2)
+        genesis, vkeys, _ = make_genesis()
+        (tmp_path / "genesis.json").write_text(genesis.to_json())
+        nodes, rust = [], None
+        for key in vkeys:
+            svc = NodeService(genesis, key, timing=slow)
+            await svc.start()
+            for other in nodes:
+                svc.p2p.add_peer("127.0.0.1", other.p2p.port)
+            nodes.append(svc)
+        try:
+            rust = await asyncio.create_subprocess_exec(
+                noeud, "observe", str(tmp_path / "genesis.json"), f"127.0.0.1:{nodes[0].p2p.port}",
+                "--api", "127.0.0.1:0", "--duree", "120", stdout=asyncio.subprocess.PIPE)
+            while True:
+                line = (await asyncio.wait_for(rust.stdout.readline(), 20)).decode()
+                assert line
+                if line.startswith("api "):
+                    there = int(line.split()[1].rsplit(":", 1)[1])
+                    break
+            here, chain = nodes[0].rpc.port, nodes[0].node.chain
+            paths = [f"/{what}/{format_address(k.address)}" for k in vkeys for what in ("mining", "account")]
+            for _ in range(3):                                     # up to three epochs to catch the moment
+                await wait_until(lambda: chain.height and chain.height % P.epoch_blocks == 0, timeout=40)
+                top = chain.height
+                answers = [(await asyncio.to_thread(_get, here, p), await asyncio.to_thread(_get, there, p)) for p in paths]
+                status = json.loads((await asyncio.to_thread(_get, there, "/status"))[2])
+                if chain.height == top and status["height"] == top:
+                    break
+                await wait_until(lambda: chain.height % P.epoch_blocks, timeout=40)
+            else:
+                raise AssertionError("no question could be asked on the last block of an epoch")
+            for path, (py, rs) in zip(paths, answers):
+                assert py == rs, (path, py, rs)
+            mining, account = json.loads(answers[0][1][2]), json.loads(answers[1][1][2])
+            assert mining["seed"] == chain.tip_hash.hex() and mining["epoch"] == top // P.epoch_blocks
+            assert mining["can_mine"] is True and account["has_ticket"] is False
+            assert chain.state.committed(vkeys[0].address).ticket_epoch == mining["epoch"] - 1   # it mined the epoch that ends
+        finally:
+            if rust is not None and rust.returncode is None:
+                rust.kill()
+                await rust.wait()
+            for s in nodes:
                 await s.stop()
 
     asyncio.run(scenario())

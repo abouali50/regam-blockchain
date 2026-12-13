@@ -210,6 +210,16 @@ class Recorder:
             for _ in range(3):
                 self.offer(transfer(w, other, third, nonce(w), fee, cid))
 
+        # an account under a vesting schedule sends all that is free at this very block, to the unit
+        frozen = sim.frozen
+        if 0 < acc(frozen).locked(height) < acc(frozen).locked(height - 1):
+            owed = sum(mempool._cost(t, chain.state.create_fee(height))
+                       for _, t in mp.by_sender.get(frozen.address, {}).values())
+            amount = acc(frozen).spendable(height) - owed - fee
+            if 0 < amount < 1 << 64:
+                self.offer(transfer(frozen, b.address, amount, nonce(frozen), fee, cid))
+                self.offer(transfer(frozen, b.address, 1, nonce(frozen), fee, cid))     # and not one unit more
+
         # the deposit withdrawn twice; a committee member's deposit, once the rule protects it
         if height % 4 == 0:
             s = users[(height // 4) % 6]
@@ -236,8 +246,12 @@ class Recorder:
             self.offer(token_transfer(a, h(b"regam/test", b"jeton"), b.address, 1, nonce(a), fee, cid))
             # whoever holds the most: units destroyed and sent, or sent and joined to a call,
             # that fit one by one and not together
-            rich = max(users, key=lambda k: tokens.balance_of(chain.state, tid, k.address))
-            most = tokens.balance_of(chain.state, tid, rich.address)
+            def free(k):                               # held, less what already waits to leave
+                waiting = mp.by_sender.get(k.address, {}).values()
+                return tokens.balance_of(chain.state, tid, k.address) - sum(
+                    mempool._token_spent(t, tid) for _, t in waiting)
+            rich = max(users, key=free)
+            most = free(rich)
             turn = height % 3 if contracts_on and sim.guichet else 0
             joined = GUICHET.call_data("deposit")
             if most > 3 and turn == 0:
@@ -318,7 +332,16 @@ class Recorder:
             self.offer(make(rng.choice(poor)))                      # no deposit: no mining
         if not idle:
             return
-        kp = rng.choice(idle)
+        def can_pay(k):                              # the fee of one more transaction, on top of what waits
+            owed = sum(mempool._cost(t, chain.state.create_fee(chain.height + 1))
+                       for _, t in mp.by_sender.get(k.address, {}).values())
+            return chain.state.committed(k.address).spendable(chain.height + 1) - owed >= 2 * fee
+        idle.sort(key=can_pay, reverse=True)         # those that can pay first: their tickets are judged as tickets
+        kp = idle[0]
+        second = idle[1] if len(idle) > 1 and can_pay(idle[1]) else None
+        if second is not None:
+            self.offer(make(second))                                # a good ticket: it waits for a block...
+            self.offer(make(second))                                # ... and no second one while it waits
         self.offer(make(kp, at=epoch + 1))                          # another epoch
         good = polw.make_proof(p, version, seed, kp, epoch, chain.onion_of(kp.address))
         if version == 1:

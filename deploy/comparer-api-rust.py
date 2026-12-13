@@ -64,9 +64,11 @@ def series(py, rs):
     addresses = [v["address"] for v in committee.get("validators", [])]
     addresses += [v["address"] for v in committee.get("excluded", [])]
     for height in range(top - 1, max(top - 1 - BLOCKS, 0), -1):
+        if get(rs, f"/block/{height}")[0] != 200:
+            break                                        # the Rust node holds no older block: it says so
         block = same(f"/block/{height}", MEASURED)
         if not block:
-            break                                        # the Rust node holds no older block
+            break
         addresses.append(block["proposer"])
         for tx in block["txs"]:
             addresses += [tx["from"], tx["to"]]
@@ -86,7 +88,7 @@ def main():
         sys.exit(__doc__)
     py, rs = (url.rstrip("/") for url in sys.argv[1:])
     last = None
-    for attempt in range(40):
+    for attempt in range(20):
         if attempt:
             time.sleep(0.5)
         try:
@@ -101,7 +103,7 @@ def main():
             print(f"API : {done[1]} réponses comparées au bloc {done[0]}, les mêmes pour le nœud Python "
                   f"et le nœud Rust")
             return 0
-        if attempt >= 12:
+        if attempt >= 6:
             break
     if last is None:
         print("API : aucune série de questions n'a pu être faite sur un bloc stable")

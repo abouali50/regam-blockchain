@@ -340,11 +340,17 @@ pour cela qu'elle doit dire la même chose que celle de Python.
 toutes les règles et les tickets version 2, l'autre comme le mainnet d'aujourd'hui) et note
 tout ce qui est présenté à la file d'un nœud, avec sa réponse ; à chaque bloc il y ajoute des
 transactions faites pour être refusées. Une seconde file de dix places reçoit les mêmes et
-déborde. Rust rejoue le tout (`tests/file.rs`) : dans le jeu du dépôt, 2 611 transactions
+déborde. Rust rejoue le tout (`tests/file.rs`) : dans le jeu du dépôt, 2 670 transactions
 présentées à deux files, 55 motifs de refus différents, puis après chacun des 30 blocs ce
 qui reste en file, l'ordre de sortie et le prochain numéro de chaque compte. Les essais
-croisés refont un jeu neuf à chaque lancement. 52 mutations de la file (un contrôle retiré
-ou déplacé à la fois) : voir plus bas ce qu'il en reste.
+croisés refont un jeu neuf à chaque lancement.
+
+51 mutations de la file (un contrôle retiré, affaibli ou déplacé à la fois) : les 51 font
+échouer l'essai sur le jeu du dépôt. Six passaient d'abord inaperçues (les frais de création
+dans le coût d'une transaction, une pièce détruite puis donnée, des unités détruites ou
+jointes à un appel qui attend, la place gardée par un remplacement, un compte sous
+calendrier de déblocage, un ticket qui attend déjà) : les vecteurs ont été complétés
+jusqu'à ce qu'aucune ne passe.
 
 Deux refus de la file Python ne sont pas dans les vecteurs, faute de pouvoir être provoqués :
 le compte d'un autre fragment (le code Rust ne connaît qu'un fragment) et le jeton qui
@@ -380,7 +386,11 @@ validateurs ; puis la chaîne est arrêtée, et les mêmes questions sont posée
 Comptes, minage, comité, refus : mêmes octets, en-têtes HTTP compris. État de la chaîne et
 tous les blocs depuis le premier : mêmes champs, mêmes valeurs, sauf ce qui dépend du nœud
 (s'il est validateur, ses pairs, les durées qu'il mesure). Une transaction donnée à l'un est
-entendue de l'autre, et les deux files comptent la même chose.
+entendue de l'autre, et les deux files comptent la même chose. Un second essai pose les
+questions d'un mineur sur le dernier bloc d'une époque, quand la graine du puzzle change.
+
+34 mutations de l'API et de ce qui l'alimente (un champ faux, une transaction non remise au
+pair, une file non nettoyée après un bloc…) : les 34 font échouer ces essais.
 
 Ce que l'API Python a et que celle-ci n'a pas encore : jetons, collections, contrats, pools,
 historique d'une adresse, appel d'un contrat en lecture, pages du portefeuille et de
@@ -395,4 +405,5 @@ suit le nœud Python, il ouvre son API en lecture seule sur le serveur, et
 `deploy/comparer-api-rust.py` pose aux deux nœuds les mêmes questions (état, comité, comptes
 et minage des validateurs et des comptes vus dans les derniers blocs, trente derniers
 blocs). La chaîne avance pendant ce temps : une série de questions ne compte que si les deux
-nœuds étaient au même bloc au début et à la fin.
+nœuds étaient au même bloc au début et à la fin. Essayé en local sur une chaîne qui avance
+(un bloc par seconde) ; sur les serveurs, à lancer.
