@@ -374,7 +374,7 @@ pub fn ticket_len(p: &Params, polw2: bool) -> usize {
 }
 
 /// (init, runtime, args) of a deployment payload.
-fn parse_deploy(payload: &[u8]) -> Rule<(&[u8], &[u8], &[u8])> {
+pub fn parse_deploy(payload: &[u8]) -> Rule<(&[u8], &[u8], &[u8])> {
     let mut r = Reader::new(payload);
     let mut read = || -> Result<_, crate::codec::CodecError> {
         let parts = (r.var_max(MAX_INIT)?, r.var_max(MAX_CODE)?, r.var_max(MAX_ARGS)?);
@@ -584,7 +584,30 @@ fn ticket_parts<'a>(p: &Params, tx: &'a Transaction) -> Rule<(&'a [u8], u8, Hash
     Ok((&proof[..n], proof[n], proof[n + 1..].try_into().expect("32 bytes")))
 }
 
-fn token_units(st: &State, tid: &[u8], holder: &Address) -> u128 {
+/// The puzzle and the beacon part of a version 2 ticket (rule POLW2), against the
+/// puzzle seed `seed`: the state's own when a block runs, the next block's when a
+/// ticket waits in the queue.
+pub fn check_ticket2(st: &State, p: &Params, tx: &Transaction, sender: &Address, epoch: u64, seed: &Hash) -> Rule<()> {
+    let (proof, mode, value) = ticket_parts(p, tx)?;
+    if !polw::verify2(p.puzzle_log_n, seed, sender, proof) {
+        return no("the ticket does not solve the puzzle");
+    }
+    let onion = read_onion(st.records.get(&beacon::onion_key(sender)));
+    beacon::check(onion.as_ref(), epoch, mode, &value).map_err(|e| {
+        because(match e {
+            beacon::BeaconError::UnknownMode => "unknown beacon mode".into(),
+            beacon::BeaconError::NothingToReveal => "no chain to reveal from: send a new anchor".into(),
+            beacon::BeaconError::NotInTheChain => "the revealed value does not follow the anchored chain".into(),
+        })
+    })
+}
+
+/// A miner's hash onion in the state (beacon.rs), if it has one.
+pub fn onion_of(st: &State, address: &Address) -> Option<Onion> {
+    read_onion(st.records.get(&beacon::onion_key(address)))
+}
+
+pub fn token_units(st: &State, tid: &[u8], holder: &Address) -> u128 {
     assets::units(st.records.get(&assets::balance_key(tid, holder)))
 }
 
@@ -664,18 +687,7 @@ pub fn apply_tx(st: &mut State, tx: &Transaction, base_fee: u64, height: u64, p:
             return no("insufficient balance for fee");
         }
         if polw2 {
-            let (proof, mode, value) = ticket_parts(p, tx)?;
-            if !polw::verify2(p.puzzle_log_n, &st.epoch_seed, &sender, proof) {
-                return no("the ticket does not solve the puzzle");
-            }
-            let onion = read_onion(st.records.get(&beacon::onion_key(&sender)));
-            beacon::check(onion.as_ref(), epoch, mode, &value).map_err(|e| {
-                because(match e {
-                    beacon::BeaconError::UnknownMode => "unknown beacon mode".into(),
-                    beacon::BeaconError::NothingToReveal => "no chain to reveal from: send a new anchor".into(),
-                    beacon::BeaconError::NotInTheChain => "the revealed value does not follow the anchored chain".into(),
-                })
-            })?;
+            check_ticket2(st, p, tx, &sender, epoch, &st.epoch_seed)?;
         } else if tx.payload.len() < 16 || !polw::verify(p, &st.epoch_seed, &tx.sender_pub, &tx.payload[8..16]) {
             return no("the ticket does not solve the puzzle");
         }

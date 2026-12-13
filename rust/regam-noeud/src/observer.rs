@@ -10,6 +10,7 @@
 //! certificate, votes, signatures, rules, state root. One block refused and the
 //! observer stops: it never follows a chain it cannot verify.
 
+use crate::ledger::Ledger;
 use crate::wire::*;
 use regam_core::chain::Chain;
 use regam_core::checkpoint::Picture;
@@ -17,6 +18,7 @@ use regam_core::codec::{CodecError, Reader, Writer};
 use regam_core::genesis::Genesis;
 use regam_core::rules::Rules;
 use regam_core::{Block, Commit};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Blocks asked for at once (the peer gives at most that many).
@@ -97,7 +99,8 @@ pub struct Seen<'a> {
 }
 
 pub struct Observer {
-    pub chain: Chain,
+    /// The chain, the queue and the recent blocks, shared with the API.
+    pub ledger: Arc<Mutex<Ledger>>,
     link: Link,
     /// The height the peer last announced.
     pub peer_height: u64,
@@ -106,6 +109,8 @@ pub struct Observer {
     /// Blocks received and verified since the start, and those of them received live.
     pub followed: u64,
     pub live: u64,
+    /// Transactions heard from the peer and taken into the queue.
+    pub heard: u64,
 }
 
 impl Observer {
@@ -123,7 +128,9 @@ impl Observer {
         let base = Chain::with_rules(genesis, rules.clone()).map_err(Stop::Start)?;
         let mut prologue = b"regam/p2p/1".to_vec();
         prologue.extend_from_slice(&base.genesis_hash);
-        let mut link = Link::connect(addr, crate::noise::generate_key(), &prologue, expected)?;
+        let key = crate::noise::generate_key();
+        let node_id = crate::noise::public_bytes(&key);
+        let mut link = Link::connect(addr, key, &prologue, expected)?;
         let our_height = picture.as_ref().map_or(0, |p| p.height);
         link.send(MSG_HELLO, &hello_payload(base.params.chain_id, &base.genesis_hash, our_height))?;
         let (mtype, payload) = match link.poll(HANDSHAKE_TIMEOUT) {
@@ -147,7 +154,10 @@ impl Observer {
         if chain_id != base.params.chain_id || genesis_hash != base.genesis_hash {
             return Err(Stop::OtherNetwork);
         }
-        let mut me = Self { chain: base, link, peer_height, asked: None, caught_up: false, followed: 0, live: 0 };
+        let mut ledger = Ledger::new(base, node_id);
+        ledger.peer = Some(link.remote);
+        let ledger = Arc::new(Mutex::new(ledger));
+        let mut me = Self { ledger, link, peer_height, asked: None, caught_up: false, followed: 0, live: 0, heard: 0 };
         if let Some(pic) = picture {
             let height = pic.height;
             if peer_height < height {
@@ -170,13 +180,19 @@ impl Observer {
                     None => {}
                 }
             };
-            me.chain = Chain::resume(genesis, rules, pic, block.header, Some(&commit)).map_err(Stop::Start)?;
+            me.lock().chain = Chain::resume(genesis, rules, pic, block.header, Some(&commit)).map_err(Stop::Start)?;
         }
         Ok(me)
     }
 
     pub fn peer_key(&self) -> &[u8; 32] {
         &self.link.remote
+    }
+
+    /// The shared state, for a moment. A thread that died holding it changes
+    /// nothing here: what it left is what the chain checked.
+    pub fn lock(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Messages that need no block work.
@@ -191,7 +207,7 @@ impl Observer {
             // it answers with empty lists, as a node that has nothing to give.
             MSG_GET_PEERS => self.link.send(MSG_PEERS, &0u32.to_be_bytes())?,
             MSG_GET_BLOCKS => self.link.send(MSG_BLOCKS, &0u32.to_be_bytes())?,
-            // Transactions, proposals, votes, addresses: an observer waits for final blocks.
+            // Proposals, votes, addresses: an observer waits for final blocks.
             _ => {}
         }
         Ok(())
@@ -200,38 +216,46 @@ impl Observer {
     /// Wait at most `wait` for something from the peer and handle it; `seen` is
     /// called for every block that was verified and added to the chain.
     pub fn step(&mut self, wait: Duration, seen: &mut dyn FnMut(Seen)) -> Result<(), Stop> {
-        if self.peer_height > self.chain.height() {
+        let before = self.lock().chain.height();
+        if self.peer_height > before {
             if self.asked.is_none_or(|t| t.elapsed() > ASK_AGAIN) {
-                self.link.send(MSG_GET_BLOCKS, &get_blocks_payload(self.chain.height() + 1, SYNC_BATCH))?;
+                self.link.send(MSG_GET_BLOCKS, &get_blocks_payload(before + 1, SYNC_BATCH))?;
                 self.asked = Some(Instant::now());
             }
         } else {
             self.caught_up = true;
         }
+        // what the API took in since the last turn goes to the peer
+        let waiting = std::mem::take(&mut self.lock().outbox);
+        for raw in waiting {
+            self.link.send(MSG_TX, &raw)?;
+        }
         let Some((mtype, payload)) = self.link.poll(wait)? else { return Ok(()) };
+        if mtype == MSG_TX {
+            // Taken if the queue accepts it; a refused one is simply not kept.
+            let taken = self.lock().hear(&payload);
+            self.heard += taken as u64;
+            return Ok(());
+        }
         if mtype != MSG_BLOCKS {
             return self.other(mtype, &payload);
         }
-        let before = self.chain.height();
         for (block, commit) in read_blocks(&payload)? {
             let height = block.header.height;
-            if height != self.chain.height() + 1 {
+            let mut ledger = self.ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if height != ledger.chain.height() + 1 {
                 continue; // already known, or not the next one
             }
-            self.chain.commit_block(&block, &commit).map_err(|e| Stop::Refused(height, e.0))?;
+            let (signatures, delay_ms) = (commit.votes.len(), now_ms() as i64 - block.header.timestamp_ms as i64);
+            ledger.commit(block, commit).map_err(|e| Stop::Refused(height, e.0))?;
             self.peer_height = self.peer_height.max(height);
             self.followed += 1;
             self.live += self.caught_up as u64;
-            seen(Seen {
-                block: &block,
-                signatures: commit.votes.len(),
-                live: self.caught_up,
-                delay_ms: now_ms() as i64 - block.header.timestamp_ms as i64,
-            });
+            seen(Seen { block: &ledger.blocks[&height].block, signatures, live: self.caught_up, delay_ms });
         }
         // An answer that brought the next blocks: ask for more at once. An answer that
         // brought nothing: the same question waits its turn, the peer is not hammered.
-        if self.chain.height() > before {
+        if self.lock().chain.height() > before {
             self.asked = None;
         }
         Ok(())

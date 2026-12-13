@@ -16,6 +16,7 @@ pub mod consensus;
 pub mod crypto;
 pub mod exec;
 pub mod genesis;
+pub mod mempool;
 pub mod params;
 pub mod polw;
 pub mod rsvm;

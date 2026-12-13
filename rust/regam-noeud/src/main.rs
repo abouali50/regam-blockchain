@@ -13,6 +13,9 @@
 //!                             au premier bloc ; sans cela, celles du réseau
 //!   --blocs <n>               s'arrêter après n blocs suivis en direct
 //!   --duree <secondes>        s'arrêter après cette durée (défaut : 60)
+//!   --api <hôte:port>         répondre à l'API HTTP d'un nœud (voir api.rs) ; port 0 : un port libre
+//!   --tx oui                  accepter les transactions données à l'API (POST /tx), les garder
+//!                             en file et les remettre au pair ; sans cela l'API ne fait que lire
 //!
 //! Une ligne par bloc reçu en direct ; le nombre entre parenthèses est le temps écoulé entre
 //! l'heure écrite dans le bloc par celui qui l'a proposé et son arrivée ici, une fois final.
@@ -46,6 +49,7 @@ fn observe(args: &[String]) -> Result<(), String> {
     let genesis = Genesis::from_json(&std::fs::read_to_string(&args[0]).map_err(|e| format!("{} : {e}", args[0]))?)?;
     let addr = &args[1];
     let (mut picture, mut rules, mut expected, mut want_live, mut duration) = (None, None, None, None, 60u64);
+    let (mut api, mut accept_tx) = (None, false);
     let mut rest = args[2..].iter();
     while let Some(option) = rest.next() {
         let value = rest.next().ok_or(format!("{option} attend une valeur"))?;
@@ -58,18 +62,27 @@ fn observe(args: &[String]) -> Result<(), String> {
             "--regles" => rules = Some(Rules::from_json(&std::fs::read_to_string(value).map_err(|e| format!("{value} : {e}"))?)?),
             "--blocs" => want_live = Some(value.parse::<u64>().map_err(|_| "--blocs attend un nombre")?),
             "--duree" => duration = value.parse().map_err(|_| "--duree attend des secondes")?,
+            "--api" => api = Some(std::net::TcpListener::bind(value).map_err(|e| format!("API sur {value} : {e}"))?),
+            "--tx" => accept_tx = value == "oui",
             other => return Err(format!("option inconnue : {other}")),
         }
     }
     let from_picture = picture.as_ref().map(|p| p.height);
     let mut node = Observer::start(&genesis, rules, picture, addr, expected).map_err(|e| e.to_string())?;
-    println!("genese {}", hex(&node.chain.genesis_hash));
+    println!("genese {}", hex(&node.lock().chain.genesis_hash));
     println!("pair {addr} cle {} hauteur {}", hex(node.peer_key()), node.peer_height);
     match from_picture {
         Some(h) => println!("depart {h} (point de reprise vérifié : racine d'état et certificat du bloc {h})"),
         None => println!("depart 0 (genesis)"),
     }
-    let (started, start_height) = (Instant::now(), node.chain.height());
+    let (started, start_height) = (Instant::now(), node.lock().chain.height());
+    if let Some(listener) = api {
+        node.lock().accept_tx = accept_tx;
+        let at = listener.local_addr().map_err(|e| e.to_string())?;
+        println!("api {at} ({})", if accept_tx { "lecture et transactions" } else { "lecture seule" });
+        regam_noeud::api::serve(listener, node.ledger.clone());
+    }
+    let _ = std::io::stdout().flush();
     let (mut last_progress, mut worst_delay) = (Instant::now(), 0i64);
     let mut failure: Option<Stop> = None;
     while started.elapsed() < Duration::from_secs(duration) && want_live.is_none_or(|n| node.live < n) {
@@ -96,16 +109,18 @@ fn observe(args: &[String]) -> Result<(), String> {
             break;
         }
     }
-    println!("blocs {}", node.chain.height() - start_height);
+    let ledger = node.lock();
+    println!("blocs {}", ledger.chain.height() - start_height);
     println!("en_direct {}", node.live);
-    println!("pointe {} {}", node.chain.height(), hex(&node.chain.tip_hash));
-    println!("racine_etat {}", hex(&node.chain.tip.state_root));
-    println!("validateurs {}", node.chain.validators.len());
+    println!("pointe {} {}", ledger.chain.height(), hex(&ledger.chain.tip_hash));
+    println!("racine_etat {}", hex(&ledger.chain.tip.state_root));
+    println!("validateurs {}", ledger.chain.validators.len());
+    println!("file {} (transactions entendues du pair et prises : {})", ledger.mempool.len(), node.heard);
     println!("duree_s {:.1}", started.elapsed().as_secs_f64());
     if let Some(e) = failure {
         return Err(e.to_string());
     }
-    if !node.chain.state.check_supply() {
+    if !ledger.chain.state.check_supply() {
         return Err("masse monétaire incohérente".into());
     }
     if node.followed == 0 {
@@ -166,7 +181,7 @@ fn main() {
         _ => {
             eprintln!(
                 "usage : regam-noeud observe <genesis.json> <hôte:port> [--reprise f] [--pair clé] \
-                 [--regles f] [--blocs n] [--duree s]"
+                 [--regles f] [--blocs n] [--duree s] [--api hôte:port] [--tx oui]"
             );
             std::process::exit(2);
         }
