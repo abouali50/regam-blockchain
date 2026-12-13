@@ -8,8 +8,12 @@ versions), tirage du comité, membre mis à l'écart, double vote confisqué, je
 pièces uniques, contrats, frais qui montent quand les blocs sont pleins, récompense
 divisée par deux, réserve épuisée, règles qui démarrent en cours de route.
 
-  chaines   le fichier genesis, les règles et tous les blocs. Rust repart du genesis,
-            applique chaque bloc et doit retrouver la racine d'état de chaque en-tête.
+  chaines   le fichier genesis, les règles et tous les blocs, chacun avec son certificat
+            de finalité. Rust repart du genesis, vérifie le certificat et les votes de
+            chaque bloc, l'applique et doit retrouver la racine d'état de son en-tête.
+  certificats  un bloc et son certificat abîmés de toutes les façons (votes retirés,
+            en double, d'un autre tour, d'un autre bloc, proposeur étranger…), avec ce
+            que Python en dit. Rust doit dire la même chose.
   essais    à plusieurs hauteurs, le point de reprise du nœud et des centaines de
             transactions, bonnes ou mauvaises, avec ce que Python en dit : acceptée
             (part des frais pour le proposeur, racine d'état obtenue) ou refusée
@@ -28,8 +32,11 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from regam import UNIT, KeyPair, LocalNetwork, Node, Params, checkpoint, nfts, polw, tokens  # noqa: E402
-from regam.block import PREVOTE  # noqa: E402
-from regam.chain import Genesis  # noqa: E402
+from dataclasses import replace  # noqa: E402
+
+from regam.block import PRECOMMIT, PREVOTE, Block, Commit  # noqa: E402
+from regam.chain import BlockError, Blockchain, Genesis  # noqa: E402
+from regam.network import NoQuorum  # noqa: E402
 from regam.consensus import make_vote  # noqa: E402
 from regam.crypto import SIG_LEN, ZERO_ADDR, h  # noqa: E402
 from regam.rsvm import contracts as rsvm  # noqa: E402
@@ -41,7 +48,7 @@ from regam.transaction import (Transaction, TxError, collection_close, collectio
                                ticket, token_burn, token_close, token_create, token_mint,
                                token_transfer, transfer, unstake)
 from regam.upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, CREATE_FEE, MANDATE_LOCK,  # noqa: E402
-                            NEVER, POLW2, RULES, TOKENS, activation_heights)
+                            NEVER, POLW2, RULES, TOKENS, activation_heights, recoveries)
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 MAINNET = "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd"
@@ -86,7 +93,7 @@ class Sim:
             n.chain.state.activations = dict(self.rules)
             n.chain.state.create_fees = self.fees
         self.chain = nodes[0].chain
-        self.blocks, self.probes = [], []
+        self.blocks, self.probes, self.recoveries = [], [], {}
         self.token = self.collection = self.contract = None
         self.pieces = 0
 
@@ -133,6 +140,7 @@ class Sim:
         assert st.check_supply()
         self.blocks.append({
             "block": base64.b64encode(block.encode()).decode(),
+            "commit": base64.b64encode(commit.encode()).decode(),
             "hash": block.hash.hex(), "state_root": block.header.state_root.hex(),
             "total_supply": str(st.total_supply), "burned": str(st.burned), "minted": str(st.minted),
             "ticket_pool": str(st.ticket_pool), "accounts": len(st.accounts), "records": len(st.records),
@@ -145,6 +153,8 @@ class Sim:
                 "keys": [k.public.hex() for k in self.users + self.vkeys + [self.frozen]],
                 "genesis_hash": self.chain.genesis_hash.hex(),
                 "rules": {r: self.rules[r] for r in RULES}, "create_fees": [[a, str(b)] for a, b in self.fees],
+                "recoveries": [[height, [[a.hex(), n] for a, n in plan]]
+                               for height, plan in sorted(self.recoveries.items())],
                 "blocks": self.blocks}
 
     # -------------------------------------------------------- everyday traffic
@@ -325,6 +335,139 @@ def chain_tiers(rng):
     assert st.excluded_votes == 8 and st.get(first.address).strikes == 1
     assert st.get(second.address).strikes == 0 and second.address in sim.chain.validators
     return sim
+
+
+def chain_relance(rng):
+    """Half of the committee is gone for good: the chain stops, the operators list the
+    gone members with the stuck height, and the others finalize blocks again
+    (upgrades.RECOVERIES, docs/RELANCE.md)."""
+    p = Params(epoch_blocks=3, committee_min=3, max_missed_votes=4, exclusion_epochs=2,
+               exclusion_epochs_max=6, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2)
+    sim = Sim("relance", rng, p, (10, 10, 10, 10), users=1, vesting=False)
+    for _ in range(3):
+        sim.step()
+    gone = set(sim.net.nodes[2:])
+    alive = [n for n in sim.net.nodes if n not in gone]
+    try:
+        sim.net.step(offline=gone, now_ms=sim.chain.tip.timestamp_ms + p.block_time_ms, max_rounds=12)
+        raise AssertionError("two validators of four cannot finalize a block")
+    except NoQuorum:
+        pass
+    stuck = sim.height + 1
+    # The stuck block opens an epoch: the pause is counted from that epoch, not from
+    # the one of the tip. A second restart, one epoch later, pushes it one epoch further.
+    assert stuck == 4
+    sim.recoveries = {stuck: tuple((g.address, 5) for g in gone), stuck + 3: tuple((g.address, 5) for g in gone)}
+    for n in alive:
+        n.chain.recoveries = dict(sim.recoveries)
+        n.chain._refresh_validators()
+    # a node that runs this version from the start counts two voters after that block
+    sim.blocks[-1]["validators"] = {a.hex(): v for a, v in sorted(sim.chain.validators.items())}
+    for _ in range(9):                         # ... through the end of an epoch
+        sim.mine([(n.kp, True) for n in alive], gone)
+        sim.step(gone)
+    st = sim.chain.state
+    assert len(sim.chain.validators) == 2 and all(st.get(g.address).barred_until == 7 for g in gone)
+    return sim
+
+
+def certificates(sim, height):
+    """One final block of `sim` and its certificate, bent in every way, with what
+    Python says of each: refused (the reason) or accepted (None)."""
+    store, cid = sim.chain.store, sim.cid
+    raws = [store.get(h) for h in range(1, height + 1)]
+
+    def before():
+        chain = Blockchain(sim.genesis)
+        chain.state.activations, chain.state.create_fees = dict(sim.rules), sim.fees
+        for raw_block, raw_commit in raws[:-1]:
+            chain.commit_block(Block.decode(raw_block), Commit.decode(raw_commit), persist=False)
+        return chain
+
+    block, commit = Block.decode(raws[-1][0]), Commit.decode(raws[-1][1])
+    parent = Block.decode(raws[-2][0])
+    chain = before()
+    voters = [k for k in sim.vkeys if k.address in chain.validators]
+    absent = [k for k in voters if k.address not in {v.validator for v in commit.votes}]
+    assert block.votes and len(voters) > 2 and absent
+
+    def sign(b, keys=None, round_=0):
+        return Commit(height, round_, b.hash, tuple(
+            make_vote(k, cid, 0, height, round_, PRECOMMIT, b.hash) for k in (keys or voters)))
+
+    def with_votes(votes):
+        return Block(replace(block.header, votes_root=Block.votes_root(votes)), block.txs, block.evidence,
+                     block.inbound, tuple(votes))
+
+    def header(**kw):
+        return Block(replace(block.header, **kw), block.txs, block.evidence, block.inbound, block.votes)
+
+    def parent_vote(k, round_=0, target=None):
+        return make_vote(k, cid, 0, height - 1, round_, PRECOMMIT, target or parent.hash)
+
+    smallest = min(commit.votes, key=lambda v: chain.validators[v.validator])
+    forged = replace(smallest, signature=smallest.signature[:-1] + bytes([smallest.signature[-1] ^ 1]))
+    v = list(block.votes)
+    carried = [k for k in voters if k.address in {x.validator for x in v}]
+    turn = v[0].round                      # the round at which the parent was finalized
+    key_of = {k.address: k for k in voters}
+    first, last = key_of[v[0].validator], key_of[v[-1].validator]
+    cases = [
+        ("le vrai bloc et son vrai certificat", block, commit),
+        ("certificat : une seule voix", block, replace(commit, votes=commit.votes[:1])),
+        ("certificat : pour un autre bloc (hauteur)", block, replace(commit, height=height + 1)),
+        ("certificat : pour un autre bloc (empreinte)", block, replace(commit, block_hash=parent.hash)),
+        ("certificat : des votes d'un autre tour", block, replace(commit, round=commit.round + 1)),
+        ("certificat : la même voix répétée", block, replace(commit, votes=commit.votes[:1] * 4)),
+        ("certificat : signé par des inconnus", block, sign(block, sim.users + [sim.frozen])),
+        ("certificat : une signature fausse, et il manque alors des voix", block,
+         replace(commit, votes=tuple(forged if x is smallest else x for x in commit.votes))),
+        ("certificat : la signature fausse d'abord, la vraie ensuite", block,
+         replace(commit, votes=(forged,) + commit.votes)),
+        ("certificat : signé à nouveau par tous, à un autre tour", block, sign(block, round_=3)),
+    ]
+    for label, votes in (
+            ("bloc sans les votes de son parent", []),
+            ("bloc : un vote en double", v + v[:1]),
+            ("bloc : trop peu de votes", v[:1]),
+            ("bloc : un vote pour un autre bloc", v[:-1] + [parent_vote(last, turn, h(b"regam/test", b"autre"))]),
+            ("bloc : un vote d'un autre tour parmi les autres", v[:-1] + [parent_vote(last, turn + 1)]),
+            ("bloc : le premier vote d'un autre tour, les autres du bon", [parent_vote(first, turn + 1)] + v[1:]),
+            ("bloc : un vote à la signature fausse", v[:-1] + [replace(v[-1], signature=bytes(SIG_LEN))]),
+            ("bloc : le vote de quelqu'un qui n'est pas du comité", v + [parent_vote(sim.users[0], turn)]),
+            ("bloc : les mêmes votants, signés à un autre tour", [parent_vote(k, turn + 2) for k in carried]),
+            ("bloc : avec le vote de l'absent (il n'est plus compté absent)",
+             sorted(v + [parent_vote(absent[0], turn)], key=lambda x: x.validator))):
+        b = with_votes(votes)
+        cases.append((label, b, sign(b)))
+    for label, kw in (
+            ("bloc : un proposeur hors du comité", {"proposer": sim.users[0].address}),
+            ("bloc : des frais de bloc faux", {"base_fee": block.header.base_fee + 1}),
+            ("bloc : daté trop tôt", {"timestamp_ms": parent.header.timestamp_ms + 1}),
+            ("bloc : un compte de transactions faux", {"tx_count": block.header.tx_count + 1}),
+            ("bloc : une autre racine d'état", {"state_root": h(b"regam/test", b"racine")}),
+            ("bloc : une racine de reçus de contrats en trop ou en moins",
+             {"rsvm_root": None if block.header.rsvm_root else h(b"regam/test", b"recus")}),
+            ("bloc : pas à la suite", {"height": height + 1})):
+        b = header(**kw)
+        cases.append((label, b, replace(sign(b), height=b.header.height) if "height" not in kw else
+                      Commit(b.header.height, 0, b.hash, tuple(
+                          make_vote(k, cid, 0, b.header.height, 0, PRECOMMIT, b.hash) for k in voters))))
+    blobs, out = {}, []
+    for label, b, c in cases:
+        if chain.height != height - 1:
+            chain = before()                           # the last case was accepted
+        try:
+            chain.commit_block(b, c, persist=False)
+            said = None
+        except BlockError as e:
+            said = str(e)
+        out.append({"what": label, "block": blobs.setdefault(b.encode(), len(blobs)),
+                    "commit": blobs.setdefault(c.encode(), len(blobs)), "refused": said})
+    reasons = {x["refused"] for x in out}
+    assert out[0]["refused"] is None and len(reasons) >= 11 and sum(x["refused"] is None for x in out) >= 3, reasons
+    return {"chain": sim.name, "height": height,
+            "blobs": [base64.b64encode(x).decode() for x in blobs], "cases": out}
 
 
 # ----------------------------------------------------------------------- probes
@@ -534,14 +677,16 @@ if __name__ == "__main__":
     rng = random.Random(args.graine)
     Sim.bend = args.essais
     sims = [chain_vie(rng, max(args.blocs, 40)), chain_mainnet(rng, 26), chain_bascule(rng, 22),
-            chain_tiers(rng)]
+            chain_tiers(rng), chain_relance(rng)]
     default = Params()
     data = {"chains": [s.output() for s in sims],
             "probes": [x for s in sims for x in s.probes],
             "payloads": [x.hex() for x in PAYLOADS],
+            "certificates": certificates(sims[3], 4),
             "formulas": formulas(rng),
             "mainnet": {"genesis_hash": MAINNET,
                         "rules": activation_heights(bytes.fromhex(MAINNET)), "rule_names": list(RULES),
+                        "recoveries": len(recoveries(bytes.fromhex(MAINNET))),
                         "params_hash": h(b"regam/params", default.encode()).hex()}}
     # signatures and keys make the file heavy: it is written compressed
     with (gzip.open if args.sortie.endswith(".gz") else open)(args.sortie, "wt") as f:
@@ -549,4 +694,5 @@ if __name__ == "__main__":
     n = sum(len(x["probes"]) for x in data["probes"])
     print(f"{args.sortie} : {os.path.getsize(args.sortie) // 1024} Ko, "
           f"{sum(len(c['blocks']) for c in data['chains'])} blocs sur {len(sims)} chaînes, "
-          f"{n} transactions d'essai à {len(data['probes'])} hauteurs")
+          f"{n} transactions d'essai à {len(data['probes'])} hauteurs, "
+          f"{len(data['certificates']['cases'])} blocs et certificats abîmés")
