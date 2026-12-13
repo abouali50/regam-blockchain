@@ -1,0 +1,72 @@
+//! Rule changes of a running network, each with the height from which it
+//! applies (regam/upgrades.py). A network that is not listed applies every rule
+//! from its first block; a listed network takes a rule only at a height written
+//! here, never by default.
+//!
+//! Auteur : Aziz Mernissi
+
+use crate::crypto::Hash;
+
+pub const NEVER: u64 = 1 << 62;
+/// Tickets a block may carry once POLW2 applies.
+pub const POLW2_BLOCK_TICKETS: u32 = 64;
+/// Burned to create a token or a collection, in the smallest unit: 0.1 RGC.
+pub const CREATE_FEE: u128 = 100_000_000;
+
+/// REGAM mainnet (chain 7342), launched on 5 December 2026.
+pub const MAINNET_GENESIS: Hash = [
+    0x05, 0x68, 0xfe, 0xd9, 0xd5, 0xd2, 0x37, 0x8f, 0x05, 0x60, 0x64, 0xcd, 0x9a, 0x5b, 0xa1, 0xa5,
+    0x95, 0x36, 0xf7, 0x75, 0xbf, 0x0b, 0x27, 0x30, 0x16, 0x55, 0x7c, 0x9d, 0x8f, 0xf1, 0x6b, 0xcd,
+];
+
+/// First height of each rule (0: from the start; NEVER: not scheduled).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    pub mandate_lock: u64,
+    pub tokens: u64,
+    pub contracts: u64,
+    pub contract_receipts: u64,
+    pub polw2: u64,
+    /// The fee burned to create a token or a collection over time:
+    /// (first height, fee) in rising heights, starting at height 0.
+    pub create_fees: Vec<(u64, u128)>,
+}
+
+impl Rules {
+    /// A new chain: every rule from the start.
+    pub fn all_from_start() -> Self {
+        Self { mandate_lock: 0, tokens: 0, contracts: 0, contract_receipts: 0, polw2: 0, create_fees: vec![(0, CREATE_FEE)] }
+    }
+
+    /// The rules of the network of this genesis.
+    pub fn of(genesis_hash: &Hash) -> Self {
+        if genesis_hash == &MAINNET_GENESIS {
+            // Block 205 201 opens epoch 114, block 300 601 opens epoch 167. Contracts,
+            // their receipts root and the version 2 puzzle are not scheduled.
+            return Self {
+                mandate_lock: 205_201,
+                tokens: 300_601,
+                contracts: NEVER,
+                contract_receipts: NEVER,
+                polw2: NEVER,
+                create_fees: vec![(0, CREATE_FEE)],
+            };
+        }
+        Self::all_from_start()
+    }
+
+    /// The creation fee that applies to the block at `height`.
+    pub fn create_fee(&self, height: u64) -> u128 {
+        let mut fee = self.create_fees[0].1;
+        for (first, value) in &self.create_fees {
+            if height >= *first {
+                fee = *value;
+            }
+        }
+        fee
+    }
+
+    pub fn ticket_cap(&self, max_block_tickets: u32, height: u64) -> u32 {
+        if height >= self.polw2 { POLW2_BLOCK_TICKETS } else { max_block_tickets }
+    }
+}
