@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from regam import KeyPair, Params, transfer
+from regam import KeyPair, Params, beacon, polw, transfer
 from regam.crypto import verify
 from regam.transaction import TRANSFER, Transaction
 
@@ -49,3 +49,27 @@ def test_python_accepts_what_rust_signs():
     assert tx.verify_signature() and verify(kp.public, tx.hash, signature)
     assert Transaction.decode(tx.encode()).hash == tx.hash
     assert signature != transfer(kp, tx.to, 5, 0, 1000, tx.chain_id).signature   # Python's is randomized
+
+
+def outil(*args):
+    done = run(cargo, "run", "--release", "--quiet", "--example", "outil", "--", *map(str, args))
+    assert done.returncode == 0, done.stderr
+    return bytes.fromhex(done.stdout.strip())
+
+
+def test_python_accepts_what_rust_mines():
+    # the puzzle of the mainnet's size, solved by Rust, checked by Python
+    kp = KeyPair(bytes(range(32)))
+    for log_n in (4, 14):
+        params = Params(puzzle_log_n=log_n)
+        seed = bytes([log_n]) * 32
+        proof = outil("mine", log_n, seed.hex(), kp.address.hex())
+        assert len(proof) == polw.proof_len(params) and polw.verify2(params, seed, kp.address, proof)
+        assert not polw.verify2(params, seed, bytes(32), proof)
+    # the beacon part of a ticket: an anchor first, then the next value of the chain
+    anchor = outil("part", kp.seed().hex(), 7)
+    assert anchor == beacon.part(kp.seed(), None, 7) and anchor[0] == beacon.ANCHOR
+    onion = (7, 7, anchor[1:])
+    reveal = outil("part", kp.seed().hex(), 9, 7, 7, anchor[1:].hex())
+    assert reveal[0] == beacon.REVEAL
+    beacon.check(onion, 9, reveal[0], reveal[1:])            # Python accepts Rust's value
