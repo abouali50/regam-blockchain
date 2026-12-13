@@ -1,0 +1,20 @@
+[package]
+name = "regam-noeud"
+version = "0.1.0"
+edition = "2021"
+authors = ["Aziz Mernissi <contact@pay212.online>"]
+description = "REGAM Blockchain v1 - le nœud : transport chiffré, protocole pair à pair, observateur"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+regam-core = { path = "../regam-core" }
+blake2b_simd = "1.0.5"
+chacha20poly1305 = "0.11.0"
+getrandom = "0.4"
+ml-kem = { version = "0.3.8", features = ["getrandom"] }
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+
+[dev-dependencies]
+hex = "0.4.3"
+serde_json = "1.0"

@@ -15,10 +15,14 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 4a | L'état et sa racine (`state`), lecture d'un point de reprise (`checkpoint`) | la racine d'état d'un bloc retrouvée depuis le point de reprise d'un nœud Python | **fait** |
 | 4b | Les règles : transactions, époques, comité, jetons, pièces, contrats (`exec`, `chain`, `genesis`) | des chaînes entières rejouées depuis leur genesis : même racine d'état à chaque bloc ; des milliers de transactions acceptées ou refusées comme Python, avec le même motif | **fait** |
 | 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
-| 5 | Réseau chiffré, consensus, API | un nœud Rust observateur suit le mainnet | à faire |
+| 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc | **fait** en local ; essai sur le testnet de Paris puis sur le mainnet : à lancer |
+| 5b | L'API et la file des transactions | les mêmes réponses que le nœud Python | à faire |
+| 5c | Le consensus : proposer et voter | testnet seulement | à faire |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
-Tant que l'étape 4c n'est pas prouvée sur tout le mainnet, aucun nœud Rust ne vote.
+L'étape 4c est prouvée sur tout le mainnet. Aucun nœud Rust ne vote pour autant : celui de
+l'étape 5a observe, il n'a ni clé de validateur ni portefeuille. Le vote n'arrive qu'à
+l'étape 5c, et sur le testnet d'abord.
 
 ## Étapes 1 à 4c : `regam-core`
 
@@ -27,7 +31,9 @@ cd rust && cargo test --release          # contre les vecteurs du dépôt
 python3 rust/vecteurs.py                 # refaire les vecteurs depuis le code Python
 python3 rust/vecteurs_rsvm.py            # refaire les scénarios de la machine RSVM
 python3 rust/vecteurs_regles.py          # refaire les chaînes et les transactions d'essai
+python3 rust/vecteurs_reseau.py          # refaire les vecteurs du transport chiffré
 python3 -m pytest tests/test_rust.py     # vecteurs neufs + signature Rust vérifiée par Python
+python3 -m pytest tests/test_rust_reseau.py   # le nœud Rust en direct avec des nœuds Python
 ```
 
 ### Les règles
@@ -124,8 +130,16 @@ changement du code Rust.
 C'était la preuve attendue de l'étape 4. Elle dit que Rust applique les mêmes règles que
 Python sur tout ce que le mainnet a vécu jusqu'ici ; elle ne dit rien de ce qu'il n'a pas
 encore vécu (les contrats, la version 2 du minage), que seules les chaînes d'essai
-couvrent. Un nœud Rust ne vote toujours pas : il lui manque le réseau et le
-consensus (étape 5), et il commencera par observer.
+couvrent. Un nœud Rust ne vote toujours pas : il lui manque le consensus (étape 5c), et
+il commence par observer (étape 5a).
+
+**Le testnet RSVM de Paris, 13 décembre 2026.** Le même script, lancé sur la chaîne
+d'essai du serveur (`REGAM_HOME=/var/lib/regam-rsvm/node1`), où toutes les règles sont
+actives depuis le premier bloc : empreinte du réseau `d5279a21…ebab02c6`, 6 425 blocs,
+58 transactions, 6 secondes, pointe `b6fc7ea2…03837fd2`, aucun écart. C'est la première
+chaîne d'un serveur, et non d'un essai local, où Rust applique aussi les règles que le
+mainnet n'a pas encore activées. La part de contrats parmi ces 58 transactions n'a pas été
+comptée.
 
 `outil genese <genesis.json>` lit le fichier genesis d'un nœud Python et affiche
 l'empreinte du réseau et ses règles : pour le mainnet, l'empreinte doit être
@@ -195,3 +209,83 @@ La machine Rust est environ 90 fois plus rapide sur les instructions bon marché
 qui permettra, plus tard et par une règle avec son bloc d'activation, de revoir le facteur 8
 appliqué à leur prix et le plafond de gas par transaction. Aucun prix ne change ici : le
 barème numéro 1 est repris à l'identique.
+
+## Étape 5a : `regam-noeud`, le réseau
+
+Un second paquet Rust, `rust/regam-noeud`, parle le protocole des nœuds Python
+(`regam/noise.py`, `regam/p2p.py`) :
+
+- **le transport chiffré** (`noise.rs`) : la poignée de main
+  `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_BLAKE2b`, hybride post-quantique. Les clés de
+  session mêlent un secret X25519 et un secret ML-KEM-768 ; chaque côté prouve sa clé de
+  nœud ; l'empreinte du genesis est liée à la poignée de main, si bien qu'un nœud d'un autre
+  réseau ne peut pas la terminer. Rien de cryptographique n'est inventé : X25519
+  (`x25519-dalek`), ML-KEM-768 (`ml-kem`), ChaCha20-Poly1305 (`chacha20poly1305`), BLAKE2b ;
+- **les enregistrements et les messages** (`wire.rs`) : enregistrements chiffrés de 64 Kio
+  au plus, messages de 32 Mio au plus, les neuf types de messages du protocole ;
+- **un observateur** (`observer.rs`, commande `regam-noeud observe`) : il se connecte à un
+  nœud, dit où il en est, demande les blocs qui lui manquent et reçoit les nouveaux à mesure
+  qu'ils deviennent finals. Chaque bloc passe par `Chain::commit_block` de `regam-core` :
+  certificat de finalité, votes, signatures, règles, racine d'état. Un seul bloc refusé et il
+  s'arrête en disant lequel et pourquoi.
+
+L'observateur ne vote pas, ne propose pas, ne relaie rien et n'envoie aucune transaction. Il
+n'a ni clé de validateur ni portefeuille ; sa clé de nœud est tirée au hasard à chaque
+lancement. Pour le nœud Python, c'est un pair qui se synchronise.
+
+```bash
+cd rust && cargo run --release -p regam-noeud -- observe genesis.json 127.0.0.1:26600 --duree 60
+```
+
+Il part du genesis, ou du point de reprise d'un nœud (`--reprise reprise.ckpt`) : il demande
+alors au pair le bloc de ce point, et n'accepte le point que si son état donne la racine de
+cet en-tête et si le certificat de finalité du bloc est valide. C'est ainsi qu'il rejoint le
+mainnet sans faire passer 330 000 blocs par le réseau.
+
+### Ce qui le prouve
+
+- **Les mêmes octets que Python**, sur des vecteurs écrits par le code Python
+  (`rust/vecteurs_reseau.py`) : dérivation de clés, chiffrement d'un sens de trafic, poignée
+  de main classique entière (rien d'aléatoire une fois les clés données, donc comparable
+  octet pour octet), découpage d'un message en enregistrements, messages de l'observateur.
+- **La poignée de main hybride en direct, dans les deux sens** (elle tire de l'aléa des
+  deux côtés, elle ne se compare donc qu'en la faisant) : Rust appelle un nœud Python,
+  Python appelle un nœud Rust, puis des messages de toutes tailles.
+- **Un réseau de quatre validateurs Python** qui produit des blocs avec des transactions :
+  le nœud Rust rattrape la chaîne depuis le genesis, puis reçoit trente blocs en direct ; sa
+  pointe et sa racine d'état sont celles du nœud Python. La même chose depuis un point de
+  reprise.
+- **Ce qu'il refuse** : un pair qui n'a pas la clé attendue, un autre réseau, un point de
+  reprise modifié d'un octet, un bloc dont le certificat n'a qu'un vote (il garde les blocs
+  d'avant et s'arrête là), un pair qui se dit d'un autre réseau, un premier message qui
+  n'est pas le bon. Un pair qui annonce des blocs et n'en donne aucun est redemandé toutes
+  les trois secondes, pas plus.
+- **40 mutations** du code du réseau (une règle changée à la fois : le compteur du
+  chiffrement, la liaison au genesis, l'ordre des clés, le contrôle du certificat, etc.) :
+  les 40 font échouer les tests, 25 par les vecteurs et les essais Rust, 15 par les essais
+  en direct avec Python.
+
+Cela prouve que le nœud Rust parle le protocole sur des réseaux d'essai locaux. L'essai sur
+les serveurs reste à lancer : le testnet de Paris d'abord, le mainnet ensuite.
+
+### L'essayer sur un serveur
+
+`deploy/observer-rust.sh` fait suivre au nœud Rust, pendant deux minutes, le nœud Python du
+serveur. Ce nœud n'est ni arrêté ni modifié ; sa configuration et sa base sont seulement
+lues. À la fin, le script compare le dernier bloc suivi par Rust à celui de la base du nœud.
+
+```bash
+cd /opt/regam && git fetch -q origin main && git show FETCH_HEAD:deploy/observer-rust.sh | bash -s main
+```
+
+Sur une chaîne longue il part du point de reprise du nœud, sinon du genesis
+(`REGAM_DEPART=genese` ou `reprise` pour choisir). Le testnet :
+`REGAM_HOME=/var/lib/regam-rsvm/node1` devant `bash -s`.
+
+### Ce que ce nœud ne fait pas encore
+
+- Il garde tout l'état en mémoire et n'écrit rien sur disque : chaque lancement repart du
+  genesis ou d'un point de reprise.
+- Il parle à un seul pair, qu'on lui désigne ; il n'en cherche pas d'autres et n'accepte
+  aucune connexion entrante.
+- Il n'a ni API, ni file de transactions (étape 5b), ni consensus (étape 5c).
