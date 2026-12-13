@@ -16,7 +16,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 4b | Les règles : transactions, époques, comité, jetons, pièces, contrats (`exec`, `chain`, `genesis`) | des chaînes entières rejouées depuis leur genesis : même racine d'état à chaque bloc ; des milliers de transactions acceptées ou refusées comme Python, avec le même motif | **fait** |
 | 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
-| 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** en local et sur le testnet de Paris ; comparaison des deux API sur le mainnet : à refaire (voir plus bas) |
+| 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** ; les deux API comparées sur le testnet de Paris et sur le mainnet (13 décembre 2026) |
 | 5c | Le consensus : proposer et voter | testnet seulement | à faire |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
@@ -428,4 +428,15 @@ Rust qui les suit (les règles plus récentes données comme inactives), 48 rép
 les mêmes valeurs dans tous les champs communs, et sept champs que cette version de Python
 ne donne pas (`block.rsvm_root`, `mining.onion`, `mining.puzzle.algorithm`,
 `mining.puzzle.version`, `status.call_tokens`, `status.contract_receipts`, `status.polw2`).
-Second essai sur le mainnet : à lancer.
+
+**Mainnet, second essai, 13 décembre 2026.** Départ au point de reprise du validateur (bloc
+333 600), 177 blocs reçus et vérifiés, dont 54 en direct, jusqu'au bloc 333 777
+(`03ea296a…2bce200c`, racine d'état `87fc331b…22ae0621`, les mêmes dans la base du validateur
+et dans l'explorateur public). 44 réponses comparées au bloc 333 724 : les mêmes valeurs dans
+tous les champs que les deux nœuds donnent, et les sept champs ci-dessus absents du côté
+Python, comme dans la répétition.
+
+Ce que ces essais sur serveur ne disent pas : les blocs en direct étaient vides et aucune
+transaction n'a circulé pendant les deux observations, et l'API du nœud Rust y était en
+lecture seule. La file des transactions et l'envoi d'une transaction par le nœud Rust ne
+sont donc prouvés que par les essais locaux.
