@@ -113,16 +113,19 @@ def test_the_rust_rules_agree_with_the_python_node(tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-def test_rust_refuses_a_network_whose_rules_it_does_not_have(tmp_path):
+def test_rust_reads_a_genesis_file_and_names_the_same_network(tmp_path):
     from regam import Blockchain, LocalNetwork
+    from regam.upgrades import RULES
     net, _, genesis = LocalNetwork.create([10 * Params().min_deposit] * 3, {bytes(range(32)): 5})
     path = tmp_path / "genesis.json"
     path.write_text(genesis.to_json())
     done = run(cargo, "run", "--release", "--quiet", "--example", "outil", "--", "genese", str(path))
-    # a new network takes every rule from its first block, CALL_TOKENS included, which
-    # the Rust code does not have yet: it says so and builds no chain
-    assert done.returncode == 1 and "CALL_TOKENS" in done.stderr
-    assert Blockchain(genesis).state.rule("call_tokens", 1)
+    assert done.returncode == 0, done.stderr
+    lines = dict(line.rsplit(" ", 1) for line in done.stdout.splitlines())
+    assert lines["genese"] == Blockchain(genesis).genesis_hash.hex() and lines["mainnet"] == "non"
+    assert lines["validateurs"] == "3"
+    # a new network takes every rule from its first block, in Rust as in Python
+    assert all(lines[f"regle {rule}"] == "0" for rule in RULES)
 
 
 def _stream(chain, first, last, bend=None):
@@ -139,13 +142,11 @@ def _stream(chain, first, last, bend=None):
 def test_rust_replays_a_chain_with_its_certificates(tmp_path):
     from regam import UNIT, LocalNetwork, checkpoint
     from regam.block import Commit
-    from regam.upgrades import CALL_TOKENS, NEVER, RULES
+    from regam.upgrades import RULES
     p = Params(epoch_blocks=5, committee_min=3, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2)
     user = KeyPair.generate()
     net, keys, genesis = LocalNetwork.create([10 * p.min_deposit] * 4, {user.address: 50 * UNIT}, p,
                                              liquid=10 * UNIT)
-    for n in net.nodes:                      # tokens joined to a call: not in Rust yet
-        n.chain.state.activations[CALL_TOKENS] = NEVER
     chain = net.nodes[0].chain
     for i in range(12):
         net.submit(transfer(user, keys[i % 4].address, UNIT, i, p.base_fee * 10, p.chain_id))
@@ -157,7 +158,7 @@ def test_rust_replays_a_chain_with_its_certificates(tmp_path):
     (tmp_path / "regles.json").write_text(
         "{" + ", ".join(f'"{r}": {chain.state.activations[r]}' for r in RULES) + "}")
     base = [cargo, "run", "--release", "--quiet", "--example", "outil", "--", "rejoue",
-            str(tmp_path / "genesis.json"), "--regles", str(tmp_path / "regles.json")]
+            str(tmp_path / "genesis.json")]
 
     def replay(data, *more):
         done = subprocess.run(base + list(more), cwd=RUST, input=data, capture_output=True, timeout=900)
@@ -168,6 +169,13 @@ def test_rust_replays_a_chain_with_its_certificates(tmp_path):
     assert code == 0 and "RÉUSSI" in said, said
     assert said["pointe"] == f"12 {chain.tip_hash.hex()}" and said["racine_etat"] == chain.tip.state_root.hex()
     assert said["blocs"] == "12" and said["en_circulation"] == str(chain.state.total_supply)
+    # the rules given apart (a test network whose rules do not all start at block 1): the
+    # same ones here, then the version 2 tickets said to start later, which this chain denies
+    code, same = replay(_stream(chain, 1, 12), "--regles", str(tmp_path / "regles.json"))
+    assert code == 0 and same["pointe"] == said["pointe"]
+    (tmp_path / "autres.json").write_text('{"polw2": 6}')
+    code, other = replay(_stream(chain, 1, 12), "--regles", str(tmp_path / "autres.json"))
+    assert code == 1 and "le bloc 1 est refusé" in other["ÉCHEC"], other
     # from a picture of the state: its block first, then the blocks after it
     code, said = replay(_stream(chain, 7, 12), "--reprise", str(tmp_path / "reprise.ckpt"))
     assert code == 0 and said["depart"] == "7" and said["blocs"] == "5", said

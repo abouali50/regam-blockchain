@@ -11,7 +11,7 @@ use regam_core::block::{Block, Commit, Header};
 use regam_core::chain::{next_base_fee, Chain};
 use regam_core::checkpoint;
 use regam_core::crypto::h;
-use regam_core::exec::{apply_tx, check_static};
+use regam_core::exec::{apply_tx, check_static, Active};
 use regam_core::genesis::Genesis;
 use regam_core::params::Params;
 use regam_core::rules::{Rules, MAINNET_GENESIS};
@@ -263,7 +263,7 @@ fn transactions_are_accepted_or_refused_as_python_does() {
         };
         let mut keys: Vec<Vec<u8>> = chain["keys"].as_array().unwrap().iter().map(bytes).collect();
         keys.extend(point["extra_keys"].as_array().unwrap().iter().map(bytes));
-        let flags = (height >= rules.tokens, height >= rules.contracts, height >= rules.polw2);
+        let active = Active::at(&rules, height);
         let mut st = fresh();
         let before = st.root();
         for probe in point["probes"].as_array().unwrap() {
@@ -283,11 +283,16 @@ fn transactions_are_accepted_or_refused_as_python_does() {
             // a probe travels as bytes, like any transaction
             let tx = Transaction::decode(&tx.encode()).expect("decodes");
             let what = format!("{} block {height}, transaction {t}", point["chain"]);
-            let fixed = check_static(&tx, &p, flags.0, flags.1, flags.2).err().map(|e| e.0);
+            let fixed = check_static(&tx, &p, active).err().map(|e| e.0);
             assert_eq!(fixed.as_deref(), probe["static"].as_str(), "static check, {what}");
+            let refused_before = fixed.is_some();
             if let Some(reason) = fixed {
                 reasons.insert(reason);
                 refused += 1;
+            }
+            // The rules of the state are tried even on what the static checks refuse,
+            // where Python gave a verdict: the same one is expected.
+            if probe["apply"].is_null() {
                 continue;
             }
             let expected = &probe["apply"];
@@ -296,7 +301,7 @@ fn transactions_are_accepted_or_refused_as_python_does() {
                     assert_eq!(Some(e.0.as_str()), expected["refused"].as_str(), "{what}");
                     assert_eq!(st.root(), before, "a refused transaction changed the state, {what}");
                     reasons.insert(e.0);
-                    refused += 1;
+                    refused += !refused_before as u32;
                 }
                 Ok(share) => {
                     assert!(expected["refused"].is_null(), "Python refuses ({}), Rust accepts: {what}", expected["refused"]);
@@ -305,7 +310,7 @@ fn transactions_are_accepted_or_refused_as_python_does() {
                     assert_eq!(st.block_gas_used, expected["gas"].as_u64().unwrap(), "{what}");
                     assert_eq!(st.total_supply, big(&expected["supply"]), "{what}");
                     assert_eq!(st.receipts_rsvm.first().map(|r| hex::encode(r.hash())).as_deref(), expected["receipt"].as_str(), "{what}");
-                    accepted += 1;
+                    accepted += !refused_before as u32;
                     st = fresh();
                 }
             }
@@ -356,7 +361,4 @@ fn formulas_and_the_rules_of_the_mainnet() {
     assert_eq!(r.recoveries.len() as u64, m["recoveries"].as_u64().unwrap(), "a restart listed in upgrades.py: rules.rs must list it");
     assert_eq!(h(b"regam/params", &[&Params::default().encode()]), hash32(&m["params_hash"]));
     assert_ne!(Rules::of(&[1; 32]), r); // any other network: every rule from the start
-    // ... the tokens joined to a call included, which Rust does not have yet: no chain is built there
-    let genesis = Genesis::from_json(v["chains"][0]["genesis"].as_str().unwrap()).unwrap();
-    assert!(Chain::new(&genesis).err().is_some_and(|e| e.contains("CALL_TOKENS")));
 }

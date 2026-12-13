@@ -17,7 +17,7 @@ use crate::block::{Block, Commit, Header, Vote, PRECOMMIT};
 use crate::checkpoint::Picture;
 use crate::consensus::{quorum, verify_commit, weight};
 use crate::crypto::{self, empty_root, Address, Hash};
-use crate::exec::{apply_tx, check_evidence, check_static, Refused, Rule};
+use crate::exec::{apply_tx, check_evidence, check_static, Active, Refused, Rule};
 use crate::genesis::Genesis;
 use crate::params::Params;
 use crate::rsvm::receipts_root;
@@ -80,10 +80,6 @@ impl Chain {
         let tip = genesis.header(&mut state);
         let genesis_hash = tip.hash();
         let rules = rules.unwrap_or_else(|| Rules::of(&genesis_hash));
-        if rules.call_tokens < crate::rules::NEVER {
-            // Better to stop here than to follow such a network and drift from it.
-            return Err("the rule CALL_TOKENS (tokens joined to a contract call) is active on this network: it is not in the Rust code yet".into());
-        }
         let mut chain = Self {
             params: genesis.params.clone(),
             rules,
@@ -220,10 +216,9 @@ impl Chain {
         if !block.inbound.is_empty() {
             return no("receipt for another shard"); // one shard: nothing comes from elsewhere
         }
-        let (tokens, contracts, polw2) =
-            (hdr.height >= self.rules.tokens, hdr.height >= self.rules.contracts, hdr.height >= self.rules.polw2);
+        let active = Active::at(&self.rules, hdr.height);
         for tx in &block.txs {
-            check_static(tx, p, tokens, contracts, polw2).map_err(|e| Refused(format!("invalid transaction: {e}")))?;
+            check_static(tx, p, active).map_err(|e| Refused(format!("invalid transaction: {e}")))?;
             if !tx.verify_signature() {
                 return no("invalid transaction signature");
             }

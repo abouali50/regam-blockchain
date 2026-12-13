@@ -20,6 +20,9 @@ pub const NFT_BURN: u8 = 13;
 pub const COLLECTION_CLOSE: u8 = 14;
 pub const CONTRACT_DEPLOY: u8 = 15;
 pub const CONTRACT_CALL: u8 = 16;
+/// A call that joins units of one native token (rule CALL_TOKENS): the payload is
+/// the token id (32 bytes), the units (8 bytes, not zero), then the call data.
+pub const CONTRACT_CALL_TOKEN: u8 = 17;
 
 /// Longest payload a decoded transaction may hold, as in the Python code.
 pub const MAX_PAYLOAD: usize = 1 << 16;

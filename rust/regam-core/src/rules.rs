@@ -28,9 +28,9 @@ pub struct Rules {
     pub contracts: u64,
     pub contract_receipts: u64,
     pub polw2: u64,
-    /// Tokens joined to a contract call (transaction kind 17, instructions TOKENID
-    /// and TOKENVALUE). A proposal, not in Rust yet: a chain is built only where
-    /// this rule never applies (chain.rs).
+    /// Tokens joined to a contract call: the transaction kind 17 and the two
+    /// instructions TOKENID and TOKENVALUE (gas schedule 2). Needs `contracts`
+    /// and `tokens`.
     pub call_tokens: u64,
     /// The fee burned to create a token or a collection over time:
     /// (first height, fee) in rising heights, starting at height 0.

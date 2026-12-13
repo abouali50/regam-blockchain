@@ -69,6 +69,7 @@ fn same_receipts_and_same_state_as_python() {
                 timestamp_ms: e["timestamp_ms"].as_u64().unwrap(),
                 epoch: e["epoch"].as_u64().unwrap(),
                 origin: sender,
+                call_tokens: e["call_tokens"].as_bool().unwrap_or(false),
             };
             let tx = ContractTx {
                 tx_hash: hash32(&step["tx"]),
@@ -78,6 +79,7 @@ fn same_receipts_and_same_state_as_python() {
                 amount: step["amount"].as_u64().expect("an amount below 2^64"),
                 payload: &payload,
                 gas_limit: step["gas_limit"].as_u64().unwrap(),
+                joins_tokens: kind == "call_token",
             };
             let (receipt, changes) = if kind == "deploy" {
                 run_deploy(&base, env, &tx).expect("a well-formed deployment")
@@ -102,6 +104,13 @@ fn same_receipts_and_same_state_as_python() {
         }
         assert_eq!(receipts_root(&receipts), hash32(&world["receipts_root"]), "{name}: receipts root");
     }
-    assert!(txs > 100 && good > 20, "{txs} transactions, {good} successful");
+    let joined = worlds
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|w| w["steps"].as_array().unwrap().iter())
+        .filter(|s| s["kind"] == "call_token")
+        .count();
+    assert!(txs > 100 && good > 20 && joined > 50, "{txs} transactions, {good} successful, {joined} with tokens joined");
     println!("{txs} transactions, {good} successful");
 }
