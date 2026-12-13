@@ -72,6 +72,10 @@ class BaseHost:
         self._balances: dict[bytes, int] = {}
         self._journal: list[tuple] = []          # ("r", key, old) | ("b", addr, old)
         self.logs: list[Log] = []
+        # (receiver, token id) of each native-token move that still stands. Not
+        # consensus: it only lets a node list what an address received from a contract
+        # (the index behind GET /assets), which no transaction field says.
+        self.token_moves: list[tuple[bytes, bytes]] = []
 
     # ------------------------------------------------------------- to override
     def _base_record(self, key: bytes) -> bytes | None:
@@ -153,6 +157,7 @@ class BaseHost:
         if src != dst:
             tokens.set_balance(self, tid, src, held - amount)
             tokens.set_balance(self, tid, dst, tokens.balance_of(self, tid, dst) + amount)
+            self.token_moves.append((dst, tid))
         return True
 
     # ------------------------------------------------------------ signatures
@@ -161,11 +166,11 @@ class BaseHost:
         return verify(pub, msg, sig)
 
     # --------------------------------------------------------------- journal
-    def checkpoint(self) -> tuple[int, int]:
-        return (len(self._journal), len(self.logs))
+    def checkpoint(self) -> tuple[int, int, int]:
+        return (len(self._journal), len(self.logs), len(self.token_moves))
 
     def rollback(self, cp) -> None:
-        n, nlogs = cp
+        n, nlogs, nmoves = cp
         while len(self._journal) > n:
             kind, key, old = self._journal.pop()
             target = self._records if kind == "r" else self._balances
@@ -174,6 +179,7 @@ class BaseHost:
             else:
                 target[key] = old
         del self.logs[nlogs:]
+        del self.token_moves[nmoves:]
 
     def flush(self) -> None:
         """Write the overlay to the underlying store (the transaction ended well)."""

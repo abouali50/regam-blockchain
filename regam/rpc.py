@@ -50,8 +50,8 @@ from .shard import shard_of
 from . import nfts, tokens
 from .upgrades import CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, POLW2, TOKENS
 from . import rsvm
-from .transaction import (COLLECTION_CREATE, NFT_BURN, NFT_KINDS, NFT_TRANSFER, TICKET, TOKEN_CREATE,
-                          TOKEN_KINDS, Transaction, TxError)
+from .transaction import (CALL_TOKEN_HEAD, COLLECTION_CREATE, CONTRACT_CALL_TOKEN, NFT_BURN, NFT_KINDS,
+                          NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_KINDS, Transaction, TxError)
 from .wallet_page import WALLET_HEADERS, wallet_page
 from .webpage import STATUS_PAGE
 
@@ -92,6 +92,15 @@ def _token_of(tx: Transaction) -> str | None:
     if tx.kind in TOKEN_KINDS:
         return tx.payload.hex()
     return None
+
+
+def _joined_of(tx: Transaction) -> dict:
+    """The native tokens a contract call brings with it (rule CALL_TOKENS): which token
+    and how many units. Kept apart from "token" and "amount", which for such a call
+    still mean what they mean for any call: no token, and the REGAM sent."""
+    if tx.kind != CONTRACT_CALL_TOKEN or len(tx.payload) < CALL_TOKEN_HEAD:
+        return {}
+    return {"joined_token": tx.call_token.hex(), "joined_amount": str(tx.call_token_amount)}
 
 
 def _collection_of(tx: Transaction) -> str | None:
@@ -541,7 +550,7 @@ class RpcServer:
                             "from": format_address(tx.sender),
                             "to": format_address(tx.to) if tx.to != ZERO_ADDR else None,
                             "amount": str(tx.amount), "token": _token_of(tx), "collection": _collection_of(tx),
-                         "piece": _piece_of(tx),
+                         "piece": _piece_of(tx), **_joined_of(tx),
                             "outgoing": tx.sender == addr})
             return 200, {"address": parts[1], "txs": out,
                          "next": f"{rows[-1][0]}.{rows[-1][1]}" if len(rows) == HISTORY_PAGE
@@ -569,7 +578,7 @@ class RpcServer:
                          "from": format_address(tx.sender), "to": format_address(tx.to),
                          "amount": str(tx.amount), "nonce": tx.nonce,
                          "token": _token_of(tx), "collection": _collection_of(tx),
-                         "piece": _piece_of(tx)} for tx in block.txs],
+                         "piece": _piece_of(tx), **_joined_of(tx)} for tx in block.txs],
                 "tickets": sum(1 for tx in block.txs if tx.kind == TICKET),
                 "evidence": len(block.evidence),
                 # Measured by this node when it executed the block (not consensus):

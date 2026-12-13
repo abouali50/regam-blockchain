@@ -109,12 +109,13 @@ différentes, toutes les instructions exécutées, aucun écart. Un prix de gas 
 unité dans le code Rust fait échouer le test.
 
 **Règle `CALL_TOKENS` (jetons joints à un appel, `docs/RSVM.md`) : pas encore en Rust.**
-Cette règle est une proposition du 13 décembre 2026, absente du mainnet. La machine Rust
-applique le barème n° 1 : pour elle, comme pour la machine Python là où la règle est
-éteinte, `TOKENID` (B4) et `TOKENVALUE` (B5) sont des instructions invalides. Les scénarios
-ci-dessus tournent sans la règle, et le contrat du pool (`pool.rsc`), qui les emploie, y
-échoue de la même façon des deux côtés. Quand la règle sera décidée, la machine Rust devra
-la reprendre à l'identique, avec ses propres scénarios.
+Cette règle date du 13 décembre 2026 (ses prix ont été décidés le même jour) ; elle est
+absente du mainnet. La machine Rust applique le barème n° 1 : pour elle, comme pour la
+machine Python là où la règle est éteinte, `TOKENID` (B4) et `TOKENVALUE` (B5) sont des
+instructions invalides. Les scénarios ci-dessus tournent sans la règle, et le contrat du
+pool (`pool.rsc`), qui les emploie, y échoue de la même façon des deux côtés. La machine
+Rust devra reprendre la règle à l'identique, avec ses propres scénarios, avant qu'un nœud
+Rust ne suive un réseau qui l'a.
 
 Bibliothèques : `ml-dsa` (RustCrypto, FIPS 204, pur Rust), `blake2b_simd`, `scrypt`
 (le puzzle de la version 1) et `serde_json` (le fichier genesis). `ml-dsa` n'a

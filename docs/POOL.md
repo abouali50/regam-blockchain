@@ -111,7 +111,15 @@ créateur ne peut pas cacher une fonction piégée dans son jeton.
 
 ## L'essayer sur le testnet RSVM
 
-Ces commandes sont celles de `tests/test_pool_reseau.py`, qui les joue sur un vrai réseau
+**En une commande.** Elle crée un jeton, déploie un pool avec un cadenas de 30 jours, achète,
+revend, et tente tout ce que le cadenas doit refuser (18 vérifications pour le pool, après
+celles des autres contrats d'exemple) :
+
+```
+rsvm rsvm-essais --key /var/lib/regam-rsvm/faucet.json
+```
+
+**Pas à pas.** Les commandes ci-dessous sont celles de `tests/test_pool_reseau.py`, qui les joue sur un vrai réseau
 local. Sur le testnet de Paris, la commande est `rsvm` et la clé
 `/var/lib/regam-rsvm/faucet.json`. Le testnet doit tourner avec cette version (règle
 `CALL_TOKENS`) : sinon la commande refuse de déployer le pool, en disant que le réseau ne
@@ -182,7 +190,7 @@ vérifie que ces coûts ne sont pas dépassés :
 | Déploiement (3 805 octets de code) | 939 154 |
 | `open` | 107 572 |
 | `buy` | 62 135 à 92 135 |
-| `sell` | 71 753 à 86 753 (dont 10 000 pour les jetons joints, prix proposé) |
+| `sell` | 71 753 à 86 753 (dont 10 000 pour les jetons joints) |
 | `extend` | 31 204 |
 | `withdraw` | 62 437 |
 
@@ -207,8 +215,8 @@ chaîne elle-même : un appel de contrat porte des unités d'un jeton, comme il 
 RGC. Elles passent du vendeur au contrat dans la transaction de l'appel et reviennent s'il
 échoue. `sell` est donc **une seule transaction**, sans fenêtre pour un voleur.
 
-Cette règle est une **proposition** : elle est à relire, ses trois prix en gas sont à
-confirmer par Aziz Mernissi, et elle n'a de hauteur sur aucun réseau qui doit durer.
+Les trois prix en gas de cette règle ont été décidés par Aziz Mernissi le 13 décembre 2026.
+La règle reste à relire, et elle est absente du mainnet.
 
 ## Limites de cette étape
 
@@ -224,9 +232,21 @@ confirmer par Aziz Mernissi, et elle n'a de hauteur sur aucun réseau qui doit d
   La fiche le lit dans la chaîne.
 - **Des jetons envoyés au pool par un simple envoi vont au créateur** au retrait, pas à
   celui qui les a envoyés. Pour vendre, on joint ses jetons à l'appel de `sell`.
-- **Le portefeuille web ne sait pas encore joindre des jetons à un appel** : la vente se
-  fait par la ligne de commande pour l'instant. Et la liste des jetons d'une adresse ne
-  montre pas encore un jeton reçu d'un contrat (un achat au pool), bien qu'il soit détenu.
+- **Les REGAM reçus d'une vente n'apparaissent pas dans l'historique** : c'est le contrat
+  qui paie, pas une transaction. Le solde est juste ; le reçu de la vente dit combien.
+
+## Depuis le portefeuille web
+
+Sur un réseau qui a la règle `CALL_TOKENS`, l'onglet **Contrats** du portefeuille suffit
+pour acheter et pour vendre, sans terminal (voir `docs/REGAM-SCRIPT.md` pour l'onglet) :
+
+- **acheter** : fonction `buy`, avec les REGAM envoyés ;
+- **vendre** : fonction `sell`. Elle montre deux champs de plus, l'identifiant du jeton et
+  la quantité jointe. Les jetons partent avec l'appel, dans une seule transaction, et
+  reviennent si l'appel échoue. La question de confirmation redit le jeton et la quantité.
+
+Le jeton acheté au pool apparaît dans l'onglet **Jetons**. L'historique et l'explorateur
+nomment ces transactions : « Appel de contrat » et « Appel de contrat avec jetons ».
 
 ## Tests
 
@@ -238,4 +258,7 @@ confirmer par Aziz Mernissi, et elle n'a de hauteur sur aucun réseau qui doit d
   tests.
 - `tests/test_pool_reseau.py` : le parcours complet, vente comprise, sur un vrai réseau
   local de quatre validateurs, par la ligne de commande.
-- `tests/test_jetons_joints.py` : la règle `CALL_TOKENS` elle-même (33 tests).
+- `tests/test_jetons_joints.py` : la règle `CALL_TOKENS` elle-même (36 tests).
+- `tests/test_portefeuille_contrats.py` : un achat puis une vente depuis le portefeuille
+  web, dans un vrai navigateur, sur un réseau local ; le jeton acheté dans l'onglet
+  « Jetons », les deux appels nommés dans l'historique et dans l'explorateur.

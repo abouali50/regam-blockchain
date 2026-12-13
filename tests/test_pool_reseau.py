@@ -87,6 +87,12 @@ def test_le_pool_avec_cadenas_en_ligne_de_commande(tmp_path, procs):
     receipt = call(buyer, "buy", str(quote), "10")
     assert receipt["success"] is True and int(receipt["output"], 16) == 987
     assert json.loads(get(rpc, f"/token/{tid}/{buyer_addr}")[2])["balance"] == "987"
+    # le portefeuille de l'acheteur le voit : la liste de ses jetons connaît un jeton reçu
+    # d'un contrat, et le pool y trouve les siens
+    listed = lambda address: {t["symbol"]: t["balance"]
+                              for t in json.loads(get(rpc, f"/assets/{address}")[2])["tokens"]}
+    wait_for(lambda: listed(buyer_addr) == {"POOL": "987"}, timeout=30)
+    assert listed(pool) == {"POOL": str(100_000 - 987)}
     assert json.loads(get(rpc, f"/contract/{pool}")[2])["balance"] == str(1_010 * 10 ** 9)
     assert read("trade_count") == 1 and read("quote_buy", "10rgc") < quote
 
@@ -107,6 +113,7 @@ def test_le_pool_avec_cadenas_en_ligne_de_commande(tmp_path, procs):
     receipt = _receipt(rpc, out)
     assert receipt["success"] is True and int(receipt["output"], 16) == quote
     assert held(buyer_addr) == 487 and held(pool) == 100_000 - 487
+    assert listed(buyer_addr) == {"POOL": "487"}
     assert json.loads(get(rpc, f"/contract/{pool}")[2])["balance"] == str(1_010 * 10 ** 9 - quote)
     assert read("trade_count") == 2 and read("total_paid_back") == quote
     # joindre des jetons à une fonction qui n'en prend pas est refusé avant tout envoi

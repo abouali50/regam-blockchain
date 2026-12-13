@@ -224,6 +224,8 @@ terminal :
 4. **Utiliser un contrat déployé** : chaque fonction a ses champs. Une fonction `view` se
    **lit** gratuitement, sans signature ; les autres s'**envoient** (signées, seul le gas
    utilisé est payé). Un refus du contrat s'affiche avec son message (« not owner »…).
+   Une fonction `token_payable` a deux champs de plus : l'identifiant du jeton et la
+   quantité jointe à l'appel (règle `CALL_TOKENS`, voir `docs/POOL.md`).
 
 Les valeurs s'écrivent comme en ligne de commande : `RG…`, `true`/`false`, un entier, ou un
 montant en REGAM suivi de `rgc` (`1,5 rgc`). Une valeur mal écrite est refusée avant toute
@@ -261,12 +263,16 @@ rsvm rsvm-essais --key /var/lib/regam-rsvm/faucet.json
 ```
 
 crée quatre personnages (acheteur, vendeur, arbitre, bénéficiaire), leur donne 20 RGC chacun,
-puis déploie et utilise le séquestre, la multisignature et la vente de jetons (avec un vrai
-jeton natif créé pour l'occasion) par de vraies transactions. Chaque étape est vérifiée sur la
-chaîne (reçus, soldes, lectures) : 29 vérifications, dont les refus attendus (un vendeur qui
-veut se payer lui-même, un non-signataire, une double approbation, un achat au-delà de la
-limite, un achat après l'arrêt de la vente).
-La commande refuse un réseau sans contrats, donc le mainnet.
+puis déploie et utilise le séquestre, la multisignature, la vente de jetons et le pool avec
+cadenas (avec de vrais jetons natifs créés pour l'occasion) par de vraies transactions. Chaque
+étape est vérifiée sur la chaîne (reçus, soldes, lectures) : 47 vérifications, dont les refus
+attendus (un vendeur qui veut se payer lui-même, un non-signataire, une double approbation,
+un achat au-delà de la limite, un achat après l'arrêt de la vente, un retrait avant la fin
+du cadenas, une vente sans jetons joints).
+La commande refuse un réseau sans contrats, donc le mainnet. Le pool demande en plus la règle
+`CALL_TOKENS` : sur un réseau qui ne l'a pas, cette partie est sautée et les 29 autres
+vérifications sont faites. `tests/test_essais_reseau.py` joue cette commande sur un réseau
+local de quatre validateurs.
 
 ## Limites de la version 0.2
 

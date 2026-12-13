@@ -2059,7 +2059,7 @@ def main() -> None:
     rl.add_argument("--rpc", default=DEFAULT_RPC)
     rl.add_argument("--epoques", type=int, default=720, help="mise à l'écart des absents, en époques (720 : 30 jours)")
     rl.add_argument("--absents", default="", help="les membres perdus pour de bon : RG… RG…")
-    es = sub.add_parser("rsvm-essais", help="RSVM : séquestre et multisignature réels sur un réseau avec contrats")
+    es = sub.add_parser("rsvm-essais", help="RSVM : séquestre, multisignature, vente et pool avec cadenas, réels, sur un réseau avec contrats")
     es.add_argument("--rpc", default=DEFAULT_RPC)
     es.add_argument("--key", required=True, help="clé qui finance les essais (ex. faucet.json du testnet)")
     sc = sub.add_parser("script-compile", help="REGAM Script : compile un contrat .rsc en code RSVM")

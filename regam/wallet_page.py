@@ -92,7 +92,7 @@ Si tu perds à la fois ce navigateur et ta copie papier de la clé, tes REGAM so
 "use strict";
 const UNIT = 1000000000n, ALG = 0x01, STORE = 'regam-portefeuille-v1', ITER = 600000;
 const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3, TICKET: 4, TOKEN_TRANSFER: 6, NFT_TRANSFER: 12,
-               CONTRACT_DEPLOY: 15, CONTRACT_CALL: 16};
+               CONTRACT_DEPLOY: 15, CONTRACT_CALL: 16, CONTRACT_CALL_TOKEN: 17};
 const enc = new TextEncoder();
 const $ = id => document.getElementById(id);
 let wallet = null;        // {seed, pub, sk, address} once unlocked; only in memory
@@ -493,7 +493,8 @@ function historyView() {
   const LABELS = {1: 'Envoi', 2: 'Dépôt', 3: 'Retrait de dépôt', 4: 'Ticket de minage',
                   5: 'Création de jeton', 6: 'Envoi de jeton', 7: 'Émission de jeton', 8: 'Destruction de jeton',
                   9: 'Fermeture d’émission', 10: 'Création de collection', 11: 'Nouvelle pièce',
-                  12: 'Don d’une pièce', 13: 'Destruction d’une pièce', 14: 'Fermeture de collection'};
+                  12: 'Don d’une pièce', 13: 'Destruction d’une pièce', 14: 'Fermeture de collection',
+                  15: 'Déploiement de contrat', 16: 'Appel de contrat', 17: 'Appel de contrat avec jetons'};
   const load = async before => {
     const r = await api('/history/' + wallet.address + (before ? '/' + before : ''));
     if (!before) list.textContent = '';
@@ -501,12 +502,16 @@ function historyView() {
     for (const t of r.txs) {
       // From kind 5 on, the amount counts units of a token, not REGAM: it is not shown
       // here, where the decimals of that token are not known (see the tab "Jetons").
-      const asset = t.kind >= 5;
+      // A contract call (15 to 17) counts REGAM again: what was sent with the call. What
+      // the contract paid back is not a transaction and is not listed here.
+      const contract = t.kind >= 15 && t.kind <= 17;
+      const asset = t.kind >= 5 && !(contract && BigInt(t.amount) > 0n);
       const incoming = [1, 6, 7, 11, 12].includes(t.kind) && !t.outgoing;
       const label = !incoming ? LABELS[t.kind] || 'Transaction'
         : t.kind === 1 ? 'Reçu' : t.kind >= 11 ? 'Pièce reçue' : 'Jeton reçu';
       const sign = incoming || t.kind === 3 ? '+' : '−';
-      const other = [1, 6, 7, 11, 12].includes(t.kind) ? (incoming ? t.from : t.to) : null;
+      const other = [1, 6, 7, 11, 12].includes(t.kind) ? (incoming ? t.from : t.to)
+        : (t.kind === 16 || t.kind === 17) && t.outgoing ? t.to : null;
       list.append(el('div', {style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
         el('div', {class: 'row', style: 'justify-content:space-between'},
           el('b', {}, label), el('b', {}, t.kind === 4 || asset ? '' : sign + ' ' + amount(t.amount, 4) + ' RGC')),
@@ -844,6 +849,8 @@ async function contractTx(box, button, text, kind, to, value, payload, gas) {
   try {
     const status = await api('/status');
     if (!status.contracts) throw new Error('ce réseau n’a pas les contrats, rien n’est signé');
+    if (kind === KINDS.CONTRACT_CALL_TOKEN && !status.call_tokens)
+      throw new Error('ce réseau ne permet pas de joindre des jetons à un appel, rien n’est signé');
     const g = Math.min(gas, MAX_GAS), fee = BigInt(status.base_fee) + BigInt(g);
     const tx = await prepareTx(kind, to, value, payload, fee);
     if (!confirm(text + '\n\nGas autorisé ' + g.toLocaleString('fr-FR') + ' · frais maximum ' + amount(tx.fee) +
@@ -908,6 +915,10 @@ function contractsView() {
     const parts = Object.entries(contractPkg.abi.functions).map(([name, f]) => {
       const fields = argInputs(f.params || []);
       const val = f.payable ? el('input', {placeholder: 'REGAM envoyés (RGC)', inputmode: 'decimal'}) : null;
+      // A function that takes native tokens joined to the call (rule CALL_TOKENS): which
+      // token, and how many. They leave the wallet with the call and come back if it fails.
+      const tok = f.token_payable ? el('input', {placeholder: 'identifiant du jeton (64 caractères)', autocomplete: 'off', spellcheck: 'false'}) : null;
+      const qty = f.token_payable ? el('input', {placeholder: 'quantité jointe, ex. 250', inputmode: 'decimal'}) : null;
       const gas = f.view ? null : el('input', {value: '300000', inputmode: 'numeric'});
       const res = el('div');
       const calldata = () => concat(unhex(f.selector), ...argWords(fields));
@@ -921,9 +932,20 @@ function contractsView() {
             return;
           }
           const v = val && val.value.trim() ? parseAmount(val.value) : 0n;
+          let joined = null;
+          if (tok && (tok.value.trim() || qty.value.trim())) {
+            const id = tok.value.trim().toLowerCase();
+            if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('identifiant du jeton : 64 caractères (chiffres et lettres a à f) attendus');
+            const info = await api('/token/' + id);
+            const units = parseTokenAmount(qty.value, info.decimals);
+            joined = {id, units, text: tokenAmount(units, info.decimals) + ' ' + info.symbol};
+          }
           const r = await contractTx(res, btn, 'Appeler ' + name + ' sur\n' + at.value.trim() +
-                                     (v ? '\navec ' + amount(v) + ' RGC' : '') + ' ?',
-                                     KINDS.CONTRACT_CALL, to, v, calldata(), parseInt(gas.value, 10) || 0);
+                                     (v ? '\navec ' + amount(v) + ' RGC' : '') +
+                                     (joined ? '\navec ' + joined.text + ' joints à l’appel (jeton ' + joined.id.slice(0, 10) + '…' + joined.id.slice(-6) + ')' : '') + ' ?',
+                                     joined ? KINDS.CONTRACT_CALL_TOKEN : KINDS.CONTRACT_CALL, to, v,
+                                     joined ? concat(unhex(joined.id), be(joined.units, 8), calldata()) : calldata(),
+                                     parseInt(gas.value, 10) || 0);
           if (!r) return;
           if (!r.rec.success) { say(res, 'Refusé par le contrat : ' + refusal(r.rec) + ' (le gas utilisé est payé, rien d’autre n’a changé).', false); return; }
           const back = f.returns && r.rec.output ? ' — résultat : ' + shownValue(f.returns, unhex(r.rec.output)) : '';
@@ -931,11 +953,13 @@ function contractsView() {
               (r.rec.logs.length ? ' — ' + r.rec.logs.length + ' événement(s)' : '') + '.', true);
         } catch (e) { say(res, e.message, false); }
       }}}, f.view ? 'Lire' : 'Envoyer');
-      const tags = [f.view ? 'lecture seule, gratuit' : '', f.payable ? 'accepte des REGAM' : ''].filter(Boolean).join(', ');
+      const tags = [f.view ? 'lecture seule, gratuit' : '', f.payable ? 'accepte des REGAM' : '',
+                    f.token_payable ? 'accepte des jetons joints à l’appel' : ''].filter(Boolean).join(', ');
       return el('div', {class: 'fn fnc'}, el('b', {class: 'mono'}, f.signature + (f.returns ? ' → ' + f.returns : '')),
         tags ? el('div', {class: 'muted'}, tags) : '',
         ...fields.flatMap(x => [el('label', {}, x.name + ' (' + x.type + ')'), x.input]),
         ...(val ? [el('label', {}, 'REGAM envoyés (RGC)'), val] : []),
+        ...(tok ? [el('label', {}, 'Jeton joint à l’appel'), tok, el('label', {}, 'Quantité jointe'), qty] : []),
         ...(gas ? [el('label', {}, 'Gas autorisé'), gas] : []), res, btn);
     });
     return el('div', {class: 'fn'}, el('h2', {}, 'Utiliser un contrat déployé'),

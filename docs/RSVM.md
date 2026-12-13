@@ -39,7 +39,7 @@ change ce qui doit l'être :
   destinataire.
 - **Les jetons natifs sont dans la machine.** `TOKENBAL` et `TOKENSEND` lisent et déplacent
   les jetons de REGAM (`docs/JETONS.md`) ; un contrat n'a pas à réinventer un jeton.
-- **Un appel peut porter des jetons** (règle `CALL_TOKENS`, proposée le 13 décembre 2026) :
+- **Un appel peut porter des jetons** (règle `CALL_TOKENS`, 13 décembre 2026) :
   ils passent du signataire au contrat dans la transaction même de l'appel, et reviennent
   s'il échoue. Pas d'autorisation donnée d'avance à un contrat, donc pas d'autorisation
   oubliée qu'un contrat pourrait vider plus tard (le modèle « approve » d'Ethereum).
@@ -250,8 +250,9 @@ est incluse quoi qu'il fasse.
 
 ## Jetons joints à un appel (règle `CALL_TOKENS`)
 
-**Proposition du 13 décembre 2026, à relire et à décider.** Absente du mainnet, comme
-`CONTRACTS` ; un réseau neuf (un testnet) l'a dès son premier bloc.
+**Ajoutée le 13 décembre 2026 ; ses trois prix en gas ont été décidés le même jour par Aziz
+Mernissi.** Absente du mainnet, comme `CONTRACTS` ; un réseau neuf (un testnet) l'a dès son
+premier bloc.
 
 ### Le problème
 
@@ -294,9 +295,9 @@ Le barème n° 2 est le barème n° 1, **sans aucun prix changé**, plus trois p
 | Déplacement des jetons joints | 10 000, avant la première instruction | il écrit les deux mêmes soldes que `TOKENSEND` : même prix |
 
 Le gas de départ d'un tel appel est donc `21 000 + 16 × octets de payload + 10 000` (le
-payload compte ses 40 octets d'en-tête). **Ces trois prix sont une proposition** : ils sont
-à confirmer par Aziz Mernissi avant que la règle reçoive une hauteur sur un réseau qui doit
-durer, car un prix ne se change plus sur place une fois des blocs enregistrés.
+payload compte ses 40 octets d'en-tête). **Ces trois prix ont été décidés par Aziz Mernissi le
+13 décembre 2026.** Comme tout prix d'un barème, ils ne se changent plus sur place une fois des
+blocs enregistrés : un changement serait un nouveau barème, sous une nouvelle règle.
 
 ### Sans la règle, rien ne change
 
@@ -327,15 +328,29 @@ recréer (`RSVM_RESET=1`).
 
 ### Ce qui reste à faire
 
-- Relecture extérieure de cette règle, puis décision : prix, puis hauteur sur un testnet.
-- Le portefeuille web (onglet « Contrats ») ne sait pas encore joindre des jetons : par la
-  ligne de commande pour l'instant.
-- L'explorateur et l'historique ne nomment pas encore ce genre de transaction (il s'affiche
-  « type 17 », comme 15 et 16).
-- La liste des jetons d'une adresse (`GET /assets/<adresse>`) ne connaît que les jetons
-  reçus par une transaction de jeton : un jeton reçu d'un contrat (un achat au pool) est
-  bien détenu, mais n'apparaît pas encore dans cette liste.
+- Relecture extérieure de cette règle. Les prix sont décidés ; la règle n'a de hauteur sur
+  aucun réseau listé dans `upgrades.py`, donc pas sur le mainnet.
+- Les REGAM qu'un contrat paie (une vente au pool) n'apparaissent pas dans l'historique
+  d'une adresse : ce n'est pas une transaction. Le solde est juste, le reçu dit combien.
 - La version Rust (v1) devra reproduire cette règle à l'identique.
+
+### Ce que le nœud montre (hors consensus)
+
+Rien de ceci n'entre dans un bloc, un reçu comparé ou une racine : ce sont des réponses du
+nœud, pour les pages.
+
+- **Portefeuille web**, onglet « Contrats » : une fonction `token_payable` montre deux
+  champs, l'identifiant du jeton et la quantité jointe ; la page signe alors une
+  transaction `CONTRACT_CALL_TOKEN`. Elle refuse de signer sur un réseau sans la règle.
+- **Explorateur et historique** : les genres 15, 16 et 17 sont nommés (« Déploiement de
+  contrat », « Appel de contrat », « Appel de contrat avec jetons »), avec le contrat
+  appelé et les REGAM envoyés. Pour le genre 17, `GET /block/…` et `GET /history/…`
+  ajoutent `joined_token` et `joined_amount` ; `token` reste vide et `amount` reste les
+  REGAM envoyés, comme pour tout appel.
+- **Liste des jetons** (`GET /assets/<adresse>`) : un jeton reçu d'un contrat (un achat au
+  pool) y entre. Le nœud note, à l'exécution, à qui un contrat a envoyé des jetons ; cette
+  note n'est ni dans le reçu comparé ni dans sa racine, et un paiement annulé n'est pas
+  noté.
 
 ### Reçus
 
@@ -574,7 +589,7 @@ d'ordonnancement, bloc rejoué à l'identique par deux nœuds, réseau local de 
 `tests/test_rsvm_reseau.py` déploie et appelle un contrat sur un vrai réseau local par la
 ligne de commande et l'API.
 
-`tests/test_jetons_joints.py` (33 tests) couvre la règle `CALL_TOKENS` : la machine (les
+`tests/test_jetons_joints.py` (36 tests) couvre la règle `CALL_TOKENS` : la machine (les
 jetons arrivent, reviennent si l'appel échoue, un contrat appelé n'en voit pas), la
 transaction (sa forme, ce qui est refusé avant d'exécuter, le gas), le mempool, un réseau de
 quatre nœuds, le langage, et l'absence de tout effet quand la règle est éteinte. Vingt-trois
@@ -590,7 +605,7 @@ sur un vrai réseau local.
 | v0 (faite) | machine, hôte, transactions, assembleur, API, ligne de commande, tests |
 | v0.1 | **fait (13 décembre 2026)** : racine des reçus RSVM écrite dans l'en-tête de bloc (`rsvm_root`), vérifiée par chaque validateur, par la règle `CONTRACT_RECEIPTS` (testnet dès le premier bloc, absente du mainnet). **Reste** : événements dans l'explorateur et l'historique ; nouvelle campagne de mesure avec les critères corrigés ; rejeu de l'historique réel du mainnet sur la version candidate ; arithmétique signée si un besoin réel apparaît |
 | v0.2 | **fait (13 décembre 2026)** : REGAM Script, un langage simple compilé vers le bytecode RSVM, avec vérification des types, arithmétique protégée contre les dépassements, fonctions `view` et `payable`, événements ; commande `regam script-compile`, déploiement et appel par nom (`docs/REGAM-SCRIPT.md`). **Reste** : outillage portefeuille (appeler un contrat depuis le portefeuille web), appels entre contrats depuis le langage |
-| jetons joints | **proposé (13 décembre 2026)** : règle `CALL_TOKENS`, transaction `CONTRACT_CALL_TOKEN`, instructions `TOKENID` et `TOKENVALUE`, barème n° 2 ; `token_payable` dans REGAM Script ; vente au pool en une transaction (`docs/POOL.md`). **Reste** : relecture, décision des prix, portefeuille web |
+| jetons joints | **fait (13 décembre 2026), prix décidés** : règle `CALL_TOKENS`, transaction `CONTRACT_CALL_TOKEN`, instructions `TOKENID` et `TOKENVALUE`, barème n° 2 ; `token_payable` dans REGAM Script ; vente au pool en une transaction (`docs/POOL.md`). portefeuille web, explorateur, historique et liste des jetons. **Reste** : relecture, machine Rust |
 | réseau de test | ouverture des contrats sur un testnet public pendant plusieurs mois ; aucune hauteur sur le mainnet avant la fin de cette période et une relecture complète du code |
 | v1 | réécriture de la machine en Rust pour les validateurs ; la v0 Python reste l'oracle : mêmes programmes, mêmes résultats, mêmes reçus ; plafonds de gas relevés |
 
