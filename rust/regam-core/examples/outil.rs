@@ -71,22 +71,7 @@ fn rejoue(args: &[String]) -> Result<(), String> {
             "--reprise" => picture = Some(std::fs::read(value).map_err(|e| format!("{value} : {e}"))?),
             "--regles" => {
                 let text = std::fs::read_to_string(value).map_err(|e| format!("{value} : {e}"))?;
-                let mut r = Rules::all_from_start();
-                // {"name": height, ...}, written by hand or by a test: plain digits only
-                for pair in text.trim().trim_matches(|c| c == '{' || c == '}').split(',') {
-                    let (name, height) = pair.split_once(':').ok_or("règles illisibles")?;
-                    let height: u64 = height.trim().parse().map_err(|_| "règles illisibles")?;
-                    match name.trim().trim_matches('"') {
-                        "mandate_lock" => r.mandate_lock = height,
-                        "tokens" => r.tokens = height,
-                        "contracts" => r.contracts = height,
-                        "contract_receipts" => r.contract_receipts = height,
-                        "polw2" => r.polw2 = height,
-                        "call_tokens" => r.call_tokens = height,
-                        other => return Err(format!("règle inconnue : {other}")),
-                    }
-                }
-                rules = Some(r);
+                rules = Some(Rules::from_json(&text)?);
             }
             other => return Err(format!("option inconnue : {other}")),
         }

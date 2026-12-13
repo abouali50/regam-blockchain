@@ -98,6 +98,10 @@ fi
 echo "== compilateur : $("$CARGO" --version)"
 
 echo "== compilation du code Rust (une à deux minutes la première fois)"
+# Les fichiers sortis de git portent la date de leur version, et cargo ne recompile que ce qui
+# est plus récent que sa dernière compilation : ils sont datés de maintenant, pour que ce qui
+# tourne soit toujours compilé depuis le code qui vient d'être pris.
+find "$TOOL/code/rust" -name '*.rs' -exec touch {} +
 (cd "$TOOL/code/rust" && CARGO_TARGET_DIR="$TOOL/target" nice -n 15 "$CARGO" build --release --locked \
    --quiet --example outil -j 2)
 OUTIL="$TOOL/target/release/examples/outil"
