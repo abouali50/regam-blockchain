@@ -526,7 +526,15 @@ Les transactions `CONTRACT_DEPLOY` et `CONTRACT_CALL` n'existent que là où la 
 `CONTRACTS` est active : tout réseau créé par `regam init` l'a dès son premier bloc ; **le
 mainnet ne l'a pas** et ne l'aura qu'après une longue période sur un réseau de test.
 
+Les contrats s'écrivent en **REGAM Script** ([docs/REGAM-SCRIPT.md](docs/REGAM-SCRIPT.md)),
+un langage simple compilé vers le code RSVM, avec vérification des types et arithmétique
+protégée contre les dépassements ; exemples : compteur, coffre, séquestre, multisignature
+(`docs/exemples-rsvm/*.rsc`).
+
 ```
+regam script-compile --source docs/exemples-rsvm/sequestre.rsc   # compile, montre les fonctions
+regam contract-deploy --key ma-cle.json --runtime sequestre.rsc --args "RG… RG… RG…"
+regam contract-call   --key ma-cle.json --to RG… --script sequestre.rsc --fn deposit --amount 2
 regam rsvm-run --code compteur.rasm --gas 100000          # bac à sable, sans réseau
 regam contract-deploy --key ma-cle.json --runtime compteur.rasm --gas 300000
 regam contract-call   --key ma-cle.json --to RG… --gas 100000
@@ -564,7 +572,8 @@ regam/
   service.py      nœud complet : gossip, synchronisation, minage automatique, API
   rpc.py          API HTTP JSON
   rsvm/           REGAM Smart Virtual Machine : contrats intelligents (docs/RSVM.md) ;
-                  instructions, interpréteur, hôte avec journal, transactions, assembleur
+                  instructions, interpréteur, hôte avec journal, transactions, assembleur,
+                  REGAM Script (script.py, docs/REGAM-SCRIPT.md)
   webpage.py      page d'état en direct servie par le nœud
   network.py      réseau simulé dans un processus (démo, benchmark, tests rapides)
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus

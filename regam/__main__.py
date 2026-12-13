@@ -1363,6 +1363,74 @@ def _read_code(text: str) -> bytes:
         raise SystemExit(f"code illisible : {text!r} (hex, fichier .bin ou .rasm)")
 
 
+def _load_script(path: str):
+    """Compile a REGAM Script file (.rsc); refuses with the line of the mistake."""
+    from .rsvm.script import ScriptError, compile_script
+    try:
+        with open(path, encoding="utf-8") as f:
+            return compile_script(f.read())
+    except OSError as e:
+        raise SystemExit(f"fichier illisible : {path} ({e.strerror})")
+    except ScriptError as e:
+        raise SystemExit(f"{path} : {e}")
+
+
+def _script_values(params: list, text: str, what: str) -> list:
+    """Values of a call written by hand: "RG…" addresses, true/false, amounts in REGAM
+    ending with rgc ("1,5rgc"), or whole numbers. Separated by spaces."""
+    words = text.split() if text else []
+    if len(words) != len(params):
+        names = ", ".join(f"{n}: {t}" for n, t in params) or "aucun"
+        raise SystemExit(f"{what} attend {len(params)} valeur(s) ({names}), {len(words)} donnée(s)")
+    out = []
+    for (name, typ), w in zip(params, words):
+        try:
+            if typ == "address":
+                out.append(parse_address(w))
+            elif typ == "bool":
+                if w not in ("true", "false"):
+                    raise ValueError("true ou false")
+                out.append(w == "true")
+            elif w.lower().endswith("rgc"):
+                out.append(_parse_amount(w[:-3]))
+            else:
+                out.append(int(w.replace("_", ""), 0))
+        except (ValueError, SystemExit) as e:
+            raise SystemExit(f"{what}({name}: {typ}) : valeur refusée {w!r}")
+    return out
+
+
+def script_compile(source: str, out: str | None) -> None:
+    """Compile a REGAM Script contract and show what it offers."""
+    import json
+    c = _load_script(source)
+    from .rsvm import MAX_DEPLOYABLE_CODE_V0
+    print(f"contrat {c.name} : {len(c.runtime)} octets de code"
+          + (f", {len(c.init)} octets d'init" if c.init else "")
+          + f" (au plus {_n(MAX_DEPLOYABLE_CODE_V0)} en v0)")
+    if c.abi["init"]:
+        print("  init(" + ", ".join(f"{n}: {t}" for n, t in c.abi["init"]) + ")")
+    if c.abi["receive"]:
+        print("  receive : accepte des REGAM envoyés sans données")
+    for name, f in c.abi["functions"].items():
+        tags = " ".join(t for t, on in (("payable", f["payable"]), ("view", f["view"])) if on)
+        print(f"  {f['selector']}  {f['signature']}" + (f" -> {f['returns']}" if f["returns"] else "")
+              + (f"  [{tags}]" if tags else ""))
+    for name, ev in c.abi["events"].items():
+        print(f"  événement {name} : sujet {ev['topic']}")
+    if out:
+        os.makedirs(out, exist_ok=True)
+        base = os.path.join(out, c.name)
+        with open(base + ".bin", "w") as f:
+            f.write(c.runtime.hex())
+        if c.init:
+            with open(base + "-init.bin", "w") as f:
+                f.write(c.init.hex())
+        with open(base + ".abi.json", "w", encoding="utf-8") as f:
+            json.dump(c.abi, f, ensure_ascii=False, indent=2)
+        print(f"écrit : {base}.bin" + (f", {base}-init.bin" if c.init else "") + f", {base}.abi.json")
+
+
 def rsvm_assemble(source: str, out: str | None) -> None:
     from .rsvm import listing
     code = _read_code(source)
@@ -1416,9 +1484,15 @@ def contract_deploy_cmd(rpc: str, key_path: str, runtime: str, init: str | None,
     from .rsvm import ContractError, contract_address
     from .transaction import contract_deploy
     kp = _load_key(key_path)
-    code = _read_code(runtime)
-    init_code = _read_code(init) if init else b""
-    ctor = bytes.fromhex(args.replace("0x", "")) if args else b""
+    if runtime.endswith(".rsc"):
+        # A REGAM Script contract: compiled here; its init takes readable values.
+        script = _load_script(runtime)
+        code, init_code = script.runtime, script.init
+        ctor = script.init_args(*_script_values(script.abi["init"], args, "init"))
+    else:
+        code = _read_code(runtime)
+        init_code = _read_code(init) if init else b""
+        ctor = bytes.fromhex(args.replace("0x", "")) if args else b""
     value = _parse_amount(amount) if amount else 0
     status, fee, chain_id, allowed = _gas_and_fee(rpc, gas)
     account = _rpc(rpc, f"/account/{format_address(kp.address)}")
@@ -1437,14 +1511,29 @@ def contract_deploy_cmd(rpc: str, key_path: str, runtime: str, init: str | None,
           + f"\ntransaction {tx_hash}\nreçu : {rpc.rstrip('/')}/receipt/{tx_hash}")
 
 
-def contract_call_cmd(rpc: str, key_path: str, to: str, data: str, amount: str, gas: int) -> None:
+def _script_call_data(script_path: str, fn: str, params: str) -> bytes:
+    script = _load_script(script_path)
+    f = script.abi["functions"].get(fn)
+    if f is None:
+        raise SystemExit(f"{script.name} n'a pas de fonction publique « {fn} » "
+                         f"(il a : {', '.join(script.abi['functions']) or 'aucune'})")
+    return script.call_data(fn, *_script_values(f["params"], params, fn))
+
+
+def contract_call_cmd(rpc: str, key_path: str, to: str, data: str, amount: str, gas: int,
+                      script: str | None = None, fn: str | None = None, params: str = "") -> None:
     from .transaction import contract_call
     kp = _load_key(key_path)
     try:
         dest = parse_address(to)
     except ValueError as e:
         raise SystemExit(f"adresse du contrat refusée : {_fr(e)}")
-    calldata = bytes.fromhex(data.replace("0x", "")) if data else b""
+    if script:
+        if not fn:
+            raise SystemExit("--script demande --fn (la fonction à appeler)")
+        calldata = _script_call_data(script, fn, params)
+    else:
+        calldata = bytes.fromhex(data.replace("0x", "")) if data else b""
     value = _parse_amount(amount) if amount else 0
     status, fee, chain_id, allowed = _gas_and_fee(rpc, gas)
     _rpc(rpc, f"/contract/{to}")                      # refuses now if nothing lives there
@@ -1457,8 +1546,15 @@ def contract_call_cmd(rpc: str, key_path: str, to: str, data: str, amount: str, 
           + f"\ntransaction {tx_hash}\nreçu : {rpc.rstrip('/')}/receipt/{tx_hash}")
 
 
-def contract_show(rpc: str, address: str, call: str | None, sender: str | None) -> None:
+def contract_show(rpc: str, address: str, call: str | None, sender: str | None,
+                  script: str | None = None, fn: str | None = None, params: str = "") -> None:
     from .rsvm import to_word
+    returns = None
+    if script:
+        if not fn:
+            raise SystemExit("--script demande --fn (la fonction à lire)")
+        call = _script_call_data(script, fn, params).hex()
+        returns = _load_script(script).abi["functions"][fn]["returns"]
     info = _rpc(rpc, f"/contract/{address}")
     print(f"contrat {address}\n  code : {info['code_size']} octets, empreinte {info['code_hash']}\n"
           f"  solde : {_amount(int(info['balance']))}")
@@ -1475,6 +1571,12 @@ def contract_show(rpc: str, address: str, call: str | None, sender: str | None) 
         if r["output"]:
             out = bytes.fromhex(r["output"])
             print(f"  retour : 0x{r['output']}" + (f" (= {to_word(out)})" if len(out) == 32 else ""))
+            if returns == "address" and len(out) == 32:
+                print(f"  soit l'adresse {format_address(out)}")
+            elif returns == "bool" and len(out) == 32:
+                print(f"  soit {'true' if to_word(out) else 'false'}")
+            elif returns == "u256" and len(out) == 32 and to_word(out) >= UNIT:
+                print(f"  soit {_amount(to_word(out))} si c'est un montant")
 
 
 def rsvm_charge(rpc: str, key_path: str, tx_count: int, mode: str, senders: int, gas: int) -> None:
@@ -1830,9 +1932,11 @@ def main() -> None:
     cd = sub.add_parser("contract-deploy", help="déploie un contrat RSVM (réseau avec la règle CONTRACTS)")
     cd.add_argument("--rpc", default=DEFAULT_RPC)
     cd.add_argument("--key", required=True)
-    cd.add_argument("--runtime", required=True, help="code du contrat : fichier .rasm, .bin ou hex")
+    cd.add_argument("--runtime", required=True,
+                    help="code du contrat : fichier .rsc (REGAM Script), .rasm, .bin ou hex")
     cd.add_argument("--init", help="code d'initialisation, exécuté une fois au déploiement")
-    cd.add_argument("--args", default="", help="arguments du constructeur (hex)")
+    cd.add_argument("--args", default="",
+                    help="arguments du constructeur : hex, ou pour un .rsc les valeurs séparées par des espaces")
     cd.add_argument("--amount", default="", help="dotation en REGAM créditée au contrat")
     cd.add_argument("--gas", type=int, default=500_000, help="gas autorisé (au plus 2 000 000)")
     ccall = sub.add_parser("contract-call", help="appelle un contrat RSVM")
@@ -1840,8 +1944,14 @@ def main() -> None:
     ccall.add_argument("--key", required=True)
     ccall.add_argument("--to", required=True, help="adresse du contrat (RG…)")
     ccall.add_argument("--data", default="", help="données d'appel (hex)")
+    ccall.add_argument("--script", help="le contrat en REGAM Script (.rsc), pour appeler par nom")
+    ccall.add_argument("--fn", help="avec --script : la fonction publique à appeler")
+    ccall.add_argument("--params", default="", help="avec --script : les valeurs, séparées par des espaces")
     ccall.add_argument("--amount", default="", help="REGAM envoyés avec l'appel")
     ccall.add_argument("--gas", type=int, default=200_000, help="gas autorisé (au plus 2 000 000)")
+    sc = sub.add_parser("script-compile", help="REGAM Script : compile un contrat .rsc en code RSVM")
+    sc.add_argument("--source", required=True, help="fichier .rsc")
+    sc.add_argument("--out", help="dossier où écrire le code (.bin) et la description (.abi.json)")
     ch = sub.add_parser("rsvm-charge", help="RSVM : test de charge (blocs pleins de contrats, temps d'exécution mesuré)")
     ch.add_argument("--rpc", default=DEFAULT_RPC)
     ch.add_argument("--key", required=True, help="clé qui finance le test (ex. faucet.json du testnet)")
@@ -1855,6 +1965,9 @@ def main() -> None:
     cshow.add_argument("--address", required=True)
     cshow.add_argument("--call", help="données d'appel (hex) d'une exécution en lecture seule")
     cshow.add_argument("--from", dest="sender", help="adresse de l'appelant simulé")
+    cshow.add_argument("--script", help="le contrat en REGAM Script (.rsc), pour lire par nom")
+    cshow.add_argument("--fn", help="avec --script : la fonction à exécuter en lecture seule")
+    cshow.add_argument("--params", default="", help="avec --script : les valeurs, séparées par des espaces")
     m = sub.add_parser("mine", help="mineur léger : résout le puzzle de l'époque et envoie le ticket")
     m.add_argument("--rpc", default=DEFAULT_RPC)
     m.add_argument("--key", required=True)
@@ -1934,9 +2047,13 @@ def main() -> None:
         contract_deploy_cmd(args.rpc, args.key, args.runtime, args.init, args.args, args.amount,
                             args.gas)
     elif args.cmd == "contract-call":
-        contract_call_cmd(args.rpc, args.key, args.to, args.data, args.amount, args.gas)
+        contract_call_cmd(args.rpc, args.key, args.to, args.data, args.amount, args.gas,
+                          args.script, args.fn, args.params)
+    elif args.cmd == "script-compile":
+        script_compile(args.source, args.out)
     elif args.cmd == "contract":
-        contract_show(args.rpc, args.address, args.call, args.sender)
+        contract_show(args.rpc, args.address, args.call, args.sender, args.script, args.fn,
+                      args.params)
     elif args.cmd == "rsvm-charge":
         rsvm_charge(args.rpc, args.key, args.tx, args.mode, args.senders, args.gas)
     elif args.cmd == "mine":
