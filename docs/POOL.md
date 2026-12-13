@@ -113,11 +113,14 @@ créateur ne peut pas cacher une fonction piégée dans son jeton.
 
 Un nœud d'un réseau qui a les contrats sert la fiche d'un pool, en lecture seule :
 
-- **la page** : `GET /pools`, puis l'adresse du pool dans le champ, ou directement
-  `/pools#/RG…`. Aucune clé, rien à signer. L'explorateur y mène par le lien « Pools »,
-  visible seulement là où les contrats existent ;
-- **la réponse qu'elle lit** : `GET /pool/<adresse>`, une seule réponse JSON, que toute
-  autre application peut lire aussi (`regam/pools.py`) ;
+- **la page** : `GET /pools` montre la liste des pools ; une ligne mène à la fiche d'un
+  pool, qu'on ouvre aussi par son adresse (`/pools#/RG…`). Aucune clé, rien à signer.
+  L'explorateur y mène par le lien « Pools », visible seulement là où les contrats
+  existent ;
+- **la liste** : `GET /pool/list`, les pools du plus récent au plus ancien, vingt à la fois
+  (`"next"` donne la page suivante : `GET /pool/list/<next>`) ;
+- **la fiche** : `GET /pool/<adresse>`, une seule réponse JSON, que toute autre application
+  peut lire aussi (`regam/pools.py`) ;
 - **un devis** : `GET /pool/<adresse>/buy/<montant>` (RGC, plus petite unité) et
   `GET /pool/<adresse>/sell/<montant>` (unités du jeton) : ce que le pool donnerait
   maintenant. C'est la lecture `quote_buy` ou `quote_sell` du contrat, pas un calcul refait
@@ -144,6 +147,26 @@ est refusé. Une nouvelle version du contrat **s'ajoute** à la table ; une anci
 jamais, les pools déjà déployés gardent leur code. Un test échoue si `pool.rsc` ou le
 compilateur change sans que la table suive.
 
+### La liste des pools
+
+Le nœud tient un index des pools : chaque déploiement dont le contrat existe avec le code
+d'une version reconnue du pool, dans l'ordre des blocs (`regam/storage.py`, table `pool`).
+Un autre contrat, un contrat qui imite le pool ou un déploiement raté n'y entrent pas.
+L'index dit seulement où regarder : ce que vaut chaque pool est lu dans l'état de la
+chaîne, comme sa fiche. Il n'est pas du consensus ; chaque nœud le tient pour lui-même.
+
+- **Tenu bloc après bloc**, dans la même écriture que l'historique des adresses.
+- **Complété une fois au démarrage** sur une base remplie avant que l'index existe : le
+  nœud relit les blocs que la marque n'a pas atteints, à partir de la hauteur où les
+  contrats existent. Sur un réseau sans contrats (le mainnet aujourd'hui), aucun bloc n'est
+  relu. Six mille blocs se relisent en moins d'une seconde.
+- **Une ligne par pool** : le jeton, le temps de cadenas qui reste, la liquidité en RGC, le
+  nombre d'alertes et de points à regarder de sa fiche.
+
+Sur la page, la barre d'une ligne est le temps qui reste, à la même échelle pour toutes :
+pleine pour un an ou plus. Un cadenas court y paraît court. (Sur la fiche, la barre va de
+l'ouverture à la fin du cadenas.)
+
 ### Les signaux
 
 Des faits lus sur la chaîne, classés par des seuils fixes. Ces seuils sont des décisions de
@@ -159,7 +182,8 @@ la plateforme, pas de la chaîne : ils se changent dans `regam/pools.py` et ici 
 | État | | pas encore ouvert (information) | pool fermé |
 
 « Les créateurs » : le créateur du pool, et celui du jeton si c'est quelqu'un d'autre ; leurs
-jetons s'additionnent. La part se compare exactement, pas sur un pourcentage arrondi : un
+jetons s'additionnent. Tant que le pool n'est pas ouvert, son créateur détient encore ce
+qu'il y déposera : la part est dite, pas classée. La part se compare exactement, pas sur un pourcentage arrondi : un
 jeton au-dessus d'un seuil est au-dessus. Le recoupement compare les réserves que le contrat
 annonce au solde en RGC et en jetons que la chaîne connaît à son adresse ; avec le vrai
 contrat l'alerte ne se produit pas, la fiche le vérifie quand même à chaque lecture.
@@ -183,8 +207,8 @@ bas de chaque fiche.
 
 ### Ce qui n'y est pas encore
 
-- **La liste des pools.** La page montre un pool dont on donne l'adresse. Lister tous les
-  pools demande au nœud un index des contrats par empreinte, à écrire.
+- **Trier et chercher dans la liste.** Elle va du plus récent au plus ancien. La trier par
+  durée de cadenas ou par liquidité, ou y chercher un jeton, demande d'autres index.
 - **Le bouton d'achat.** Acheter et vendre passent par le portefeuille (plus bas).
 - **D'autres langues que le français** : les textes sont regroupés dans la page pour être
   traduits.
@@ -347,6 +371,12 @@ nomment ces transactions : « Appel de contrat » et « Appel de contrat avec je
   autre que le créateur du jeton, recoupement, devis. Vingt-huit fautes introduites exprès
   dans `regam/pools.py` sont toutes détectées.
 - `tests/test_page_pool.py` : la page dans un vrai navigateur, sur un réseau local de
-  quatre validateurs : un jeton au nom hostile (du HTML, un caractère qui inverse la
-  lecture) affiché comme du texte, le contrat qui imite le pool, la mise à jour seule après
-  un achat, les en-têtes de sécurité.
+  quatre validateurs : la liste, un jeton au nom hostile (du HTML, un caractère qui inverse
+  la lecture) affiché comme du texte, le contrat qui imite le pool, la mise à jour seule
+  après un achat, les en-têtes de sécurité.
+- `tests/test_liste_pools.py` : l'index des pools (16 tests) sur un vrai réseau en mémoire
+  et sur une base SQLite : seuls les pools y entrent, les quatre validateurs ont le même,
+  lecture par pages, base remplie avant l'index complétée au démarrage, aucun bloc relu
+  sur un réseau sans contrats, vingt-trois pools lus en deux pages par la route du nœud.
+  Vingt-quatre fautes introduites exprès dans l'index, sa route et la liste de la page sont
+  toutes détectées.

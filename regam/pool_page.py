@@ -1,9 +1,10 @@
 """The page of a pool with a lock, served by a node at GET /pools. Self-contained: no
 external file, no key, nothing to sign. It only reads.
 
-What it shows comes from one answer of the node, GET /pool/<address> (regam/pools.py),
-and is written into the page as text, never as HTML: the name of a token is chosen by
-whoever created it. The page is chosen by the part after "#": #/<RG...>.
+What it shows comes from the node: GET /pool/list for the list of the pools, and
+GET /pool/<address> for the sheet of one (regam/pools.py). It is written into the page as
+text, never as HTML: the name of a token is chosen by whoever created it. The page is
+chosen by the part after "#": nothing for the list, #/<RG...> for a sheet.
 
 One colour has one meaning here: gold is what is under lock (the time left on the lock,
 the tokens held by the pool). Nothing else is gold.
@@ -137,10 +138,33 @@ dd .with { display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .limits { margin-top:36px; padding-top:16px; border-top:1px solid var(--line); font-size:15px; color:var(--muted); }
 .limits p { margin:0; }
 .intro h1 { margin-top:26px; } .intro p { margin-top:12px; }
-.intro ul { margin:14px 0 0; padding-left:20px; max-width:62ch; } .intro li { margin-bottom:6px; }
+.intro ul { margin:10px 0 0; padding-left:20px; max-width:62ch; } .intro li { margin-bottom:6px; }
+.intro .list { max-width:none; padding:0; margin-top:14px; } .intro .list li { margin:0; }
+
+/* The list of pools: one line each, the whole line leads to the sheet. */
+.list { list-style:none; border-top:1px solid var(--line); }
+.item { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.7fr) minmax(0,.8fr) minmax(0,1.25fr);
+        gap:6px 20px; align-items:center; padding:14px 10px; margin:0 -10px; border-radius:10px;
+        color:var(--ink); text-decoration:none; }
+.list li { border-bottom:1px solid var(--line); }
+.item:hover { background:var(--panel); }
+.item b { font-size:19px; font-weight:700; display:block; overflow-wrap:anywhere; }
+.item .sub { display:block; font-size:14px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.item .when { display:block; font-size:15px; margin-top:6px; }
+.mini { display:block; height:8px; border-radius:4px; overflow:hidden; background:var(--line); }
+.mini i { display:block; height:100%; min-width:4px; border-radius:4px; background:var(--gold-fill); }
+.mini.empty { background:transparent; border:1px dashed var(--muted); }
+.item .liq { font-variant-numeric:tabular-nums; }
+.item .chk { display:flex; align-items:center; gap:8px; font-size:15px; }
+.item .chk .mark { width:24px; height:24px; font-size:13px; margin:0; }
+.item.danger .when.bad, .item.danger .chk { color:var(--danger); }
+.item.warn .chk { color:var(--warn); }
+.more { margin-top:16px; }
+.count { font-size:15px; color:var(--muted); margin:0; }
 @media (max-width:560px) {
   body { font-size:16px; } h1 { font-size:28px; } .lock { padding:20px 16px 16px; } .lock h2 { font-size:22px; }
   dl { grid-template-columns:1fr; gap:2px 0; } dd { margin-bottom:10px; } .row { flex-wrap:wrap; }
+  .item { grid-template-columns:1fr 1fr; }
 }
 </style>
 </head>
@@ -163,6 +187,7 @@ dd .with { display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; }
 "use strict";
 const UNIT = 1000000000n, DAY = 86400000, HOUR = 3600000, REFRESH = 20000;
 const $ = id => document.getElementById(id);
+const LIST_REFRESH = 30000, YEAR = 365 * 86400000;
 let shown = '', timer = null, calc = null, last = null;
 
 // Everything goes into the page as text: `el` never reads HTML.
@@ -194,6 +219,10 @@ function fixed(v, decimals) {              // units -> "1 234,5"
   return (n / base).toLocaleString('fr-FR') + (frac ? ',' + frac : '');
 }
 const rgc = v => fixed(v, 9) + ' RGC';
+function rgcShort(v) {                     // for a list: two decimals are enough, cut, never rounded up
+  const n = BigInt(v), cents = (n % UNIT) / 10000000n;
+  return (n / UNIT).toLocaleString('fr-FR') + (cents ? ',' + cents.toString().padStart(2, '0').replace(/0$/, '') : '') + ' RGC';
+}
 function ratio(num, den, digits) {         // num / den as "0,00005", `digits` significant digits
   if (den <= 0n) return null;
   const SCALE = 30, s = (num * 10n ** BigInt(SCALE) / den).toString().padStart(SCALE + 1, '0');
@@ -328,7 +357,8 @@ function signalText(s, g) {
     case 'creator_share': {
       const who = s.holders.length > 1 ? 'Le créateur du pool et celui du jeton gardent ' : 'Le créateur garde ';
       return [who + percent(g.share_bp) + ' des jetons',
-              g.share_bp === 0 ? 'Il ne lui reste rien à vendre au pool.'
+              g.level === 'info' ? 'Le pool n’est pas encore ouvert : rien n’y a encore été déposé.'
+              : g.share_bp === 0 ? 'Il ne lui reste rien à vendre au pool.'
               : 'Ces jetons ne sont pas sous cadenas. Vendus au pool, ils feraient baisser le prix.'];
     }
     case 'backed': return ['Le pool détient bien ce qu’il annonce',
@@ -488,21 +518,75 @@ async function showSheet(addr, quiet) {
     else message('note', 'Le nœud ne répond pas', 'Réessaie dans un instant. (' + e.message + ')');
   }
 }
+// ------------------------------------------------------------------ the list
+function listLine(p) {
+  const t = p.token, L = p.lock;
+  const mini = el('span', {class: 'mini'});
+  let when, bad = false;
+  if (p.state === 'created') { mini.classList.add('empty'); when = 'Pas encore ouvert'; }
+  else if (p.state === 'closed') { when = 'Fermé'; bad = true; }
+  else if (L.locked) {
+    // In a list the bars are compared with each other: each one is the time left, on the
+    // same scale for all, a full bar for a year or more. A short lock looks short.
+    mini.append(el('i'));
+    mini.firstChild.style.width = Math.min(L.remaining_ms / YEAR, 1) * 100 + '%';
+    mini.title = 'Barre pleine : un an ou plus';
+    when = 'Sous cadenas encore ' + span(L.remaining_ms);
+  } else { when = 'Cadenas terminé'; bad = true; }
+  const level = p.alerts ? 'danger' : p.cautions ? 'warn' : 'ok';
+  // A pool that is not open yet has nothing to grade: the line says so in its lock column.
+  const said = p.alerts ? (p.alerts > 1 ? p.alerts + ' alertes' : 'Une alerte')
+    : p.cautions ? (p.cautions > 1 ? p.cautions + ' points à regarder' : 'Un point à regarder')
+    : p.state === 'created' ? '' : 'Aucune alerte';
+  return el('li', {}, el('a', {class: 'item ' + level, href: '#/' + p.address, 'data-address': p.address},
+    el('span', {}, el('b', {}, t.known ? t.symbol : 'Jeton inconnu'),
+       el('span', {class: 'sub'}, t.known ? clean(t.name, 60) : short(p.address))),
+    el('span', {}, mini, el('span', {class: 'when' + (bad ? ' bad' : '')}, when)),
+    el('span', {class: 'liq'}, p.state === 'open' ? rgcShort(p.rgc) : '',
+       p.state === 'open' ? el('span', {class: 'sub'}, 'de liquidité') : ''),
+    el('span', {class: 'chk'}, said ? el('span', {class: 'mark', 'aria-hidden': 'true'}, MARKS[level]) : '', said)));
+}
 async function home() {
   let contracts = true;
   try { contracts = !!(await api('/status')).contracts; } catch (e) { /* said when a sheet is asked */ }
   if (shown) return;
+  const pools = el('section', {id: 'pools'}), list = el('ul', {class: 'list'});
   const v = el('div', {class: 'intro'},
     el('h1', {}, 'Voir le cadenas avant d’acheter'),
     el('p', {}, 'Sur REGAM, le créateur d’un jeton peut déposer sa liquidité dans un pool et la mettre sous cadenas jusqu’à une date. Tant que le cadenas tient, il ne peut pas la retirer.'),
-    el('p', {}, 'Colle l’adresse d’un pool ci-dessus. La fiche montre, lu sur la chaîne :'),
-    el('ul', {},
-      el('li', {}, 'si le contrat est bien le pool officiel, et pas une imitation ;'),
-      el('li', {}, 'jusqu’à quand la liquidité est bloquée, et combien il y en a ;'),
-      el('li', {}, 'si de nouveaux jetons peuvent encore être créés ;'),
-      el('li', {}, 'ce que le créateur garde pour lui, hors cadenas.')));
-  if (!contracts) v.append(el('p', {class: 'note', id: 'nocontracts'}, 'Ce réseau n’a pas encore les contrats : aucun pool n’y existe pour l’instant.'));
+    pools,
+    el('section', {}, el('h2', {}, 'Ce que montre la fiche d’un pool'),
+      el('ul', {},
+        el('li', {}, 'si le contrat est bien le pool officiel, et pas une imitation ;'),
+        el('li', {}, 'jusqu’à quand la liquidité est bloquée, et combien il y en a ;'),
+        el('li', {}, 'si de nouveaux jetons peuvent encore être créés ;'),
+        el('li', {}, 'ce que le créateur garde pour lui, hors cadenas.'))));
   $('view').replaceChildren(v);
+  if (!contracts) {
+    pools.append(el('p', {class: 'note', id: 'nocontracts'}, 'Ce réseau n’a pas encore les contrats : aucun pool n’y existe pour l’instant.'));
+    return;
+  }
+  // The first page is read again now and then; once older pages are open, the list stays as it is.
+  let pages = 0, next = null;
+  const count = el('p', {class: 'count', id: 'count'});
+  const more = el('button', {class: 'quiet more', type: 'button', id: 'more', on: {click: () => load(next)}}, 'Voir les plus anciens');
+  async function load(cursor) {
+    try {
+      const r = await api('/pool/list' + (cursor ? '/' + cursor : ''));
+      if (shown) return;
+      if (!cursor) { list.replaceChildren(); pages = 0; }
+      for (const p of r.pools) list.append(listLine(p));
+      pages++; next = r.next;
+      count.textContent = r.count === 0 ? 'Aucun pool sur ce réseau pour l’instant.'
+        : r.count > 1 ? r.count.toLocaleString('fr-FR') + ' pools, du plus récent au plus ancien.' : 'Un seul pool pour l’instant.';
+      more.hidden = !next;
+    } catch (e) { if (!shown && !pages) count.textContent = 'La liste ne répond pas. Réessaie dans un instant. (' + e.message + ')'; }
+  }
+  pools.append(el('h2', {}, 'Les pools'), count, list, more);
+  more.hidden = true;
+  await load(null);
+  if (shown) return;                       // a sheet was opened meanwhile: its own timer runs
+  timer = setInterval(() => { if (!document.hidden && !shown && pages <= 1) load(null); }, LIST_REFRESH);
 }
 function route() {
   clearInterval(timer);

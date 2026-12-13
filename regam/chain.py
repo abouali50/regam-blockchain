@@ -18,10 +18,10 @@ from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
 from .upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, MANDATE_LOCK, POLW2,
                        POLW2_BLOCK_TICKETS, TOKENS, activation_heights, create_fees, recoveries)
-from . import beacon, checkpoint, nfts, polw, tokens
+from . import beacon, checkpoint, nfts, polw, pools, tokens
 from .rsvm import contracts as rsvm
-from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
-                          Transaction, TxError)
+from .transaction import (CONTRACT_DEPLOY, NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT,
+                          TOKEN_TRANSFER, Transaction, TxError)
 
 
 RECEIPTS_KEPT = 20_000      # contract receipts kept in memory for the API
@@ -261,6 +261,7 @@ class Blockchain:
                 self.commit_block(Block.decode(raw_block), Commit.decode(raw_commit), persist=False)
         finally:
             self._replaying = False
+        self._backfill_pools()
 
     # ------------------------------------------------------------- fast restart
     def _resume(self) -> int:
@@ -555,6 +556,39 @@ class Blockchain:
             out += [(to, 1, nfts.piece_id(cid, first + k)) for k, to in enumerate(owners)]
         return out
 
+    def _pools_deployed(self, block: Block) -> list[tuple[int, bytes]]:
+        """(position of the transaction, address) of each pool with a lock deployed by
+        `block`: a deployment whose contract stands in the state with the code of a
+        version of the pool this node recognises (pools.py). A contract is never
+        removed and its code never changes, so the answer is the same just after the
+        block and at any later time."""
+        out = []
+        for i, tx in enumerate(block.txs):
+            if tx.kind == CONTRACT_DEPLOY:
+                addr = rsvm.contract_address(tx.sender, tx.nonce)
+                found = pools.version_of(self.state, addr)
+                if found is not None and found[1] is not None:
+                    out.append((i, addr))
+        return out
+
+    def _backfill_pools(self) -> None:
+        """Complete the index of pools on a store whose blocks were indexed before
+        pools were listed (or by a node that did not list them): read again the blocks
+        the mark has not reached, from the height contracts exist at. Done once: the
+        mark then follows block by block. Never an obstacle to starting."""
+        done, upto = self.store.pools_indexed(), self.store.indexed()
+        if done >= upto:
+            return
+        try:
+            first = max(done + 1, self.state.activations.get(CONTRACTS, 0), 1)
+            for height in range(first, upto + 1):
+                found = self._pools_deployed(Block.decode(self.store.get(height)[0]))
+                if found:
+                    self.store.add_pools(height, found)
+            self.store.mark_pools_indexed(upto)
+        except Exception:
+            pass   # the list of pools is only a convenience; the next start tries again
+
     def _check_static(self, block: Block) -> None:
         hdr, p = block.header, self.params
         if hdr.chain_id != p.chain_id or hdr.shard_id != self.shard_id:
@@ -763,7 +797,7 @@ class Blockchain:
         try:
             self.store.index(height, [(a, i) for i, tx in enumerate(block.txs)
                                       for a in {tx.sender, tx.to} if a != ZERO_ADDR],
-                             self._assets_received(block))
+                             self._assets_received(block), self._pools_deployed(block))
         except Exception:
             pass   # the history index is only a convenience; the next start rebuilds it
         if self.checkpoint_path and height % checkpoint.CHECKPOINT_EVERY == 0:

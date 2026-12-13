@@ -342,8 +342,9 @@ nœud, pour les pages.
 - **Portefeuille web**, onglet « Contrats » : une fonction `token_payable` montre deux
   champs, l'identifiant du jeton et la quantité jointe ; la page signe alors une
   transaction `CONTRACT_CALL_TOKEN`. Elle refuse de signer sur un réseau sans la règle.
-- **Fiche d'un pool** : `GET /pools` (la page) et `GET /pool/<adresse>` (la réponse qu'elle
-  lit) : contrat reconnu ou non, cadenas, liquidité, jeton, signaux (`docs/POOL.md`).
+- **Pools avec cadenas** : `GET /pools` (la page), `GET /pool/list` (la liste, d'après un
+  index des pools tenu par le nœud) et `GET /pool/<adresse>` (la fiche) : contrat reconnu
+  ou non, cadenas, liquidité, jeton, signaux (`docs/POOL.md`).
 - **Explorateur et historique** : les genres 15, 16 et 17 sont nommés (« Déploiement de
   contrat », « Appel de contrat », « Appel de contrat avec jetons »), avec le contrat
   appelé et les REGAM envoyés. Pour le genre 17, `GET /block/…` et `GET /history/…`
@@ -467,7 +468,7 @@ Relancer le script après un `git pull` met le code à jour en gardant la chaîn
 n'a pas la racine des reçus dans ses en-têtes : le script le détecte, ne touche à rien, et
 demande de relancer avec `RSVM_RESET=1`.
 
-API : `GET /pool/<adresse>` et ses devis (la fiche d'un pool avec cadenas, `docs/POOL.md`),
+API : `GET /pool/list`, `GET /pool/<adresse>` et ses devis (les pools avec cadenas, `docs/POOL.md`),
 `GET /contract/<adresse>`, `GET /contract/<adresse>/code`,
 `GET /contract/<adresse>/storage/<clé>`, `GET /receipt/<hash>`,
 `POST /contract/call {"to": "RG…", "data": "<hex>"}` (exécution en lecture seule, rien n'est
