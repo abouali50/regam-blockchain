@@ -68,7 +68,7 @@ footer { margin-top:24px; font-size:13px; color:var(--muted); overflow-wrap:anyw
 <main>
   <header>
     <h1><a href="#/"><img src="__LOGO__" alt="">REGAM Blockchain</a> <span id="net">— Explorateur</span></h1>
-    <span><a href="/portefeuille">Portefeuille</a> &nbsp; <span id="pill" class="pill bad">connexion…</span></span>
+    <span><a id="pools" href="/pools" hidden style="margin-right:14px">Pools</a><a href="/portefeuille">Portefeuille</a> &nbsp; <span id="pill" class="pill bad">connexion…</span></span>
   </header>
   <form id="search">
     <input id="q" placeholder="Numéro de bloc ou adresse RG…" autocomplete="off" spellcheck="false">
@@ -358,6 +358,7 @@ async function tick() {
   try {
     status = await getJSON('/status');
     $('net').textContent = '— Explorateur · réseau ' + status.chain_id;
+    $('pools').hidden = !status.contracts;      // pools need contracts: no link where there are none
     $('footer').textContent = 'Réseau ' + status.chain_id + ' · shard ' + (status.shard + 1) +
       ' sur ' + status.shards + ' · genèse ' + status.genesis_hash;
     const wanted = [];
