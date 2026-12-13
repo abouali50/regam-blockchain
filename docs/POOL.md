@@ -411,6 +411,52 @@ montant** : n'importe qui peut écrire un tel lien, il ne vaut donc rien par lui
 Les deux fonctions sont appelées par leur sélecteur, calculé depuis leur signature
 (`regam/wallet_page.py`) ; un test vérifie que ce sont ceux du fichier publié.
 
+## Créer un pool depuis le portefeuille
+
+Un créateur n'a pas besoin de la ligne de commande. Sur la page des pools, « Créer un
+pool » mène au portefeuille du même nœud (`/portefeuille#/creer-pool`), qui s'ouvre sur un
+onglet « Créer un pool ». Comme pour un achat, **la page des pools ne signe rien** : le
+lien ne porte aucune valeur, tout se décide et se signe dans le portefeuille. La porte
+n'apparaît que sur un réseau qui a les pools, et sur une adresse en https.
+
+Quatre transactions au plus, chacune demandée et signée à part :
+
+| Étape | Transaction | Ce que dit la question avant de signer |
+|---|---|---|
+| Le jeton, s'il n'existe pas encore | `TOKEN_CREATE` | symbole, nom, quantité totale, fixe pour toujours ; le prix de la création |
+| 1. Le contrat du pool | `CONTRACT_DEPLOY` | le jeton, la fin du cadenas en clair, « personne ne pourra retirer, pas même toi » |
+| 2. Les jetons envoyés au pool | `TOKEN_TRANSFER` | la quantité, l'adresse du pool ; on peut encore renoncer |
+| 3. L'ouverture | `open(tokens)` avec les RGC | jetons et RGC déposés, premier prix, date ; la liquidité est bloquée à partir de là |
+
+- **Le code déployé est celui du fichier publié**, octet pour octet (`regam/pool_code.py`),
+  pas ce qu'un compilateur donnerait ce jour-là : un pool créé ici est donc reconnu par les
+  nœuds et sa fiche dit « Contrat reconnu ». Un test recompile `docs/exemples-rsvm/pool.rsc`
+  et compare.
+- **La page dit ce que dira la fiche, avec les seuils de la fiche** : cadenas de moins de 30
+  jours (« cadenas court »), de moins de 7 jours (alerte) ; part des jetons que le créateur
+  garde, au-delà de 20 % puis de la moitié, comparée exactement. Le créateur le voit avant
+  de signer, pas après. Le premier prix est donné dans les deux sens.
+- **La fin du cadenas se compte à l'heure de la chaîne**, pas à celle de l'ordinateur. La
+  durée va de 1 à 3 650 jours : une faute de frappe ne bloque pas une liquidité pour un
+  siècle. La date pourra être repoussée, jamais avancée.
+- **Le jeton créé ici a une quantité fixe.** Un jeton « à émission ouverte » est signalé sur
+  la fiche ; la page n'en crée pas. Elle refuse aussi les symboles `RGC` et `REGAM` (la
+  chaîne, elle, les permet : la fiche les signale).
+- **Où en est le créateur se lit sur la chaîne**, pas dans le navigateur : à chaque
+  ouverture, le portefeuille cherche dans son propre historique un pool reconnu, créé par
+  lui et pas encore ouvert, et reprend à la bonne étape. Les montants tapés sont gardés
+  dans le navigateur pour le confort seulement.
+- **Renoncer** : tant que le pool n'est pas ouvert, rien n'est bloqué. « Renoncer et
+  reprendre mes jetons » appelle `cancel()` : ce que le contrat détient revient au créateur,
+  et ce contrat est fermé pour toujours. C'est aussi la seule issue d'un pool créé puis
+  oublié jusqu'après sa date.
+- **Avant l'ouverture, tout est relu** : le pool est-il toujours à ouvrir, détient-il les
+  jetons, le solde suffit-il. Sinon rien n'est signé.
+
+Limites : un seul pool en attente est repris à la fois (le plus récent) ; le jeton se
+divise en millionièmes, en centièmes ou pas du tout ; une quantité tient sur 64 bits, en
+plus petites unités.
+
 ## Depuis l'onglet « Contrats » du portefeuille
 
 Sur un réseau qui a la règle `CALL_TOKENS`, l'onglet **Contrats** du portefeuille permet
@@ -458,6 +504,13 @@ nomment ces transactions : « Appel de contrat » et « Appel de contrat avec je
   l'achat qui passe quand même. Un second essai passe par une passerelle publique, comme
   le testnet en HTTPS. Vingt et une fautes introduites exprès dans l'affichage du poids
   (treize dans la fiche, huit dans le portefeuille) sont toutes détectées.
+- `tests/test_creer_pool.py` : créer un pool depuis le portefeuille, dans un vrai navigateur
+  sur un réseau local : le jeton créé, les refus avant toute signature, le cadenas et la
+  part gardée jugés aux seuils de la fiche (au jeton près), le contrat déployé reconnu par
+  le nœud, la page fermée en route puis reprise depuis la chaîne, l'ouverture, la fiche du
+  pool créé, un achat dedans, un second pool auquel on renonce, un pool dont la date est
+  passée. Un test vérifie que le code déployé est celui du fichier publié. Trente-sept
+  fautes introduites exprès dans la page de création et dans sa porte sont toutes détectées.
 - `tests/test_liste_pools.py` : l'index des pools (16 tests) sur un vrai réseau en mémoire
   et sur une base SQLite : seuls les pools y entrent, les quatre validateurs ont le même,
   lecture par pages, base remplie avant l'index complétée au démarrage, aucun bloc relu
