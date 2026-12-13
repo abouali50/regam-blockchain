@@ -274,7 +274,7 @@ def test_l_erreur_donne_la_ligne_et_la_colonne():
 def test_les_exemples_compilent_dans_la_limite_d_une_transaction_v0():
     from regam.rsvm import MAX_DEPLOYABLE_CODE_V0
     names = [n for n in os.listdir(EXAMPLES) if n.endswith(".rsc")]
-    assert {"compteur.rsc", "coffre.rsc", "sequestre.rsc", "multisig.rsc"} <= set(names)
+    assert {"compteur.rsc", "coffre.rsc", "sequestre.rsc", "multisig.rsc", "vente.rsc"} <= set(names)
     for n in names:
         with open(os.path.join(EXAMPLES, n), encoding="utf-8") as f:
             c = compile_script(f.read())
@@ -348,3 +348,49 @@ def test_la_ligne_de_commande_lit_des_valeurs_lisibles(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "contrat Sequestre" in out and "release()" in out
     assert (tmp_path / "Sequestre.bin").exists() and (tmp_path / "Sequestre.abi.json").exists()
+
+
+def test_la_vente_de_jetons_d_exemple_avec_de_vrais_jetons_natifs():
+    from regam.tokens import balance_of, token_id
+    from regam.transaction import token_create, token_transfer
+    from test_regam import FEE
+    seller, buyer, other = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
+    st = funded_state((seller, 100 * UNIT), (buyer, 100 * UNIT), (other, 100 * UNIT))
+    st.activations = {TOKENS: 0, CONTRACTS: 0}
+    _apply(st, token_create(seller, 1_000, 0, "VNT", "Jeton en vente", 0, FEE, CID))
+    tid = token_id(seller.address, 0)
+    with open(os.path.join(EXAMPLES, "vente.rsc"), encoding="utf-8") as f:
+        c = compile_script(f.read())
+    price = UNIT // 10                                   # 0,1 RGC l'unité
+    rec = _apply(st, contract_deploy(seller, c.runtime, 1, P.base_fee, CID, gas=1_000_000, init=c.init,
+                                     args=c.init_args(int.from_bytes(tid, "big"), price, 50)))
+    assert rec.success
+    sale = contract_address(seller.address, 1)
+    _apply(st, token_transfer(seller, tid, sale, 100, 2, FEE, CID))
+    nonce = {buyer.address: 0, other.address: 0, seller.address: 3}
+
+    def call(kp, fn, value=0, height=5):
+        n = nonce[kp.address]
+        nonce[kp.address] += 1
+        return _apply(st, contract_call(kp, sale, c.call_data(fn), n, P.base_fee, CID,
+                                        gas=200_000, amount=value), height)
+
+    rec = call(buyer, "buy", 3 * UNIT)                   # 3 RGC -> 30 unités
+    assert rec.success and to_word(rec.output) == 30
+    assert balance_of(st, tid, buyer.address) == 30 and balance_of(st, tid, sale) == 70
+    assert st.get(sale).balance == 3 * UNIT
+    assert rec.logs[0].topics == (c.topic("Bought"),)
+    rec = call(buyer, "buy", 3 * UNIT)                   # 30 de plus dépasserait 50 par acheteur
+    assert not rec.success and rec.output == b"limit per buyer reached"
+    rec = call(other, "buy", UNIT // 20)                 # 0,05 RGC : pas un multiple du prix
+    assert not rec.success and rec.output == b"pay an exact multiple of the price"
+    assert st.get(sale).balance == 3 * UNIT              # REGAM des achats refusés rendus
+    rec = call(other, "close")
+    assert not rec.success and rec.output == b"only the seller"
+    before = st.get(seller.address).balance
+    assert call(seller, "collect").success
+    assert st.get(seller.address).balance > before + 3 * UNIT - UNIT // 100
+    assert call(seller, "close").success
+    assert balance_of(st, tid, seller.address) == 1_000 - 30 and balance_of(st, tid, sale) == 0
+    rec = call(other, "buy", UNIT)
+    assert not rec.success and rec.output == b"sale closed"

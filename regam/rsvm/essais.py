@@ -17,7 +17,8 @@ import os
 
 from .. import UNIT
 from ..crypto import KeyPair, format_address
-from ..transaction import contract_call, contract_deploy, transfer
+from ..tokens import token_id
+from ..transaction import contract_call, contract_deploy, token_create, token_transfer, transfer
 from . import contract_address, to_word
 from .charge import ChargeError, _rpc, _try_receipt, _wait
 from .script import compile_script
@@ -45,6 +46,12 @@ class _Net:
         n = self.nonces[kp.address]
         self.nonces[kp.address] = n + 1
         return n
+
+    def token_balance(self, tid: bytes, addr: bytes) -> int:
+        try:
+            return int(_rpc(self.rpc, f"/token/{tid.hex()}/{format_address(addr)}")["balance"])
+        except ChargeError:
+            return 0
 
     def balance(self, addr: bytes) -> int:
         return int(_rpc(self.rpc, f"/account/{format_address(addr)}")["balance"])
@@ -143,7 +150,47 @@ def run(rpc: str, funder: KeyPair, log=print) -> dict:
     net.check("une approbation de plus est refusée",
               _refused(mcall(seller, "approve", 1), "already executed"))
 
+    # ------------------------------------------------------------- token sale
+    log("\n3. Vente de jetons (docs/exemples-rsvm/vente.rsc)")
+    vs = compile_script(_source("vente.rsc"))
+    n = net.nonce(seller)
+    _rpc(rpc, "/tx", {"tx": token_create(seller, 1_000, 0, "ESSAI", "Jeton d'essai", n,
+                                         2 * net.base_fee, net.chain_id).encode().hex()})
+    tid = token_id(seller.address, n)
+    _wait(rpc, "création du jeton ESSAI", lambda: net.token_balance(tid, seller.address) == 1_000)
+    net.check("le vendeur a créé 1 000 jetons ESSAI", True, tid.hex()[:16] + "…")
+    price = UNIT // 10
+    n = net.nonce(seller)
+    rec = net.send(contract_deploy(seller, vs.runtime, n, net.base_fee, net.chain_id, 1_000_000,
+                                   vs.init, vs.init_args(int.from_bytes(tid, "big"), price, 50)))
+    sale = contract_address(seller.address, n)
+    net.check("déploiement de la vente : 0,1 RGC l'unité, 50 au plus par acheteur", rec["success"],
+              format_address(sale))
+    _rpc(rpc, "/tx", {"tx": token_transfer(seller, tid, sale, 100, net.nonce(seller),
+                                           2 * net.base_fee, net.chain_id).encode().hex()})
+    _wait(rpc, "dépôt de 100 jetons dans la vente", lambda: net.token_balance(tid, sale) == 100)
+    net.check("le vendeur a déposé 100 jetons dans le contrat", True)
+    vcall = lambda kp, fn, value=0: net.send(contract_call(
+        kp, sale, vs.call_data(fn), net.nonce(kp), net.base_fee, net.chain_id, 200_000, value))
+    rec = vcall(buyer, "buy", 3 * UNIT)
+    net.check("l'acheteur paie 3 RGC et reçoit 30 jetons",
+              rec["success"] and net.token_balance(tid, buyer.address) == 30)
+    net.check("au-delà de 50 par acheteur : refusé",
+              _refused(vcall(buyer, "buy", 3 * UNIT), "limit per buyer reached"))
+    net.check("un montant qui n'est pas un multiple du prix : refusé",
+              _refused(vcall(arbiter, "buy", UNIT // 20), "pay an exact multiple of the price"))
+    net.check("un autre que le vendeur ne peut pas arrêter la vente",
+              _refused(vcall(arbiter, "close"), "only the seller"))
+    before = net.balance(seller.address)
+    net.check("le vendeur encaisse les 3 RGC", vcall(seller, "collect")["success"]
+              and net.balance(seller.address) > before + 3 * UNIT - UNIT // 100)
+    net.check("le vendeur arrête la vente et reprend les 70 invendus",
+              vcall(seller, "close")["success"] and net.token_balance(tid, seller.address) == 970)
+    net.check("après l'arrêt, plus personne ne peut acheter",
+              _refused(vcall(buyer, "buy", UNIT), "sale closed"))
+
     log(f"\nRésultat : {net.ok} vérification(s) réussie(s), {net.ko} échec(s).")
     log(f"Séquestre  : {format_address(escrow)}")
     log(f"Multisig   : {format_address(wallet)}")
-    return {"ok": net.ok, "ko": net.ko, "escrow": escrow, "wallet": wallet}
+    log(f"Vente      : {format_address(sale)}")
+    return {"ok": net.ok, "ko": net.ko, "escrow": escrow, "wallet": wallet, "sale": sale}
