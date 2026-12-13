@@ -1949,6 +1949,9 @@ def main() -> None:
     ccall.add_argument("--params", default="", help="avec --script : les valeurs, séparées par des espaces")
     ccall.add_argument("--amount", default="", help="REGAM envoyés avec l'appel")
     ccall.add_argument("--gas", type=int, default=200_000, help="gas autorisé (au plus 2 000 000)")
+    es = sub.add_parser("rsvm-essais", help="RSVM : séquestre et multisignature réels sur un réseau avec contrats")
+    es.add_argument("--rpc", default=DEFAULT_RPC)
+    es.add_argument("--key", required=True, help="clé qui finance les essais (ex. faucet.json du testnet)")
     sc = sub.add_parser("script-compile", help="REGAM Script : compile un contrat .rsc en code RSVM")
     sc.add_argument("--source", required=True, help="fichier .rsc")
     sc.add_argument("--out", help="dossier où écrire le code (.bin) et la description (.abi.json)")
@@ -2049,6 +2052,14 @@ def main() -> None:
     elif args.cmd == "contract-call":
         contract_call_cmd(args.rpc, args.key, args.to, args.data, args.amount, args.gas,
                           args.script, args.fn, args.params)
+    elif args.cmd == "rsvm-essais":
+        from .rsvm.essais import ChargeError as _EssaiError, run as _essais
+        try:
+            result = _essais(args.rpc, _load_key(args.key))
+        except _EssaiError as e:
+            raise SystemExit(f"essais arrêtés : {e}")
+        if result["ko"]:
+            raise SystemExit(1)
     elif args.cmd == "script-compile":
         script_compile(args.source, args.out)
     elif args.cmd == "contract":
