@@ -115,6 +115,12 @@ certificat de finalité, chaque vote, chaque signature, chaque ticket de minage 
 | Bloc 328 567 | `8096a60b…eafb332a` | `8096a60b…eafb332a` |
 | Racine d'état | `c55a537f…3bfbf4e1` | `c55a537f…3bfbf4e1` |
 
+Le même rejeu a été refait le soir même après l'ajout de la règle `CALL_TOKENS` au code
+Rust, pour vérifier que ce changement n'avait rien dérangé : blocs 1 à 329 892, 1 152
+transactions, 303 secondes, pointe `746807dd…a327ebf7` et racine d'état `926db6a7…2a9ca04a`
+identiques à celles de l'explorateur. Ce rejeu se refait en une commande après chaque
+changement du code Rust.
+
 C'était la preuve attendue de l'étape 4. Elle dit que Rust applique les mêmes règles que
 Python sur tout ce que le mainnet a vécu jusqu'ici ; elle ne dit rien de ce qu'il n'a pas
 encore vécu (les contrats, la version 2 du minage), que seules les chaînes d'essai

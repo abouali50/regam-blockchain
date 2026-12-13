@@ -10,6 +10,10 @@
 #
 #   cd /opt/regam && git fetch -q origin main && git show FETCH_HEAD:deploy/rejeu-rust.sh | bash -s main
 #
+# Une autre chaîne que celle du validateur (le testnet RSVM, par exemple) : donner le
+# dossier du nœud dans REGAM_HOME, devant « bash -s » :
+#   ... | REGAM_HOME=/var/lib/regam-rsvm/node1 bash -s main
+#
 # Le rejeu tourne en arrière-plan : fermer le terminal ne l'arrête pas.
 #   Revoir le résultat :   tail -n 25 /var/log/regam-rejeu-rust.log
 #   Tout enlever ensuite : rm -rf /opt/regam-rust /var/log/regam-rejeu-rust.log
@@ -66,10 +70,17 @@ recent() {   # ce cargo est-il assez récent pour le code (1.85 ou plus) ?
   [ "$(printf '%s\n1.85.0\n' "$v" | sort -V | head -n 1)" = "1.85.0" ]
 }
 
+# Le compilateur installé par ce script vit tout entier dans $TOOL : il ne se retrouve
+# qu'avec ces deux variables (sans elles, il était réinstallé à chaque lancement).
 CARGO=""
-for candidate in "${REGAM_CARGO:-}" "$TOOL/cargo/bin/cargo" "$(command -v cargo || true)"; do
-  if [ -n "$candidate" ] && [ -x "$candidate" ] && recent "$candidate"; then CARGO="$candidate"; break; fi
-done
+if [ -n "${REGAM_CARGO:-}" ] && [ -x "$REGAM_CARGO" ] && recent "$REGAM_CARGO"; then
+  CARGO="$REGAM_CARGO"
+elif [ -x "$TOOL/cargo/bin/cargo" ] &&
+     RUSTUP_HOME="$TOOL/rustup" CARGO_HOME="$TOOL/cargo" recent "$TOOL/cargo/bin/cargo"; then
+  CARGO="$TOOL/cargo/bin/cargo"
+elif command -v cargo >/dev/null 2>&1 && recent "$(command -v cargo)"; then
+  CARGO="$(command -v cargo)"
+fi
 if ! command -v cc >/dev/null 2>&1; then
   echo "== installation de l'éditeur de liens du système (paquets gcc et libc6-dev)"
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q gcc libc6-dev >/dev/null
