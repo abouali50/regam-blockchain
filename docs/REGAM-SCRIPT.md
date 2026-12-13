@@ -1,0 +1,194 @@
+# REGAM Script — le langage des contrats REGAM (RSVM v0.2)
+
+Auteur : Aziz Mernissi · 13 décembre 2026
+
+REGAM Script permet d'écrire un contrat en code lisible au lieu d'assembleur. Le
+compilateur (`regam/rsvm/script.py`) le vérifie, puis le traduit en code RSVM : le code
+d'init (exécuté une fois, au déploiement) et le code du contrat (exécuté à chaque appel).
+
+**Rien de ce langage n'est consensus.** La chaîne ne voit que du code RSVM : le langage peut
+évoluer sans toucher aux validateurs, et un contrat compilé s'exécute exactement comme un
+contrat écrit en assembleur.
+
+## Un premier contrat
+
+```
+contract Compteur {
+    storage count: u256;
+    event Incremented(by: address, count: u256);
+
+    pub fn increment() -> u256 {
+        count += 1;
+        emit Incremented(caller, count);
+        return count;
+    }
+
+    pub view fn get() -> u256 {
+        return count;
+    }
+}
+```
+
+```
+regam script-compile --source docs/exemples-rsvm/compteur.rsc
+```
+
+affiche la taille du code, les fonctions publiques avec leur sélecteur, et les événements.
+
+## Le langage
+
+### Types
+
+| Type | Contenu |
+|---|---|
+| `u256` | entier non signé de 256 bits (montants, compteurs, identifiants de jetons) |
+| `address` | une adresse REGAM (32 octets) |
+| `bool` | `true` ou `false` |
+
+Chaque valeur tient dans un mot de la machine. Pas de nombres négatifs, pas de virgule : un
+montant s'écrit dans la plus petite unité, et `5 rgc` vaut 5 REGAM (5 × 10⁹). Les nombres
+s'écrivent en décimal ou en hexadécimal (`0xff`), avec `_` pour les lire (`1_000_000`).
+
+Conversions explicites : `address(x)` et `u256(x)`.
+
+### L'état du contrat
+
+```
+storage owner: address;                     // une case
+map deposits: address => u256;              // une table
+map allowance: (address, address) => u256;  // une table à deux clés
+const LIMIT: u256 = 100;                    // une constante, sans case
+event Deposit(from: address, amount: u256); // un événement
+```
+
+Chaque `storage` et chaque `map` reçoit un numéro de case, dans l'ordre où il est écrit.
+Une entrée de map est rangée sous le hash BLAKE2b-256 du numéro de sa map et de ses clés.
+Une entrée jamais écrite vaut 0 (`false`, adresse nulle).
+
+### Les fonctions
+
+```
+pub fn withdraw(amount: u256) { ... }        // appelable de l'extérieur
+pub payable fn deposit() { ... }             // accepte des REGAM (value)
+pub view fn balance_of(who: address) -> u256 { ... }   // ne change rien
+fn helper(x: u256) -> u256 { ... }           // interne, appelable par le contrat seul
+init(owner: address) { ... }                 // exécuté une fois, au déploiement
+receive { ... }                              // appel sans données (accepte des REGAM)
+```
+
+- **Sélecteur** : les 4 premiers octets du BLAKE2b-256 de la signature, par exemple
+  `withdraw(u256)`. Les données d'un appel sont le sélecteur suivi d'un mot de 32 octets par
+  argument.
+- Une fonction sans `payable` **refuse** les REGAM envoyés avec l'appel.
+- Une fonction `view` ne peut ni écrire l'état, ni émettre d'événement, ni payer, ni appeler
+  une fonction qui n'est pas `view`.
+- Une fonction qui renvoie une valeur doit finir par `return` sur tous ses chemins.
+- Les fonctions internes **ne peuvent pas s'appeler elles-mêmes**, même par un détour : leurs
+  variables ont une place fixe en mémoire. Le compilateur refuse la récursion.
+
+### Les instructions
+
+```
+let total = 0;                 // variable locale (type déduit)
+let i: u256 = 1;               // ou écrit
+x = e;  x += e;  x -= e;  x *= e;
+m[k] = e;  m[a, b] += e;
+if cond { ... } else if cond { ... } else { ... }
+while cond { ... }
+return e;   return;
+require(cond, "message");      // sinon tout est annulé, avec ce message
+revert("message");
+emit Deposit(caller, value);
+transfer(to, amount);          // en instruction : annule tout si le paiement échoue
+```
+
+Opérateurs : `+ - * / %`, `== != < <= > >=`, `&& || !` (évalués de gauche à droite, le
+second terme n'est pas évalué si le premier suffit).
+
+### Les valeurs et fonctions intégrées
+
+| Nom | Type | Sens |
+|---|---|---|
+| `caller` | address | qui appelle |
+| `value` | u256 | REGAM envoyés avec l'appel |
+| `self` | address | l'adresse du contrat |
+| `origin` | address | qui a signé la transaction |
+| `height`, `epoch`, `timestamp`, `chain_id` | u256 | le bloc en cours |
+| `self_balance` | u256 | le solde du contrat |
+| `balance(a)` | u256 | le solde de `a` |
+| `transfer(to, amount)` | bool | payer des REGAM, sans exécuter de code chez `to` |
+| `token_balance(t, a)` | u256 | le solde de `a` en jeton natif `t` |
+| `token_send(t, to, amount)` | bool | payer des unités d'un jeton natif que le contrat détient |
+| `hash(x, ...)` | u256 | BLAKE2b-256 des valeurs (1 à 16) |
+
+Ces noms sont réservés : ils ne peuvent pas servir de nom de variable ou de paramètre.
+
+## La sécurité, assurée par le compilateur
+
+- **Dépassements** : `+`, `-` et `*` annulent l'appel (« overflow ») au lieu de faire le tour
+  du compteur ; `/` et `%` annulent sur une division par zéro.
+- **REGAM non voulus** : une fonction sans `payable` les refuse (« not payable »).
+- **Arguments** : la taille des données d'appel doit être exacte (« bad arguments ») ; un
+  `bool` autre que 0 ou 1 est refusé.
+- **Paiements** : `transfer(...)` et `token_send(...)` écrits comme instructions annulent tout
+  si le paiement échoue (« transfer failed ») ; écrits dans une expression, ils rendent
+  `true` ou `false`, à vérifier soi-même.
+- **Types** : on n'additionne pas une adresse, on ne compare pas une adresse et un nombre, une
+  condition est un `bool`.
+- **Réentrée** : impossible par construction dans la RSVM (un contrat en cours d'appel ne
+  peut pas être rappelé), et `transfer` n'exécute jamais de code chez le destinataire.
+
+Un appel annulé ne laisse aucune trace dans l'état ; ses frais de gas restent payés.
+
+## Déployer et appeler sur un réseau qui a les contrats
+
+Sur le testnet RSVM de Paris (commande `rsvm`, voir `docs/RSVM.md`) :
+
+```
+rsvm contract-deploy --key /var/lib/regam-rsvm/faucet.json --runtime docs/exemples-rsvm/sequestre.rsc --args "RG…acheteur RG…vendeur RG…arbitre"
+```
+
+```
+rsvm contract-call --key /var/lib/regam-rsvm/faucet.json --to RG…contrat --script docs/exemples-rsvm/sequestre.rsc --fn deposit --amount 2
+```
+
+```
+rsvm contract --address RG…contrat --script docs/exemples-rsvm/sequestre.rsc --fn state
+```
+
+Les valeurs se séparent par des espaces : adresses `RG…`, `true`/`false`, nombres entiers,
+montants en REGAM terminés par `rgc` (`1,5rgc`).
+
+En Python :
+
+```python
+from regam.rsvm.script import compile_script
+c = compile_script(open("docs/exemples-rsvm/coffre.rsc").read())
+c.runtime, c.init            # le code à déployer
+c.init_args(owner)           # les arguments du déploiement
+c.call_data("withdraw", 5)   # les données d'un appel
+c.abi                        # fonctions, sélecteurs, événements
+```
+
+## Exemples
+
+| Fichier | Contrat |
+|---|---|
+| `docs/exemples-rsvm/compteur.rsc` | le compteur de `compteur.rasm`, en REGAM Script |
+| `docs/exemples-rsvm/coffre.rsc` | dépôts de tous, retrait par le seul propriétaire |
+| `docs/exemples-rsvm/sequestre.rsc` | séquestre acheteur / vendeur / arbitre |
+| `docs/exemples-rsvm/multisig.rsc` | portefeuille à 3 signataires, paiement à 2 approbations |
+
+Tous sont testés (`tests/test_script.py`) : compilés, déployés, appelés, refus compris.
+
+## Limites de la version 0.2
+
+- Trois types seulement, pas de tableaux ni de structures, pas de chaînes de caractères
+  (sauf les messages de `require` et `revert`, 96 octets au plus).
+- Pas d'appel d'un autre contrat depuis REGAM Script (l'instruction `CALL` existe dans la
+  machine ; elle viendra dans le langage avec une protection explicite).
+- Pas de vérification de signature post-quantique (`PQVERIFY`) depuis le langage : une clé
+  ML-DSA-65 fait 1 953 octets, elle demande des données plus longues qu'un mot.
+- Un événement a un seul sujet (son nom) ; ses valeurs sont dans ses données.
+- Le compilateur n'optimise pas : le code est sûr et lisible avant d'être court. Les
+  quatre exemples font de 300 à 1 200 octets, loin de la limite de 9 013 octets en v0.

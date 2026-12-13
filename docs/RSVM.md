@@ -1,4 +1,4 @@
-# REGAM Smart Virtual Machine (RSVM) — version 0.1
+# REGAM Smart Virtual Machine (RSVM) — version 0.2
 
 Auteur : Aziz Mernissi — décisions du 11 décembre 2026.
 
@@ -289,6 +289,9 @@ réseau à plusieurs shards (comme les jetons natifs).
 
 ## Essayer
 
+Le plus simple est d'écrire le contrat en **REGAM Script** (`docs/REGAM-SCRIPT.md`) : le
+compilateur produit le code RSVM décrit ci-dessous. L'assembleur reste disponible.
+
 Un programme s'écrit en assembleur `.rasm` : une instruction par ligne, `;` pour un
 commentaire, `PUSH <nombre>` choisit la taille, `etiquette:` pose un `JUMPDEST`,
 `PUSH @etiquette` en donne l'adresse.
@@ -481,7 +484,7 @@ ligne de commande et l'API.
 |---|---|
 | v0 (faite) | machine, hôte, transactions, assembleur, API, ligne de commande, tests |
 | v0.1 | **fait (13 décembre 2026)** : racine des reçus RSVM écrite dans l'en-tête de bloc (`rsvm_root`), vérifiée par chaque validateur, par la règle `CONTRACT_RECEIPTS` (testnet dès le premier bloc, absente du mainnet). **Reste** : événements dans l'explorateur et l'historique ; nouvelle campagne de mesure avec les critères corrigés ; rejeu de l'historique réel du mainnet sur la version candidate ; arithmétique signée si un besoin réel apparaît |
-| v0.2 | un langage de haut niveau simple (REGAM Script) compilé vers le bytecode RSVM, avec un vérificateur de types ; outillage portefeuille (appeler un contrat depuis le portefeuille web) |
+| v0.2 | **fait (13 décembre 2026)** : REGAM Script, un langage simple compilé vers le bytecode RSVM, avec vérification des types, arithmétique protégée contre les dépassements, fonctions `view` et `payable`, événements ; commande `regam script-compile`, déploiement et appel par nom (`docs/REGAM-SCRIPT.md`). **Reste** : outillage portefeuille (appeler un contrat depuis le portefeuille web), appels entre contrats depuis le langage |
 | réseau de test | ouverture des contrats sur un testnet public pendant plusieurs mois ; aucune hauteur sur le mainnet avant la fin de cette période et une relecture complète du code |
 | v1 | réécriture de la machine en Rust pour les validateurs ; la v0 Python reste l'oracle : mêmes programmes, mêmes résultats, mêmes reçus ; plafonds de gas relevés |
 

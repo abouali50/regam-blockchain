@@ -10,6 +10,7 @@ the same programs.
   host.py        what the machine sees of the chain, with the journal of a call
   contracts.py   deploying and calling as transactions, gas and fees
   assembler.py   text to bytecode, and back
+  script.py      REGAM Script, the contract language compiled to bytecode (v0.2)
 
 Post-quantum by design: the chain signs with ML-DSA-65, and PQVERIFY lets a
 contract verify such a signature itself (multi-signature wallets, delegated
@@ -27,7 +28,7 @@ from .host import Log, MemoryHost, StateHost, code_key, contract_address, storag
 from .machine import Machine, Message, Result, to_bytes32, to_word
 from .opcodes import GAS_SCHEDULE
 
-VERSION = "0.1"
+VERSION = "0.2"
 
 __all__ = [
     "AsmError", "assemble", "disassemble", "listing",
