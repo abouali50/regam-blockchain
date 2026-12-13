@@ -131,12 +131,17 @@ class Receipt:
     CONTRACT_RECEIPTS (RSVM v0.1, upgrades.py), written in the block header.
 
     `output` keeps at most MAX_OUTPUT bytes; `output_size` and `output_hash` describe
-    the whole return data, so nothing is lost for the commitment."""
+    the whole return data, so nothing is lost for the commitment.
+
+    `token_receivers` is not part of the receipt two nodes compare (encode, hash): it
+    is what this node noted while running, (address, token id) for each address that
+    received units of a native token, so that its index of what an address holds
+    (GET /assets) knows a token received from a contract."""
     __slots__ = ("tx_hash", "success", "gas_used", "output", "output_size", "output_hash",
-                 "error", "logs", "contract")
+                 "error", "logs", "contract", "token_receivers")
 
     def __init__(self, tx_hash: bytes, success: bool, gas_used: int, output: bytes, error: str,
-                 logs: list, contract: bytes | None) -> None:
+                 logs: list, contract: bytes | None, token_receivers: tuple = ()) -> None:
         self.tx_hash = tx_hash
         self.success = success
         self.gas_used = gas_used
@@ -146,6 +151,7 @@ class Receipt:
         self.error = error
         self.logs = logs
         self.contract = contract
+        self.token_receivers = tuple(token_receivers)
 
     def encode(self) -> bytes:
         """Canonical bytes of the receipt: what two implementations must agree on,
@@ -222,11 +228,12 @@ def run_call(state, tx, height: int, gas_limit: int) -> Receipt:
 def _finish(host: StateHost, tx, gas_limit: int, r, contract: bytes | None) -> Receipt:
     if r.success:
         logs = list(host.logs)
+        receivers = tuple(dict.fromkeys(host.token_moves))      # each pair once, in order
         host.flush()
     else:
-        logs = []
+        logs, receivers = [], ()
     gas_used = gas_limit - r.gas_left
-    return Receipt(tx.hash, r.success, gas_used, r.output, r.error, logs, contract)
+    return Receipt(tx.hash, r.success, gas_used, r.output, r.error, logs, contract, receivers)
 
 
 def simulate(state, sender: bytes, to: bytes, data: bytes, value: int, gas: int,

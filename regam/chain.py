@@ -531,8 +531,13 @@ class Blockchain:
     def _assets_received(self, block: Block) -> list[tuple[bytes, int, bytes]]:
         """(address, 0, token id) and (address, 1, piece id) for what each address
         receives in a block that has just been applied. Every transaction of a final
-        block ran, so the pieces added to a collection in it are its last numbers."""
+        block ran, so the pieces added to a collection in it are its last numbers.
+        A token may also come from a contract (a purchase from a pool, a sale paid in
+        tokens), or go to one with a call: no field of the transaction says so, the
+        node noted it while running the block (Receipt.token_receivers)."""
         out, mints = [], {}
+        for receipt in self.state.receipts_rsvm:
+            out += [(addr, 0, tid) for addr, tid in receipt.token_receivers]
         for tx in block.txs:
             if tx.kind == TOKEN_CREATE:
                 out.append((tx.sender, 0, tokens.token_id(tx.sender, tx.nonce)))

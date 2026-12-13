@@ -609,6 +609,98 @@ def test_le_stockage_d_un_contrat_garde_ce_qu_il_a_recu_par_une_vraie_transactio
     assert balance_of(st, tid, addr) == 300 and balance_of(st, tid, alice.address) == 700
 
 
+# ============================================= la liste des jetons d'une adresse
+def test_un_jeton_recu_d_un_contrat_entre_dans_la_liste_de_l_adresse():
+    """La liste des jetons d'une adresse (GET /assets) part d'un index de ce qu'elle a reçu.
+    Un jeton payé par un contrat, ou joint à un appel, n'est dit par aucun champ de la
+    transaction : le nœud le note en exécutant le bloc. Ce n'est pas du consensus : le
+    reçu que deux nœuds comparent ne change pas."""
+    net, _, (alice, bob, carol), _ = make_net(funds=500 * UNIT)
+    # un contrat qui donne 10 unités du jeton qu'il détient à celui qui l'appelle,
+    # et annule tout si on lui envoie des données
+    give = lambda tid: f"""
+        CALLDATASIZE
+        PUSH @annule
+        JUMPI
+        PUSH 10
+        CALLER
+        PUSH {to_word(tid)}
+        TOKENSEND
+        STOP
+        annule:
+        PUSH 10
+        CALLER
+        PUSH {to_word(tid)}
+        TOKENSEND
+        PUSH 0
+        PUSH 0
+        REVERT
+    """
+    net.submit(token_create(alice, 1_000, 0, "TEST", "Jeton", 0, FEE, CID))
+    net.step()
+    tid = token_id(alice.address, 0)
+    net.submit(contract_deploy(alice, assemble(give(tid)), 1, P.base_fee, CID, gas=300_000))
+    net.step()
+    addr = contract_address(alice.address, 1)
+    chain = net.nodes[0].chain
+    listed = lambda who: chain.store.assets(who, 0, 10)
+    assert listed(alice.address) == [tid] and listed(addr) == [] and listed(bob.address) == []
+    # Alice joint 100 jetons à un appel : le contrat les reçoit, et lui en rend 10
+    net.submit(contract_call_token(alice, addr, tid, 100, b"", 2, P.base_fee, CID, gas=200_000))
+    net.step()
+    assert balance_of(chain.state, tid, addr) == 90 and listed(addr) == [tid]
+    # Bob appelle : le contrat lui paie 10 jetons, et sa liste les connaît
+    net.submit(contract_call(bob, addr, b"", 0, P.base_fee, CID, gas=200_000))
+    net.step()
+    assert balance_of(chain.state, tid, bob.address) == 10 and listed(bob.address) == [tid]
+    receipt = chain.receipts_rsvm[contract_call(bob, addr, b"", 0, P.base_fee, CID, gas=200_000).hash][1]
+    assert receipt.success and receipt.token_receivers == ((bob.address, tid),)
+    # Carol appelle avec des données : le paiement est annulé, sa liste reste vide
+    net.submit(contract_call(carol, addr, b"\x01", 0, P.base_fee, CID, gas=200_000))
+    net.step()
+    assert balance_of(chain.state, tid, carol.address) == 0 and listed(carol.address) == []
+    # tous les nœuds ont le même état et la même liste
+    assert len({n.chain.state.root() for n in net.nodes}) == 1
+    assert all(n.chain.store.assets(bob.address, 0, 10) == [tid] for n in net.nodes)
+
+
+def test_un_paiement_annule_dans_un_appel_interne_n_est_pas_note():
+    """B paie des jetons puis annule ; A, qui l'a appelé, finit bien. Le paiement de B
+    n'a pas eu lieu : il ne doit pas rester dans ce que le nœud note."""
+    pay = f"PUSH 10\n PUSH {to_word(BOB)}\n PUSH {to_word(TID)}\n TOKENSEND\n"
+    call_b = f"""
+        PUSH 0
+        PUSH 0
+        PUSH 0
+        PUSH 0
+        PUSH 0
+        PUSH {to_word(B)}
+        PUSH 200000
+        CALL
+        STOP
+    """
+    for ending, moves, bob_holds in (("PUSH 0\n PUSH 0\n REVERT\n", [], 0),
+                                      ("STOP\n", [(BOB, TID)], 10)):
+        host = sandbox()
+        tokens.set_balance(host, TID, B, 50)                 # B détient des jetons
+        host.set_code(B, assemble(pay + ending))
+        host.set_code(A, assemble(call_b))
+        host.flush()
+        host.token_moves.clear()
+        r = Machine(host).call(Message(ALICE, A, 0, b"", 1_000_000))
+        assert r.success
+        assert host.token_moves == moves and held(host, BOB) == bob_holds
+
+
+def test_ce_que_le_noeud_note_n_entre_pas_dans_le_recu_compare():
+    from regam.rsvm.contracts import Receipt
+    plain = Receipt(b"\x01" * 32, True, 5, b"", "", [], None)
+    noted = Receipt(b"\x01" * 32, True, 5, b"", "", [], None, ((ALICE, TID),))
+    assert plain.token_receivers == () and noted.token_receivers == ((ALICE, TID),)
+    assert plain.encode() == noted.encode() and plain.hash() == noted.hash()
+    assert "token_receivers" not in noted.to_json()
+
+
 # ========================================================== la ligne de commande
 def test_la_ligne_de_commande_refuse_de_deployer_ou_de_vendre_la_ou_la_regle_manque(monkeypatch):
     """Un contrat qui reçoit des jetons se déploierait sur un réseau sans la règle, puis
