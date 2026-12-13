@@ -42,6 +42,18 @@ Rules:
                 this height the header has no such field and is encoded as before.
                 Not scheduled on the mainnet, like CONTRACTS (13 December 2026).
 
+Restart of a stopped chain (RECOVERIES, decided 13 December 2026). When a third of the
+votes or more stop voting for good (a server lost, a key lost), no block is final any
+more, the epoch never ends and the committee is never renewed: the chain stops and
+cannot start again by itself (white paper, chapters 4 and 10). The node operators then
+decide, outside the chain, which members are gone, and publish a version that lists
+them here with the height of the first block that could not be finalized. When a node
+running that version reaches the block before it, the listed members are put aside
+for the given number of epochs, exactly as a member that stopped voting is: no fine,
+their deposit untouched, and the remaining members vote that block and the next ones.
+Every node applies it at the same height, so they all keep the same state; a node
+that does not run the version stays stopped at that height. Procedure: docs/RELANCE.md.
+
 A rule that a listed network does not name is NOT active on it (NEVER): a running
 network takes a new rule only at a height written here, never by default.
 
@@ -80,6 +92,23 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         # chosen here. CONTRACT_RECEIPTS (RSVM v0.1) is absent for the same reason.
     },
 }
+
+
+# "<genesis hash, hex>": ((height of the stuck block, (("<address hex>", epochs), ...)), ...)
+# Empty on every network: nothing has ever stopped.
+RECOVERIES: dict[str, tuple] = {}
+
+
+def recoveries(genesis_hash: bytes) -> dict[int, tuple[tuple[bytes, int], ...]]:
+    """Height -> the members put aside from that height, with how many epochs each."""
+    out: dict[int, tuple] = {}
+    for height, members in RECOVERIES.get(genesis_hash.hex(), ()):
+        height = int(height)
+        plan = tuple((bytes.fromhex(a), int(n)) for a, n in members)
+        if height < 2 or height in out or not plan or any(len(a) != 32 or n < 1 for a, n in plan):
+            raise ValueError("a restart needs a height of 2 or more, once, and members with epochs >= 1")
+        out[height] = plan
+    return out
 
 
 # Burned to create a token or a collection, in the smallest unit: 0.1 RGC.
