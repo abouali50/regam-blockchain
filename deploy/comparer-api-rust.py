@@ -8,13 +8,18 @@ Les deux nœuds ne font que répondre : rien n'est envoyé à la chaîne. Les qu
 de la chaîne, le comité, le compte et les informations de minage de chaque validateur et des
 comptes vus dans les derniers blocs, et les derniers blocs eux-mêmes.
 
-La comparaison se fait octet pour octet, sauf pour ce qui dépend du nœud lui-même : s'il est
-validateur, ses pairs, les durées qu'il mesure. La chaîne avance pendant qu'on interroge :
-une série de questions n'est retenue que si les deux nœuds étaient au même bloc au début et
-à la fin ; sinon elle est refaite.
+Chaque valeur que les deux nœuds donnent doit être la même, sauf ce qui dépend du nœud
+lui-même : s'il est validateur, ses pairs, les durées qu'il mesure. Un champ qu'un seul des
+deux donne n'est pas une valeur différente : le nœud Rust répond comme la dernière version
+du nœud Python, et un nœud Python d'une version plus ancienne a moins de champs. Ces champs
+sont listés à part, sans être comptés comme des écarts.
 
-Sortie : 0 si une série complète est identique, 1 s'il reste des différences, 2 si aucune
-série n'a pu être faite sur un bloc stable. N'utilise que la bibliothèque standard.
+La chaîne avance pendant qu'on interroge : une série de questions n'est retenue que si les
+deux nœuds étaient au même bloc au début et à la fin ; sinon elle est refaite.
+
+Sortie : 0 si une série complète donne les mêmes valeurs, 1 s'il reste des valeurs
+différentes, 2 si aucune série n'a pu être faite sur un bloc stable. N'utilise que la
+bibliothèque standard.
 
 Auteur : Aziz Mernissi
 """
@@ -37,50 +42,87 @@ def get(base, path):
         return e.code, e.read()
 
 
-def series(py, rs):
-    """One series of questions. None if the chain moved meanwhile; else (height,
-    number of answers compared, differences)."""
-    start = [json.loads(get(node, "/status")[1]) for node in (rs, py)]
-    if start[0]["height"] != start[1]["height"]:
-        return None
-    top = start[0]["height"]
-    differences, compared = [], 0
+def gaps(a, b, where, differ, only_a, only_b):
+    """Walk two answers: `differ` gets the fields both have with another value,
+    `only_a` and `only_b` the fields a single one has."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for key in a:
+            if key in b:
+                gaps(a[key], b[key], f"{where}.{key}", differ, only_a, only_b)
+            else:
+                only_a.add(f"{where}.{key}")
+        only_b.update(f"{where}.{key}" for key in b if key not in a)
+    elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        for x, y in zip(a, b):
+            gaps(x, y, where + "[]", differ, only_a, only_b)
+    elif a != b or type(a) is not type(b):
+        differ.append((where, a, b))
 
-    def same(path, strip=()):
-        nonlocal compared
-        a, b = get(py, path), get(rs, path)
-        compared += 1
-        if strip and a[0] == b[0] == 200:
+
+class Series:
+    """One series of questions to both nodes."""
+
+    def __init__(self, py, rs):
+        self.py, self.rs = py, rs
+        self.compared = 0
+        self.differ = []                       # (question, field, Python's value, Rust's value)
+        self.only_python, self.only_rust = set(), set()
+
+    def same(self, path, own=()):
+        """Ask both; returns the Rust node's answer when it is a good one."""
+        a, b = get(self.py, path), get(self.rs, path)
+        self.compared += 1
+        if a == b:
+            return json.loads(b[1]) if b[0] == 200 else {}
+        if a[0] != b[0]:
+            self.differ.append((path, "statut HTTP", a[0], b[0]))
+            return {}
+        try:
             ja, jb = json.loads(a[1]), json.loads(b[1])
-            ok = list(ja) == list(jb) and all(ja[k] == jb[k] for k in ja if k not in strip)
-        else:
-            ok = a == b
-        if not ok:
-            differences.append((path, a[1][:600].decode("utf-8", "replace"), b[1][:600].decode("utf-8", "replace")))
+        except ValueError:
+            self.differ.append((path, "réponse", a[1][:60].decode("utf-8", "replace"),
+                                b[1][:60].decode("utf-8", "replace")))
+            return {}
+        if isinstance(ja, dict) and isinstance(jb, dict):
+            for name in own:
+                ja.pop(name, None)
+                jb.pop(name, None)
+        differ = []
+        gaps(ja, jb, path.split("/")[1], differ, self.only_python, self.only_rust)
+        self.differ += [(path, field.split(".", 1)[-1], x, y) for field, x, y in differ]
         return json.loads(b[1]) if b[0] == 200 else {}
 
-    same("/status", OWN)
-    committee = same("/validators")
-    addresses = [v["address"] for v in committee.get("validators", [])]
-    addresses += [v["address"] for v in committee.get("excluded", [])]
-    for height in range(top - 1, max(top - 1 - BLOCKS, 0), -1):
-        if get(rs, f"/block/{height}")[0] != 200:
-            break                                        # the Rust node holds no older block: it says so
-        block = same(f"/block/{height}", MEASURED)
-        if not block:
-            break
-        addresses.append(block["proposer"])
-        for tx in block["txs"]:
-            addresses += [tx["from"], tx["to"]]
-    same(f"/block/{top + 1000}")                         # no such block: the same refusal
-    same("/account/RG00")                                # not an address: the same refusal
-    for address in list(dict.fromkeys(addresses))[:40]:
-        same(f"/account/{address}")
-        same(f"/mining/{address}")
-    end = [json.loads(get(node, "/status")[1])["height"] for node in (rs, py)]
-    if end != [top, top]:
-        return None
-    return top, compared, differences
+    def run(self):
+        """None if the chain moved meanwhile, else the height the questions were asked at."""
+        start = [json.loads(get(node, "/status")[1]) for node in (self.rs, self.py)]
+        if start[0]["height"] != start[1]["height"]:
+            return None
+        top = start[0]["height"]
+        self.same("/status", OWN)
+        committee = self.same("/validators")
+        addresses = [v["address"] for v in committee.get("validators", [])]
+        addresses += [v["address"] for v in committee.get("excluded", [])]
+        for height in range(top - 1, max(top - 1 - BLOCKS, 0), -1):
+            if get(self.rs, f"/block/{height}")[0] != 200:
+                break                                    # the Rust node holds no older block: it says so
+            block = self.same(f"/block/{height}", MEASURED)
+            if not block:
+                break
+            addresses.append(block["proposer"])
+            for tx in block["txs"]:
+                addresses += [tx["from"], tx["to"]]
+        self.same(f"/block/{top + 1000}")                # no such block: the same refusal
+        self.same("/account/RG00")                       # not an address: the same refusal
+        for address in list(dict.fromkeys(addresses))[:40]:
+            self.same(f"/account/{address}")
+            self.same(f"/mining/{address}")
+        end = [json.loads(get(node, "/status")[1])["height"] for node in (self.rs, self.py)]
+        return top if end == [top, top] else None
+
+
+def short(value):
+    text = json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= 70 else text[:67] + "..."
 
 
 def main():
@@ -91,27 +133,38 @@ def main():
     for attempt in range(20):
         if attempt:
             time.sleep(0.5)
+        series = Series(py, rs)
         try:
-            done = series(py, rs)
+            top = series.run()
         except (OSError, ValueError, KeyError) as e:
             print(f"API : un des deux nœuds ne répond pas ({e})")
             return 2
-        if done is None:
+        if top is None:
             continue
-        last = done
-        if not done[2]:
-            print(f"API : {done[1]} réponses comparées au bloc {done[0]}, les mêmes pour le nœud Python "
-                  f"et le nœud Rust")
-            return 0
-        if attempt >= 6:
+        last = (top, series)
+        if not series.differ or attempt >= 6:
             break
     if last is None:
         print("API : aucune série de questions n'a pu être faite sur un bloc stable")
         return 2
-    print(f"API : {len(last[2])} réponses différentes sur {last[1]} au bloc {last[0]}")
-    for path, a, b in last[2][:8]:
-        print(f"  {path}\n    Python : {a}\n    Rust   : {b}")
-    return 1
+    top, series = last
+    if series.differ:
+        print(f"API : {len(series.differ)} valeurs différentes dans {series.compared} réponses au bloc {top}")
+        for path, field, a, b in series.differ[:12]:
+            print(f"  {path} : {field} : Python {short(a)}, Rust {short(b)}")
+        return 1
+    if not series.only_rust and not series.only_python:
+        print(f"API : {series.compared} réponses comparées au bloc {top}, les mêmes pour le nœud Python et "
+              f"le nœud Rust")
+        return 0
+    print(f"API : {series.compared} réponses comparées au bloc {top} : les mêmes valeurs dans tous les champs "
+          f"que les deux nœuds donnent")
+    if series.only_rust:
+        print("API : champs que le nœud Python de ce serveur ne donne pas (son code est d'une version plus "
+              "ancienne) : " + ", ".join(sorted(series.only_rust)))
+    if series.only_python:
+        print("API : champs que le nœud Rust ne donne pas : " + ", ".join(sorted(series.only_python)))
+    return 0
 
 
 if __name__ == "__main__":

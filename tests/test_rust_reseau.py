@@ -337,13 +337,18 @@ def test_the_api_comparer_tells_same_from_different():
     import threading
     address = format_address(bytes(range(32)))
 
-    def answers(height=5, votes=10, held_from=1):
+    def answers(height=5, votes=10, held_from=1, old=False):
         block = {"height": 0, "proposer": address, "txs": [{"from": address, "to": address}], "exec_ms": None,
-                 "signers": [address]}
-        out = {"/status": (200, {"height": height, "is_validator": False, "peers": 1, "known_addresses": 0}),
+                 "rsvm_root": None, "signers": [address]}
+        status = {"height": height, "polw2": False, "is_validator": False, "peers": 1, "known_addresses": 0}
+        puzzle = {"version": 1, "log_n": 4}
+        if old:                                  # an earlier version of the API: fewer fields, the same values
+            del block["rsvm_root"], status["polw2"], puzzle["version"]
+        out = {"/status": (200, status),
                "/validators": (200, {"validators": [{"address": address, "votes": votes}], "excluded": []}),
                f"/account/{address}": (200, {"address": address, "nonce": 3}),
-               f"/mining/{address}": (200, {"epoch": 1}), "/account/RG00": (400, {"error": "malformed address"})}
+               f"/mining/{address}": (200, {"epoch": 1, "puzzle": puzzle}),
+               "/account/RG00": (400, {"error": "malformed address"})}
         for h in range(held_from, height + 1):
             out[f"/block/{h}"] = (200, {**block, "height": h})
         return out
@@ -376,15 +381,24 @@ def test_the_api_comparer_tells_same_from_different():
         return done.returncode, done.stdout
 
     code, said = compare(answers(), answers())
-    assert code == 0 and "10 réponses comparées au bloc 5" in said, said
+    assert code == 0 and "10 réponses comparées au bloc 5, les mêmes pour le nœud Python" in said, said
     # the node asked second holds only the last blocks, and its own fields differ: still the same
     mine = answers(held_from=3)
-    mine["/status"] = (200, {"height": 5, "is_validator": True, "peers": 4, "known_addresses": 9})
+    mine["/status"] = (200, {**mine["/status"][1], "is_validator": True, "peers": 4, "known_addresses": 9})
     mine["/block/4"] = (200, {**mine["/block/4"][1], "exec_ms": 1.5})
     code, said = compare(answers(), mine)
-    assert code == 0 and "8 réponses comparées" in said, said
-    code, said = compare(answers(), answers(votes=11))                # one field of one answer
-    assert code == 1 and "1 réponses différentes" in said and "/validators" in said, said
+    assert code == 0 and "8 réponses comparées au bloc 5, les mêmes pour le nœud Python" in said, said
+    # the first node runs an earlier version of the API: the fields it lacks are named, and are
+    # not differences as long as every value both give is the same
+    code, said = compare(answers(old=True), answers())
+    assert code == 0 and "les mêmes valeurs dans tous les champs que les deux nœuds donnent" in said, said
+    assert "ne donne pas (son code est d'une version plus ancienne) : block.rsvm_root, mining.puzzle.version, " \
+           "status.polw2" in said and "le nœud Rust ne donne pas" not in said, said
+    code, said = compare(answers(), answers(old=True))                # the other way round: said too
+    assert code == 0 and "champs que le nœud Rust ne donne pas : block.rsvm_root" in said, said
+    code, said = compare(answers(old=True), answers(votes=11))        # one value of one answer, old API or not
+    assert code == 1 and "1 valeurs différentes dans 10 réponses au bloc 5" in said, said
+    assert "/validators : validators[].votes : Python 10, Rust 11" in said, said
     code, said = compare(answers(), answers(height=4))                # never on the same block
     assert code == 2 and "bloc stable" in said, said
 
