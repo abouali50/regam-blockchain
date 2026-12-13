@@ -2,6 +2,7 @@
 the hybrid handshake both ways, then an observer that follows a live Python network
 and checks every block itself. Skipped where cargo is missing. Author: Aziz Mernissi."""
 import asyncio
+import json
 import os
 import random
 import shutil
@@ -10,7 +11,7 @@ import sys
 
 import pytest
 
-from regam import UNIT, KeyPair, LocalNetwork, Params, checkpoint, noise, transfer
+from regam import UNIT, KeyPair, LocalNetwork, Params, checkpoint, format_address, noise, stake, transfer, unstake
 from regam.block import Block, Commit
 from regam.codec import Reader, Writer
 from regam.noise import NoiseXX
@@ -142,6 +143,188 @@ def test_a_rust_observer_follows_a_python_network(noeud, tmp_path):
             await asyncio.sleep(0.3)
             assert nodes[0].p2p.peer_count() == 3 and min(heights(nodes)) > height   # the network goes on
         finally:
+            for s in nodes:
+                await s.stop()
+
+    asyncio.run(scenario())
+
+
+def _get(port, path, body=None):
+    """One request: status, headers (but the length) and the body as it came."""
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("POST" if body is not None else "GET", path, body=json.dumps(body) if body is not None else None)
+    resp = conn.getresponse()
+    raw = resp.read()
+    headers = [(k, v) for k, v in resp.getheaders() if k.lower() != "content-length"]
+    conn.close()
+    return resp.status, headers, raw
+
+
+def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
+    """The same questions to a Python node and to the Rust node that follows it: the
+    same answers, byte for byte wherever the answer does not depend on the node itself.
+    And a transaction given to the Rust node reaches the network and is included."""
+    async def ask(port, path, body=None):
+        return await asyncio.to_thread(_get, port, path, body)
+
+    async def scenario():
+        genesis, vkeys, users = make_genesis()
+        (tmp_path / "genesis.json").write_text(genesis.to_json())
+        nodes = await launch(genesis, vkeys)
+        rust = None
+        try:
+            # a little life before the Rust node arrives: a deposit, a withdrawal in progress
+            alice, bob = users
+            nodes[0].submit_tx(stake(alice, 3 * P.min_deposit, 0, FEE, P.chain_id))
+            nodes[1].submit_tx(transfer(bob, vkeys[0].address, 7 * UNIT, 0, FEE, P.chain_id))
+            await wait_until(lambda: nodes[0].node.chain.state.committed(alice.address).nonce == 1)
+            nodes[0].submit_tx(unstake(alice, P.min_deposit, 1, FEE, P.chain_id))
+            await wait_until(lambda: min(heights(nodes)) >= 25 and not len(nodes[0].node.mempool))
+            rust = await asyncio.create_subprocess_exec(
+                noeud, "observe", str(tmp_path / "genesis.json"), f"127.0.0.1:{nodes[0].p2p.port}",
+                "--api", "127.0.0.1:0", "--tx", "oui", "--duree", "120", stdout=asyncio.subprocess.PIPE)
+            while True:
+                line = (await asyncio.wait_for(rust.stdout.readline(), 20)).decode()
+                assert line, "the Rust node stopped before opening its API"
+                if line.startswith("api "):
+                    there = int(line.split()[1].rsplit(":", 1)[1])
+                    break
+            here = nodes[0].rpc.port
+            chain = nodes[0].node.chain
+
+            async def level():
+                return json.loads((await ask(there, "/status"))[2])["height"] >= chain.height - 1
+            for _ in range(200):
+                if await level():
+                    break
+                await asyncio.sleep(0.05)
+            assert await level()
+
+            # a transaction given to the Rust node: its queue takes it, the peer receives it,
+            # the validators include it
+            n = json.loads((await ask(there, f"/account/{format_address(bob.address)}"))[2])["pending_nonce"]
+            assert n == 1
+            tx = transfer(bob, alice.address, 3 * UNIT, n, FEE, P.chain_id)
+            status, _, raw = await ask(there, "/tx", {"tx": tx.encode().hex()})
+            assert (status, json.loads(raw)) == (200, {"hash": tx.hash.hex()})
+            await wait_until(lambda: chain.state.committed(bob.address).nonce == 2)
+            # the same again: both nodes know it, or its nonce is used; both say so in the same words
+            for _ in range(100):
+                if json.loads((await ask(there, f"/account/{format_address(bob.address)}"))[2])["nonce"] == 2:
+                    break
+                await asyncio.sleep(0.05)
+            again = [await ask(port, "/tx", {"tx": tx.encode().hex()}) for port in (here, there)]
+            assert again[0] == again[1] and again[0][0] == 400 and json.loads(again[0][2]) == {"error": "nonce already used"}
+
+            # the chain stops (two validators of four are not enough): both nodes rest on the same block
+            await wait_until(lambda: not len(nodes[0].node.mempool))
+            await nodes[3].stop()
+            await nodes[2].stop()
+            for _ in range(200):
+                top = chain.height
+                await asyncio.sleep(0.4)
+                if chain.height == top and json.loads((await ask(there, "/status"))[2])["height"] == top:
+                    break
+            assert json.loads((await ask(there, "/status"))[2])["height"] == chain.height == top
+
+            # one transaction given to each node while nothing moves: each hears the other's
+            a = transfer(alice, bob.address, UNIT, chain.state.committed(alice.address).nonce, FEE, P.chain_id)
+            b = transfer(bob, alice.address, UNIT, 2, FEE, P.chain_id)
+            nodes[0].submit_tx(a)
+            assert (await ask(there, "/tx", {"tx": b.encode().hex()}))[0] == 200
+            bad = transfer(bob, alice.address, UNIT, 3, FEE, P.chain_id)
+            bad.signature = bytes(len(bad.signature))
+            for _ in range(100):
+                if len(nodes[0].node.mempool) == 2 and json.loads((await ask(there, "/status"))[2])["mempool"] == 2:
+                    break
+                await asyncio.sleep(0.05)
+
+            # ----- the same questions to both
+            addresses = [format_address(k.address) for k in (alice, bob, *vkeys)] + [format_address(bytes(32))]
+            same = [f"/account/{a}" for a in addresses] + [f"/mining/{a}" for a in addresses[:4]]
+            same += ["/validators", "/account/RG00", "/account/" + addresses[0][:-1] + ("0" if addresses[0][-1] != "0" else "1"),
+                     f"/block/{top + 5}", "/block/0", "/nothing", "/"[:0] + "/status/x"]
+            for path in same:
+                py, rs = await ask(here, path), await ask(there, path)
+                assert py == rs, (path, py, rs)                      # status, headers and bytes
+            assert json.loads((await ask(here, same[0]))[2])["unbonding"]         # not an empty comparison
+            assert json.loads((await ask(here, same[0]))[2])["pending_nonce"] == a.nonce + 1
+
+            own = {"is_validator", "peers", "known_addresses"}       # what depends on the node itself
+            py, rs = await ask(here, "/status"), await ask(there, "/status")
+            py_status, rs_status = json.loads(py[2]), json.loads(rs[2])
+            assert py[:2] == rs[:2] and list(py_status) == list(rs_status)
+            assert {k: v for k, v in py_status.items() if k not in own} == {k: v for k, v in rs_status.items() if k not in own}
+            assert rs_status["mempool"] == 2 and rs_status["is_validator"] is False and rs_status["peers"] == 1
+
+            measured = {"exec_ms", "gas_used", "exec_source"}        # timings a node takes for itself
+            seen_txs = 0
+            for height in list(range(top - 12, top)) + [top]:
+                for word in ("block", "h", "bloc"):
+                    py, rs = await ask(here, f"/{word}/{height}"), await ask(there, f"/{word}/{height}")
+                    py_block, rs_block = json.loads(py[2]), json.loads(rs[2])
+                    assert py[:2] == rs[:2] and list(py_block) == list(rs_block), height
+                    if height == top:                                # late votes for the tip reach validators only
+                        assert set(rs_block.pop("signers")) <= set(py_block.pop("signers"))
+                    assert {k: v for k, v in py_block.items() if k not in measured} == \
+                           {k: v for k, v in rs_block.items() if k not in measured}, height
+                    assert all(rs_block[k] is None for k in measured)
+                seen_txs += len(rs_block["txs"])
+            assert seen_txs >= 1
+
+            # what is refused is refused in the same words
+            for body in ({"tx": bad.encode().hex()}, {"tx": b.encode().hex()}, {"tx": "00"}):
+                py, rs = await ask(here, "/tx", body), await ask(there, "/tx", body)
+                assert py[0] == rs[0] == 400 and json.loads(rs[2])["error"], body
+                if body["tx"] != "00":
+                    assert py == rs, (py, rs)
+            assert json.loads((await ask(there, "/tx", {"tx": bad.encode().hex()}))[2]) == {"error": "invalid signature"}
+            # the routes this node does not have yet say so
+            status, _, raw = await ask(there, f"/token/{'00' * 32}")
+            assert status == 501 and json.loads(raw) == {"error": "not available on this node yet"}
+            peers = json.loads((await ask(there, "/peers"))[2])
+            assert peers["connected"] == [nodes[0].node_id.hex()] and list(peers) == list(json.loads((await ask(here, "/peers"))[2]))
+        finally:
+            if rust is not None and rust.returncode is None:
+                rust.kill()
+                await rust.wait()
+            for s in nodes[:2]:
+                await s.stop()
+
+    asyncio.run(scenario())
+
+
+def test_the_rust_api_only_reads_unless_asked_otherwise(noeud, tmp_path):
+    async def scenario():
+        genesis, vkeys, users = make_genesis()
+        (tmp_path / "genesis.json").write_text(genesis.to_json())
+        nodes = await launch(genesis, vkeys)
+        rust = None
+        try:
+            await wait_until(lambda: min(heights(nodes)) >= 3)
+            rust = await asyncio.create_subprocess_exec(
+                noeud, "observe", str(tmp_path / "genesis.json"), f"127.0.0.1:{nodes[0].p2p.port}",
+                "--api", "127.0.0.1:0", "--duree", "30", stdout=asyncio.subprocess.PIPE)
+            while True:
+                line = (await asyncio.wait_for(rust.stdout.readline(), 20)).decode()
+                assert line
+                if line.startswith("api "):
+                    assert "lecture seule" in line
+                    there = int(line.split()[1].rsplit(":", 1)[1])
+                    break
+            tx = transfer(users[0], users[1].address, UNIT, 0, FEE, P.chain_id)
+            status, _, raw = await asyncio.to_thread(_get, there, "/tx", {"tx": tx.encode().hex()})
+            assert status == 403
+            assert json.loads(raw) == {"error": "this node is read-only; submit transactions to another node"}
+            await asyncio.sleep(0.5)
+            assert nodes[0].node.chain.state.committed(users[0].address).nonce == 0 and not len(nodes[0].node.mempool)
+            status, _, raw = await asyncio.to_thread(_get, there, "/status")
+            assert status == 200 and json.loads(raw)["mempool"] == 0
+        finally:
+            if rust is not None and rust.returncode is None:
+                rust.kill()
+                await rust.wait()
             for s in nodes:
                 await s.stop()
 

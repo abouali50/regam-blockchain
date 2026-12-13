@@ -54,6 +54,15 @@ pub enum AddressError {
     BadChecksum,
 }
 
+impl std::fmt::Display for AddressError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AddressError::Malformed => "malformed address",
+            AddressError::BadChecksum => "bad address checksum",
+        })
+    }
+}
+
 pub fn parse_address(text: &str) -> Result<Address, AddressError> {
     let digits = text.strip_prefix("RG").ok_or(AddressError::Malformed)?;
     if digits.len() != 2 * (ADDR_LEN + 4) || !digits.is_ascii() {

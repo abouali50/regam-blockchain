@@ -168,6 +168,19 @@ impl Chain {
         next_base_fee(&self.params, &self.tip)
     }
 
+    /// Epoch and puzzle seed that a ticket included in the next block must use.
+    pub fn mining_info(&self) -> (u64, Hash) {
+        let next = self.height() + 1;
+        // a new epoch opens with the next block: its seed is the hash of this one
+        let seed = if self.params.is_epoch_start(next) { self.tip_hash } else { self.state.epoch_seed };
+        (self.params.epoch_of(next), seed)
+    }
+
+    /// The form of a ticket accepted in the next block: 1, or 2 under POLW2.
+    pub fn puzzle_version(&self) -> u8 {
+        if self.height() + 1 >= self.rules.polw2 { 2 } else { 1 }
+    }
+
     /// What a block must satisfy before it is executed.
     pub fn check_static(&self, block: &Block) -> Rule<()> {
         let (hdr, p) = (&block.header, &self.params);
