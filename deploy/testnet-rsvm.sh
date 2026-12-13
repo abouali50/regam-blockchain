@@ -32,7 +32,25 @@ die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }
 node_status() { (cd "$CODE_DIR" && python3 -m regam status --rpc "http://127.0.0.1:$1" 2>/dev/null) || true; }
 height_of()   { node_status "$1" | sed -n 's/^hauteur \([0-9]*\).*/\1/p'; }
 node_ids()    { (ls -d "$DATA_DIR"/node[0-9]* 2>/dev/null || true) | sed 's#.*/node##' | sort -n | tr '\n' ' '; }
-compatible()  { (cd "$CODE_DIR" && python3 -c 'import sys; from regam import Genesis; Genesis.from_json(open(sys.argv[1]).read())' "$1") >/dev/null 2>&1; }
+# La chaine d'essai existante est-elle relisible par ce code ? La genese doit se lire, et
+# les blocs deja ecrits doivent suivre les regles que ce code leur applique (par exemple la
+# racine des recus dans l'en-tete, RSVM v0.1 : une chaine creee avant ne se relit pas).
+compatible()  { (cd "$CODE_DIR" && python3 - "$1" "$DATA_DIR" <<'PY'
+import glob, os, sys
+from regam import Blockchain, Genesis
+from regam.block import Block
+from regam.storage import SqliteStore
+from regam.upgrades import CONTRACT_RECEIPTS
+genesis = Genesis.from_json(open(sys.argv[1]).read())
+first = Blockchain(genesis).state.activations[CONTRACT_RECEIPTS]
+for db in glob.glob(os.path.join(sys.argv[2], "node*", "chain.db")):
+    store = SqliteStore(db)
+    for height in {1, store.height()} - {0}:
+        header = Block.decode(store.get(height)[0]).header
+        if (header.rsvm_root is not None) != (height >= first):
+            sys.exit(1)
+PY
+) >/dev/null 2>&1; }
 
 [ "$(id -u)" = 0 ] || die "lance ce script en root"
 command -v systemctl >/dev/null || die "systemd est requis"
@@ -43,7 +61,7 @@ case "$CODE_DIR" in /root/*|/home/*) die "place le code hors de /root et /home (
 [ "$CODE_DIR" != /opt/regam ] || die "ce script ne doit pas tourner depuis le code du mainnet (/opt/regam) : clone la branche dans /opt/regam-rsvm"
 [ "$DATA_DIR" != /var/lib/regam ] || die "les donnees du testnet RSVM ne peuvent pas etre celles du mainnet"
 (cd "$CODE_DIR" && python3 -c 'import regam.rsvm') 2>/dev/null \
-  || die "ce code n'a pas la RSVM : dans $CODE_DIR, lance 'git checkout fonction/rsvm-v0' puis relance"
+  || die "ce code n'a pas la RSVM : dans $CODE_DIR, lance 'git checkout main' puis relance"
 
 step "1/6 Dependance Python : cryptography post-quantique"
 if ! python3 -c 'from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem; mldsa.MLDSA65PrivateKey.generate(); mlkem.MLKEM768PrivateKey.generate()' 2>/dev/null; then

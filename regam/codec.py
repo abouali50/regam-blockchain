@@ -78,6 +78,10 @@ class Reader:
             raise CodecError("field too long")
         return self.raw(n)
 
+    def left(self) -> int:
+        """Bytes not read yet."""
+        return len(self._d) - self._i
+
     def end(self) -> None:
         if self._i != len(self._d):
             raise CodecError("trailing bytes")

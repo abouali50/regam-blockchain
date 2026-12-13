@@ -16,7 +16,8 @@ from .crypto import (ALGORITHMS, EMPTY_ROOT, PUB_LEN, ZERO_ADDR, address_from_pu
 from .shard import CrossShard, Inbound, prove_all, receipt_root, shard_of
 from .state import State, apply_tx, votes_of
 from .storage import MemoryStore
-from .upgrades import CONTRACTS, MANDATE_LOCK, TOKENS, activation_heights, create_fees
+from .upgrades import (CONTRACT_RECEIPTS, CONTRACTS, MANDATE_LOCK, TOKENS, activation_heights,
+                       create_fees)
 from . import checkpoint, nfts, tokens
 from .rsvm import contracts as rsvm
 from .transaction import (NFT_MINT, NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_MINT, TOKEN_TRANSFER,
@@ -529,6 +530,8 @@ class Blockchain:
             raise BlockError("too many receipts in the block")
         if hdr.inbound_root != Block.inbound_root(block.inbound):
             raise BlockError("inbound receipt root mismatch")
+        if (hdr.rsvm_root is not None) != self.state.rule(CONTRACT_RECEIPTS, hdr.height):
+            raise BlockError("contract receipts root present before its rule, or missing after it")
         self._check_votes(block)
         for inb in block.inbound:
             self.check_inbound(inb)
@@ -559,9 +562,19 @@ class Blockchain:
         st.end_block(hdr.proposer, fees, hdr.height)
         if hdr.receipt_root != receipt_root(st.receipts):
             raise BlockError("receipt root mismatch")
+        if hdr.rsvm_root != self._rsvm_root_for(hdr.height):
+            raise BlockError("contract receipts root mismatch")
         root = st.root()
         self._record_metrics(hdr.height, started, "rejeu" if self._replaying else "valide")
         return root
+
+    def _rsvm_root_for(self, height: int) -> bytes | None:
+        """What the header of the block at `height` must carry as rsvm_root, once the
+        block's transactions have run: the root of its contract receipts from the
+        height of CONTRACT_RECEIPTS (RSVM v0.1), nothing before it."""
+        if not self.state.rule(CONTRACT_RECEIPTS, height):
+            return None
+        return rsvm.receipts_root(self.state.receipts_rsvm)
 
     def _record_metrics(self, height: int, started: float, source: str) -> None:
         """Keep what this node measured for a block it executed, from either path
@@ -626,6 +639,7 @@ class Blockchain:
             inbound_root=Block.inbound_root(included_in),
             votes_root=Block.votes_root(votes), state_root=st.root(),
             timestamp_ms=timestamp_ms, proposer=proposer, base_fee=base_fee, tx_count=len(txs),
+            rsvm_root=self._rsvm_root_for(height),
         )
         block = Block(header, tuple(txs), tuple(included_ev), tuple(included_in), votes)
         self._pending, self._pending_raw = block.hash, block.encode()

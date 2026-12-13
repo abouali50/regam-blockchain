@@ -35,6 +35,13 @@ Rules:
                 height. Not scheduled on the mainnet: the machine must first live
                 for months on a test network (decided 11 December 2026).
 
+  CONTRACT_RECEIPTS  RSVM v0.1: the header of every block carries the Merkle root of
+                the block's contract receipts (Header.rsvm_root, rsvm.receipts_root),
+                the empty root when the block has no contract transaction. A node
+                that executes the block refuses it if its own root differs. Before
+                this height the header has no such field and is encoded as before.
+                Not scheduled on the mainnet, like CONTRACTS (13 December 2026).
+
 A rule that a listed network does not name is NOT active on it (NEVER): a running
 network takes a new rule only at a height written here, never by default.
 
@@ -50,8 +57,9 @@ from __future__ import annotations
 MANDATE_LOCK = "mandate_lock"
 TOKENS = "tokens"
 CONTRACTS = "contracts"
+CONTRACT_RECEIPTS = "contract_receipts"
 
-RULES = (MANDATE_LOCK, TOKENS, CONTRACTS)
+RULES = (MANDATE_LOCK, TOKENS, CONTRACTS, CONTRACT_RECEIPTS)
 NEVER = 1 << 62
 
 # "<genesis hash, hex>": {rule: first height where it applies}
@@ -69,7 +77,7 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         TOKENS: 300_601,
         # CONTRACTS (docs/RSVM.md) is deliberately absent: never on the mainnet
         # until the RSVM has run on a test network long enough and a height is
-        # chosen here.
+        # chosen here. CONTRACT_RECEIPTS (RSVM v0.1) is absent for the same reason.
     },
 }
 

@@ -114,8 +114,8 @@ def fee_for_gas(base_fee: int, gas: int) -> int:
 class Receipt:
     """What a contract transaction did. Kept by the node for the block being
     executed (State.receipts_rsvm). Not part of the state root in version 0: the
-    receipts root (receipts_root) is computed by every node but not yet written in
-    the block header; that will be a rule with an activation height.
+    receipts root (receipts_root) is computed by every node and, from the rule
+    CONTRACT_RECEIPTS (RSVM v0.1, upgrades.py), written in the block header.
 
     `output` keeps at most MAX_OUTPUT bytes; `output_size` and `output_hash` describe
     the whole return data, so nothing is lost for the commitment."""
@@ -169,7 +169,7 @@ class Receipt:
 
 def receipts_root(receipts: list) -> bytes:
     """Merkle root of the receipts of one block, in block order. Computed by every
-    node; to be written in the header by a later rule (docs/RSVM.md)."""
+    node; written in the header (Header.rsvm_root) from the rule CONTRACT_RECEIPTS."""
     return merkle_root([r.hash() for r in receipts])
 
 

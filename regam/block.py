@@ -1,6 +1,7 @@
 """Blocks, votes, commit certificates and proposals."""
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -31,6 +32,11 @@ class Header:
     proposer: bytes
     base_fee: int
     tx_count: int
+    # Merkle root of the block's contract receipts (rsvm.receipts_root), written from
+    # the height of the rule CONTRACT_RECEIPTS (upgrades.py). None before that height:
+    # the header is then encoded exactly as before the rule existed, so the hash of
+    # every older block is unchanged.
+    rsvm_root: bytes | None = None
 
     def encode(self) -> bytes:
         w = Writer()
@@ -39,6 +45,8 @@ class Header:
         w.raw(self.receipt_root).raw(self.inbound_root).raw(self.votes_root).raw(self.state_root)
         w.u64(self.timestamp_ms)
         w.raw(self.proposer).u64(self.base_fee).u32(self.tx_count)
+        if self.rsvm_root is not None:
+            w.raw(self.rsvm_root)
         return w.done()
 
     @classmethod
@@ -47,6 +55,8 @@ class Header:
         hdr = cls(r.u32(), r.u32(), r.u64(), r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN),
                   r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN), r.raw(HASH_LEN),
                   r.raw(HASH_LEN), r.u64(), r.raw(ADDR_LEN), r.u64(), r.u32())
+        if r.left():
+            hdr = dataclasses.replace(hdr, rsvm_root=r.raw(HASH_LEN))
         r.end()
         return hdr
 
