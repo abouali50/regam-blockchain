@@ -31,13 +31,21 @@ python3 -m pytest tests/test_rust.py     # vecteurs neufs + signature Rust véri
 
 `rust/vecteurs_rsvm.py` fait tourner la machine Python sur des scénarios et note, pour chaque
 transaction, le reçu exact et l'empreinte de l'état obtenu ; `tests/rsvm.rs` exige les mêmes
-de la machine Rust. Trois sources : les cinq contrats d'exemple (toutes leurs fonctions,
+de la machine Rust. Trois sources : les contrats d'exemple (toutes leurs fonctions,
 arguments et appelants au hasard, données d'appel coupées, gas insuffisant), des cas écrits à
 la main (signature post-quantique, appels imbriqués, ré-entrée refusée, 70 contrats en
 chaîne, déploiements qui échouent), et des programmes tirés au hasard instruction par
 instruction. Le 13 décembre 2026 : plus de 100 000 transactions tirées avec trois graines
 différentes, toutes les instructions exécutées, aucun écart. Un prix de gas changé d'une
 unité dans le code Rust fait échouer le test.
+
+**Règle `CALL_TOKENS` (jetons joints à un appel, `docs/RSVM.md`) : pas encore en Rust.**
+Cette règle est une proposition du 13 décembre 2026, absente du mainnet. La machine Rust
+applique le barème n° 1 : pour elle, comme pour la machine Python là où la règle est
+éteinte, `TOKENID` (B4) et `TOKENVALUE` (B5) sont des instructions invalides. Les scénarios
+ci-dessus tournent sans la règle, et le contrat du pool (`pool.rsc`), qui les emploie, y
+échoue de la même façon des deux côtés. Quand la règle sera décidée, la machine Rust devra
+la reprendre à l'identique, avec ses propres scénarios.
 
 Bibliothèques : `ml-dsa` (RustCrypto, FIPS 204, pur Rust) et `blake2b_simd`. `ml-dsa` n'a
 pas encore été auditée de façon indépendante : son accord avec la bibliothèque de Python
