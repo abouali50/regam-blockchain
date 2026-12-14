@@ -12,6 +12,7 @@ import pytest
 
 from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
 from test_fiche_pool import IMITATION
+from test_traduction import garde, laisse, traduit
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -128,6 +129,10 @@ def test_the_pool_page_shows_what_the_chain_says(tmp_path, procs):
         row = page.inner_text(".list .item")
         assert "ATLAS" in row and "Sous cadenas encore 89 jours" in row and "2\u202f025 RGC" in row
         assert "<img src=x onerror=alert(1)>Atlas" in row and "\u202e" not in row
+        # rien de ce qui se lit ici n'est à la merci d'une traduction automatique (docs/TRADUCTION.md)
+        kept = garde(page)
+        assert "ATLAS" in kept and "2\u202f025 RGC" in kept and "<img src=x onerror=alert(1)>Atlas" in kept
+        assert laisse(page, "ATLAS", "Atlas") == []
         assert page.locator("#view img").count() == 0 and not dialogs
         assert page.get_attribute(".list .item", "data-address") == pool
         # la ligne entière mène à la fiche ; le logo ramène à la liste
@@ -189,6 +194,9 @@ def test_the_pool_page_shows_what_the_chain_says(tmp_path, procs):
         held = f"{int(sheet['held']['token']):,}".replace(",", "\u202f")
         assert f"2\u202f025 RGC et {held} ATLAS" in text
         assert "Quantité totale" in text and "1\u202f000\u202f000 ATLAS (fixe)" in text
+        # la légende est une rangée : chaque ligne reste une pastille et une phrase d'un seul tenant, sur une ligne
+        legend = page.evaluate("[...document.querySelectorAll('.legend li')].map(li => [li.childNodes.length, li.getBoundingClientRect().height])")
+        assert len(legend) >= 3 and all(n == 2 and h < 40 for n, h in legend), legend
         assert "Elle ne dit pas si le projet est sérieux" in text
 
         # le devis : celui du nœud, donc celui du contrat
@@ -266,12 +274,19 @@ def test_the_pool_page_shows_what_the_chain_says(tmp_path, procs):
         assert page.input_value("#sell") == "500"
         assert page.evaluate("document.activeElement.id") == "sell"
         page.locator("#back", has_text="Tu reçois").wait_for()
+        # la fiche sous un traducteur qui réécrit tout ce qu'il a le droit de lire : les données restent
+        assert laisse(page, "ATLAS", "Atlas") == []
+        assert traduit(page) > 20
+        text = page.inner_text("#view")
+        assert "2\u202f065 RGC" in text and "ATLAS" in text and pool[:10] in text and tid[:16] in text
+        assert "Atlas" in text and "PoolCadenas 1" in text and "cadenas" not in text
 
         # le contrat qui imite : une alerte, et rien de ce qu'il prétend
         page.goto(url + "/pools#/" + fake)
         page.wait_for_selector("#unknown")
         text = page.inner_text("#view")
         assert "Ce contrat n’est pas un pool reconnu" in text and lie["code_hash"] in text
+        assert lie["code_hash"] in garde(page) and laisse(page) == []
         assert page.locator(".lock").count() == 0 and page.locator(".signals").count() == 0
         assert "5000" not in text and "5\u202f000" not in text and "cadenas encore" not in text
 

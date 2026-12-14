@@ -595,6 +595,8 @@ regam/
                   instructions, interpréteur, hôte avec journal, transactions, assembleur,
                   REGAM Script (script.py, docs/REGAM-SCRIPT.md)
   webpage.py      page d'état en direct servie par le nœud
+  page_text.py    ce qu'un navigateur ne traduit jamais dans les pages du nœud : clé, noms
+                  et symboles des jetons, adresses, montants (docs/TRADUCTION.md)
   network.py      réseau simulé dans un processus (démo, benchmark, tests rapides)
   multishard.py   simulateur de plusieurs shards : coordination simulée, relais des reçus
 simulations/      simulateur du comité : blocage, falsification, coût d'une attaque

@@ -10,6 +10,7 @@ import pytest
 from regam.crypto import KeyPair, format_address
 
 from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
+from test_traduction import MARKS, garde, laisse, ouvert
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -52,6 +53,11 @@ def test_wallet_in_the_browser(tmp_path, procs):
         address = page.locator("p.mono").inner_text().strip()
         # the browser and the chain agree on the key and the address
         assert address == format_address(KeyPair(bytes.fromhex(seed)).address)
+        # la clé à l'écran n'est jamais donnée à un traducteur automatique, donc jamais envoyée
+        # à son service ; l'adresse et le code de contrôle non plus (docs/TRADUCTION.md)
+        kept = garde(page)
+        assert seed in kept and address in kept and laisse(page) == []
+        assert page.get_attribute(".seed", "translate") == "no"
         page.check("#copied")
         page.click("text=Continuer")
         page.fill("input >> nth=0", "mot-de-passe-solide")
@@ -72,12 +78,17 @@ def test_wallet_in_the_browser(tmp_path, procs):
         wait_for(lambda: int(account(other)["balance"]) == 12_500_000_000, timeout=60)
         page.click("button:text-is('Historique')")
         page.wait_for_selector("text=− 12,5 RGC")
+        assert "− 12,5 RGC" in garde(page) and laisse(page) == []
+        # le solde, « Disponible » et « Dépôt » : des données entières ; la date et le bloc d'une ligne aussi
+        assert ouvert(page, ".big, .grid div:nth-child(-n+2) b") == ""
+        assert not any(c.isdigit() for c in ouvert(page, "#app"))
         page.wait_for_selector("text=Reçu")                  # the 2 000 RGC of the faucet
 
         # mining needs the deposit first, and says so (the miner in the page, 9 December)
         page.click("button:text-is('Miner')")
         page.click("text=Miner le ticket de cette heure")
         page.wait_for_selector("text=il faut d’abord bloquer 1 000 RGC")
+        assert laisse(page) == []
 
         page.click("button:text-is('Dépôt')")
         page.fill("input[placeholder='1 000']", "1000")
@@ -99,6 +110,7 @@ def test_wallet_in_the_browser(tmp_path, procs):
         page.click("button:text-is('Miner')")
         page.click("text=Miner le ticket de cette heure")
         page.wait_for_selector("text=Ticket envoyé pour l’époque", timeout=120_000)
+        assert laisse(page) == []
         wait_for(lambda: tickets_of(address) >= 1, timeout=60)
         assert page.evaluate("autoMine") is False
         page.check("input[type=checkbox]")
@@ -152,6 +164,15 @@ def test_wallet_in_the_browser(tmp_path, procs):
         number = json.loads(get(rpc, "/status")[2])["chain_id"]      # le numéro propre à ce réseau d'essai
         assert number != 7342
         assert any(f"Réseau REGAM {number}" in m and "frais maximum" in m for m in dialogs)
+
+        # « Revoir ma clé » : les 16 groupes reviennent à l'écran, toujours hors de portée d'un traducteur
+        page.click("button:text-is('Ma clé')")
+        page.fill("input[type=password]", "mot-de-passe-solide")
+        page.click("text=Afficher pendant une minute")
+        page.wait_for_selector(".seed span")
+        assert "".join(page.locator(".seed span").all_inner_texts()) == seed
+        assert seed in garde(page) and page.get_attribute(".seed", "translate") == "no" and laisse(page) == []
+        assert not any(m in d for d in dialogs for m in MARKS)
 
         # left unused past the limit, the next touch locks instead of renewing (point 15)
         page.evaluate("lastUse = Date.now() - 6 * 60 * 1000")

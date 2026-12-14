@@ -13,6 +13,7 @@ from regam.rsvm.script import compile_script
 from regam.wallet_page import POOL_BUY, POOL_SELL, wallet_page
 
 from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
+from test_traduction import MARKS, laisse
 from test_fiche_pool import IMITATION
 
 playwright = pytest.importorskip("playwright.sync_api")
@@ -133,6 +134,7 @@ def test_buy_and_sell_from_the_sheet_through_the_wallet(tmp_path, procs):
         page.wait_for_selector("#pool-go")
         assert page.input_value("#pool-amount") == "10"
         assert "ATLAS" in page.inner_text("#pool-token") and "Atlas Coin" in page.inner_text("#pool-token")
+        assert laisse(page, "ATLAS", "Atlas Coin", "PoolCadenas") == []          # rien à la merci d'une traduction automatique
         assert "Contrat reconnu : PoolCadenas 1" in page.inner_text("#pool")
         assert "sous cadenas encore 89 jours" in page.inner_text("#pool")
         assert "signale une alerte" in page.inner_text("#pool-alerts")
@@ -188,6 +190,7 @@ def test_buy_and_sell_from_the_sheet_through_the_wallet(tmp_path, procs):
         tokens, coins = held(me), rgc(me)
         page.click("#pool-go")
         result("ok", "Vendu").wait_for(timeout=90_000)
+        assert laisse(page, "ATLAS", "Atlas Coin", "PoolCadenas") == []
         assert "Vendre au pool" in dialogs[-1] and "Je vends 5,5 ATLAS" in dialogs[-1]
         assert held(me) == tokens - 550
         assert back - 10 ** 6 < rgc(me) - coins < back            # ce que le pool a rendu, moins les frais
@@ -241,6 +244,8 @@ def test_buy_and_sell_from_the_sheet_through_the_wallet(tmp_path, procs):
         page.click("#pool-go")
         result("bad", "tu ne détiens que").wait_for()
         assert len(dialogs) == asked_before
+        assert laisse(page, "ATLAS", "Atlas Coin", "PoolCadenas") == []
+        assert not any(m in d for d in dialogs for m in MARKS)    # une question avant signature est du texte nu
 
         # ---- un lien vers un contrat qui imite le pool : rien n'est proposé
         page.goto(url + f"/portefeuille#/pool/{fake}/acheter/{UNIT}")

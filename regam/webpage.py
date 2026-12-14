@@ -7,6 +7,7 @@ Author: Aziz Mernissi.
 """
 
 from .logo import LOGO_DATA_URI
+from .page_text import KEEP_JS
 
 STATUS_PAGE = """<!doctype html>
 <html lang="fr">
@@ -91,16 +92,16 @@ const TO_KINDS = [1, 6, 7, 11, 12, 16, 17], REGAM_KINDS = [1, 2, 3], CONTRACT_KI
 // What a transaction moves, in words: REGAM, units of a token (its own decimals are
 // on its record, not here), or a piece of a collection.
 function moved(tx) {
-  if (REGAM_KINDS.includes(tx.kind)) return amount(tx.amount) + ' RGC';
+  if (REGAM_KINDS.includes(tx.kind)) return rgcText(tx.amount);
   if (CONTRACT_KINDS.includes(tx.kind)) {
     // What goes in with the call. What the contract pays back is in its receipt.
     const parts = [];
-    if (BigInt(tx.amount) > 0n) parts.push(amount(tx.amount) + ' RGC');
-    if (tx.joined_token) parts.push(BigInt(tx.joined_amount).toLocaleString('fr-FR') + ' unités · jeton ' + short(tx.joined_token, 6));
+    if (BigInt(tx.amount) > 0n) parts.push(rgcText(tx.amount));
+    if (tx.joined_token) parts.push(keep(BigInt(tx.joined_amount).toLocaleString('fr-FR')) + ' unités · jeton ' + keep(short(tx.joined_token, 6)));
     return parts.join(' + ') || '—';
   }
-  if (tx.token) return (tx.kind === 9 ? '' : BigInt(tx.amount).toLocaleString('fr-FR') + ' unités · ') + 'jeton ' + short(tx.token, 6);
-  if (tx.collection) return 'collection ' + short(tx.collection, 6) + (tx.piece ? ' · n° ' + tx.piece : '');
+  if (tx.token) return (tx.kind === 9 ? '' : keep(BigInt(tx.amount).toLocaleString('fr-FR')) + ' unités · ') + 'jeton ' + keep(short(tx.token, 6));
+  if (tx.collection) return 'collection ' + keep(short(tx.collection, 6)) + (tx.piece ? ' · n° ' + keep(tx.piece) : '');
   return '—';
 }
 const KEEP = 10;
@@ -114,18 +115,24 @@ function amount(v, decimals) {
   if (frac) text += ',' + frac;
   return text;
 }
+// What a browser's automatic translation must never rewrite: the names and symbols of
+// tokens, the addresses, the identifiers, the amounts. keep() marks them where a text is
+// composed; every text enters the page through put() or write() (regam/page_text.py,
+// docs/TRADUCTION.md).
+__KEEP_JS__
+function rgcText(v, decimals) { return keep(amount(v, decimals) + ' RGC'); }   // an amount with its unit: one piece
 function el(tag, text, cls) {
   const e = document.createElement(tag);
-  if (text !== undefined && text !== null) e.textContent = text;
+  put(e, text);
   if (cls) e.className = cls;
   return e;
 }
 function link(href, text, cls) { const a = el('a', text, cls); a.href = href; return a; }
 function short(s, n) { return s.length > 2 * n + 1 ? s.slice(0, n) + '…' + s.slice(-n) : s; }
-function addrLink(a) { return link('#/adresse/' + a, short(a, 10), 'mono'); }
+function addrLink(a) { return link('#/adresse/' + a, keep(short(a, 10)), 'mono'); }
 function td(row, content, cls) {
   const c = el('td', null, cls);
-  if (content instanceof Node) c.appendChild(content); else c.textContent = content;
+  put(c, content);
   row.appendChild(c);
 }
 function table(heads) {
@@ -140,13 +147,13 @@ function facts(pairs) {
   for (const [k, v] of pairs) {
     dl.appendChild(el('dt', k));
     const dd = el('dd');
-    if (v instanceof Node) dd.appendChild(v); else dd.textContent = v;
+    put(dd, v);
     dl.appendChild(dd);
   }
   return dl;
 }
 function setPill(text, ok) {
-  $('pill').textContent = text;
+  write($('pill'), text);
   $('pill').className = ok ? 'pill' : 'pill bad';
 }
 async function getJSON(path) {
@@ -210,35 +217,35 @@ function homeView() {
 function drawHome() {
   if (route !== '' || !status) return;
   const st = status;
-  $('height').textContent = st.height.toLocaleString('fr-FR');
-  $('validators').textContent = st.validators + ' · ' + st.votes + ' voix' +
-    (st.excluded ? ' · ' + st.excluded + ' écarté' + (st.excluded > 1 ? 's' : '') : '');
-  $('peers').textContent = st.peers;
-  $('epoch').textContent = st.epoch + ' · bloc ' + st.epoch_block + '/' + st.epoch_blocks;
-  $('tickets').textContent = st.tickets;
-  $('reward').textContent = amount(st.block_reward, 4);
-  $('pool').textContent = amount(st.ticket_pool, 2);
-  $('supply').textContent = amount(st.total_supply, 0);
-  $('minted').textContent = amount(st.minted, 2);
-  $('burned').textContent = amount(st.burned, 4);
+  write($('height'), keep(st.height.toLocaleString('fr-FR')));
+  write($('validators'), keep(st.validators) + ' · ' + keep(st.votes) + ' voix' +
+    (st.excluded ? ' · ' + keep(st.excluded) + ' écarté' + (st.excluded > 1 ? 's' : '') : ''));
+  write($('peers'), keep(st.peers));
+  write($('epoch'), keep(st.epoch) + ' · bloc ' + keep(st.epoch_block + '/' + st.epoch_blocks));
+  write($('tickets'), keep(st.tickets));
+  write($('reward'), keep(amount(st.block_reward, 4)));
+  write($('pool'), keep(amount(st.ticket_pool, 2)));
+  write($('supply'), keep(amount(st.total_supply, 0)));
+  write($('minted'), keep(amount(st.minted, 2)));
+  write($('burned'), keep(amount(st.burned, 4)));
   const age = lastStamp ? Math.max(0, Math.round((Date.now() - lastStamp) / 1000)) : null;
-  $('last').textContent = age === null ? '' : 'Dernier bloc il y a ' + age + ' s';
+  write($('last'), age === null ? '' : 'Dernier bloc il y a ' + age + ' s');
   const body = $('blocks'); body.textContent = '';
   for (const h of [...blocks.keys()].sort((a, b) => b - a).slice(0, KEEP)) {
     const b = blocks.get(h), row = el('tr');
-    td(row, link('#/bloc/' + b.height, '#' + b.height.toLocaleString('fr-FR')));
-    td(row, new Date(b.timestamp_ms).toLocaleTimeString('fr-FR'));
-    td(row, String(b.txs.length - b.tickets));
-    td(row, String(b.tickets));
-    td(row, String(b.signers.length));
-    td(row, String(b.commit_round));
-    td(row, b.hash.slice(0, 16) + '…', 'mono muted');
+    td(row, link('#/bloc/' + b.height, keep('#' + b.height.toLocaleString('fr-FR'))));
+    td(row, keep(new Date(b.timestamp_ms).toLocaleTimeString('fr-FR')));
+    td(row, keep(b.txs.length - b.tickets));
+    td(row, keep(b.tickets));
+    td(row, keep(b.signers.length));
+    td(row, keep(b.commit_round));
+    td(row, keep(b.hash.slice(0, 16) + '…'), 'mono muted');
     body.appendChild(row);
   }
   const vb = $('committee'); vb.textContent = '';
   for (const m of (validators ? validators.validators : [])) {
     const row = el('tr');
-    td(row, addrLink(m.address)); td(row, amount(m.deposit, 2)); td(row, String(m.votes));
+    td(row, addrLink(m.address)); td(row, keep(amount(m.deposit, 2))); td(row, keep(m.votes));
     vb.appendChild(row);
   }
 }
@@ -246,7 +253,7 @@ function drawHome() {
 // ------------------------------------------------------------------ block page
 async function blockView(h) {
   const v = $('view'); v.textContent = '';
-  v.appendChild(el('h2', 'Bloc #' + h.toLocaleString('fr-FR')));
+  v.appendChild(el('h2', 'Bloc ' + keep('#' + h.toLocaleString('fr-FR'))));
   let b;
   try { b = await getBlock(h); } catch (e) {
     v.appendChild(el('div', 'Bloc introuvable : ' + e.message, 'msg')); return;
@@ -259,16 +266,16 @@ async function blockView(h) {
   }
   v.appendChild(nav);
   v.appendChild(facts([
-    ['Hauteur', b.height.toLocaleString('fr-FR')],
-    ['Heure', new Date(b.timestamp_ms).toLocaleString('fr-FR')],
-    ['Hash', el('span', b.hash, 'mono')],
-    ['Bloc parent', b.height > 1 ? link('#/bloc/' + (b.height - 1), b.parent_hash, 'mono')
-                                 : el('span', b.parent_hash, 'mono')],
+    ['Hauteur', keep(b.height.toLocaleString('fr-FR'))],
+    ['Heure', keep(new Date(b.timestamp_ms).toLocaleString('fr-FR'))],
+    ['Hash', el('span', keep(b.hash), 'mono')],
+    ['Bloc parent', b.height > 1 ? link('#/bloc/' + (b.height - 1), keep(b.parent_hash), 'mono')
+                                 : el('span', keep(b.parent_hash), 'mono')],
     ['Proposé par', addrLink(b.proposer)],
-    ['Racine d\\u2019état', el('span', b.state_root, 'mono')],
-    ['Frais de base', amount(b.base_fee) + ' RGC'],
-    ['Tour de vote', String(b.commit_round)],
-    ['Signatures', String(b.signers.length)],
+    ['Racine d\\u2019état', el('span', keep(b.state_root), 'mono')],
+    ['Frais de base', rgcText(b.base_fee)],
+    ['Tour de vote', keep(b.commit_round)],
+    ['Signatures', keep(b.signers.length)],
   ]));
   v.appendChild(el('h2', 'Transactions (' + b.txs.length + ')'));
   if (!b.txs.length) v.appendChild(el('div', 'Aucune transaction dans ce bloc.', 'msg'));
@@ -280,7 +287,7 @@ async function blockView(h) {
       td(row, addrLink(tx.from));
       td(row, TO_KINDS.includes(tx.kind) ? addrLink(tx.to) : '—');
       td(row, moved(tx));
-      td(row, short(tx.hash, 8), 'mono muted');
+      td(row, keep(short(tx.hash, 8)), 'mono muted');
       body.appendChild(row);
     }
     v.appendChild(wrap);
@@ -295,24 +302,24 @@ async function blockView(h) {
 async function addressView(addr) {
   const v = $('view'); v.textContent = '';
   v.appendChild(el('h2', 'Adresse'));
-  v.appendChild(el('p', addr, 'mono'));
+  v.appendChild(el('p', keep(addr), 'mono'));
   let a;
   try { a = await getJSON('/account/' + encodeURIComponent(addr)); } catch (e) {
     v.appendChild(el('div', 'Adresse invalide : ' + e.message, 'msg')); return;
   }
   if (route !== 'adresse/' + addr) return;
   const pairs = [
-    ['Solde', amount(a.balance) + ' RGC'],
-    ['Disponible', amount(a.spendable) + ' RGC'],
-    ['Bloqué (déblocage progressif)', amount(a.locked) + ' RGC'],
-    ['Dépôt (mise en jeu)', amount(a.deposit) + ' RGC'],
-    ['Au comité', a.in_committee ? 'oui · ' + a.votes + ' voix' : 'non'],
+    ['Solde', rgcText(a.balance)],
+    ['Disponible', rgcText(a.spendable)],
+    ['Bloqué (déblocage progressif)', rgcText(a.locked)],
+    ['Dépôt (mise en jeu)', rgcText(a.deposit)],
+    ['Au comité', a.in_committee ? 'oui · ' + keep(a.votes) + ' voix' : 'non'],
     ['Ticket de minage cette époque', a.has_ticket ? 'oui' : 'non'],
-    ['Transactions envoyées', String(a.nonce)],
+    ['Transactions envoyées', keep(a.nonce)],
   ];
   for (const u of a.unbonding) {
-    pairs.push(['Retrait en attente', amount(u.amount) + ' RGC, rendu au bloc ' +
-                Number(u.release_height).toLocaleString('fr-FR')]);
+    pairs.push(['Retrait en attente', rgcText(u.amount) + ', rendu au bloc ' +
+                keep(Number(u.release_height).toLocaleString('fr-FR'))]);
   }
   if (a.excluded_until_epoch) pairs.push(['Écarté du comité', 'jusqu\\u2019à l\\u2019époque ' + a.excluded_until_epoch]);
   if (a.jailed) pairs.push(['Sanction', 'dépôt confisqué (double vote)']);
@@ -325,8 +332,8 @@ async function addressView(addr) {
   const [wrap, body] = table(['Bloc', 'Heure', 'Type', 'De', 'Vers', 'Montant']);
   for (const t of hist.txs) {
     const row = el('tr');
-    td(row, link('#/bloc/' + t.height, '#' + t.height.toLocaleString('fr-FR')));
-    td(row, new Date(t.timestamp_ms).toLocaleString('fr-FR'));
+    td(row, link('#/bloc/' + t.height, keep('#' + t.height.toLocaleString('fr-FR'))));
+    td(row, keep(new Date(t.timestamp_ms).toLocaleString('fr-FR')));
     td(row, KINDS[t.kind] || ('type ' + t.kind));
     td(row, t.from === addr ? 'cette adresse' : addrLink(t.from));
     td(row, !t.to ? '—' : t.to === addr ? 'cette adresse' : addrLink(t.to));
@@ -357,10 +364,10 @@ window.addEventListener('hashchange', show);
 async function tick() {
   try {
     status = await getJSON('/status');
-    $('net').textContent = '— Explorateur · réseau ' + status.chain_id;
+    write($('net'), '— Explorateur · réseau ' + keep(status.chain_id));
     $('pools').hidden = !status.contracts;      // pools need contracts: no link where there are none
-    $('footer').textContent = 'Réseau ' + status.chain_id + ' · shard ' + (status.shard + 1) +
-      ' sur ' + status.shards + ' · genèse ' + status.genesis_hash;
+    write($('footer'), 'Réseau ' + keep(status.chain_id) + ' · shard ' + (status.shard + 1) +
+      ' sur ' + status.shards + ' · genèse ' + keep(status.genesis_hash));
     const wanted = [];
     for (let h = status.height; h > Math.max(0, status.height - KEEP); h--) if (!blocks.has(h)) wanted.push(h);
     // A block that fails to load is fetched again at the next second.
@@ -388,4 +395,4 @@ setInterval(tick, 1000);
 </script>
 </body>
 </html>
-""".replace("__LOGO__", LOGO_DATA_URI)
+""".replace("__LOGO__", LOGO_DATA_URI).replace("__KEEP_JS__", KEEP_JS.strip())

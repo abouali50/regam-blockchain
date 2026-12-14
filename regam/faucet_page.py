@@ -8,6 +8,7 @@ de parler à un autre site que celui qui l'a servie.
 Auteur : Aziz Mernissi
 """
 from .logo import LOGO_DATA_URI
+from .page_text import KEEP_JS
 
 FAUCET_HEADERS = (
     "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; "
@@ -34,7 +35,7 @@ function tapSaid(status, data, gift) {
     case 'client': return 'Tu as déjà reçu plusieurs dons aujourd’hui depuis cette connexion Internet.' + back;
     case 'day': return 'Le robinet a tout donné pour aujourd’hui.' + back;
     case 'busy': return 'Le robinet est très demandé en ce moment. Réessaie dans quelques secondes.';
-    case 'enough': return 'Cette adresse a déjà ' + gift + ' RGC ou plus : le robinet garde ses pièces pour les adresses vides.';
+    case 'enough': return 'Cette adresse a déjà ' + keep(gift + ' RGC') + ' ou plus : le robinet garde ses pièces pour les adresses vides.';
     case 'empty': return 'Le robinet est vide pour l’instant. Reviens plus tard.';
     case 'self': return 'Cette adresse est celle du robinet lui-même.';
     case 'origin': return 'Cette demande vient d’une autre page : le robinet ne répond qu’à sa propre page.';
@@ -168,11 +169,16 @@ const UNIT = 1000000000n, REFRESH = 30000, ARRIVAL_TRIES = 30, ARRIVAL_EVERY = 2
 const $ = id => document.getElementById(id);
 let gift = 0n, busy = false, watching = 0;
 
+// What a browser's automatic translation must never rewrite: the names and symbols of
+// tokens, the addresses, the identifiers, the amounts. keep() marks them where a text is
+// composed; every text enters the page through put() or write() (regam/page_text.py,
+// docs/TRADUCTION.md).
+__KEEP_JS__
 // Everything goes into the page as text: `el` never reads HTML.
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) { if (k === 'class') e.className = v; else e.setAttribute(k, v); }
-  for (const k of kids) if (k !== null && k !== undefined && k !== '') e.append(k);
+  for (const [k, v] of Object.entries(attrs || {})) { if (k === 'class') e.className = v; else e.setAttribute(k, typeof v === 'string' ? plain(v) : v); }
+  put(e, ...kids);
   return e;
 }
 // An amount in the smallest unit, as coins: whole when it is whole, at most 4 decimals.
@@ -191,12 +197,12 @@ async function tank() {
     const t = await r.json();
     gift = BigInt(t.amount);
     const g = coins(gift), left = Math.max(Number(t.left_today), 0), day = Math.max(Number(t.per_day), 1);
-    $('gift').textContent = g;
-    if (!busy) $('go').textContent = 'Recevoir ' + g + ' RGC d’essai';
-    $('rule-client').textContent = t.per_client > 1
+    write($('gift'), keep(g));
+    if (!busy) write($('go'), 'Recevoir ' + keep(g + ' RGC') + ' d’essai');
+    write($('rule-client'), t.per_client > 1
       ? t.per_client + ' dons par jour au plus depuis la même connexion Internet.'
-      : 'Un seul don par jour depuis la même connexion Internet.';
-    $('rule-enough').textContent = 'Rien pour une adresse qui a déjà ' + g + ' RGC ou plus.';
+      : 'Un seul don par jour depuis la même connexion Internet.');
+    write($('rule-enough'), 'Rien pour une adresse qui a déjà ' + keep(g + ' RGC') + ' ou plus.');
     const dry = left === 0;            // the node counts both the quota of the day and the reserve
     $('left').replaceChildren(dry ? 'Le robinet n’a plus rien à donner pour l’instant.'
       : el('span', {}, 'Il reste ', el('b', {}, left.toLocaleString('fr-FR')), left > 1 ? ' dons sur ' : ' don sur ',
@@ -204,7 +210,7 @@ async function tank() {
     $('tank').className = 'tank' + (dry ? ' dry' : '');
     $('tank').firstChild.style.width = (dry ? 0 : Math.max(left / day * 100, 3)) + '%';
     // whole coins: what is left of the fees of past gifts is of no use to a reader
-    $('reserve').textContent = 'Réserve du robinet : ' + (BigInt(t.balance) / UNIT).toLocaleString('fr-FR') + ' RGC d’essai.';
+    write($('reserve'), 'Réserve du robinet : ' + keep((BigInt(t.balance) / UNIT).toLocaleString('fr-FR') + ' RGC') + ' d’essai.');
     $('today').hidden = false;
   } catch (e) { $('today').hidden = true; }
 }
@@ -216,7 +222,7 @@ async function arrival(address, turn) {
       const r = await fetch('/account/' + address, {cache: 'no-store'});
       const a = await r.json();
       if (r.ok && BigInt(a.balance) >= gift && turn === watching) {
-        say('ok', 'Arrivés : ton adresse a maintenant ' + coins(a.balance) + ' RGC d’essai.',
+        say('ok', 'Arrivés : ton adresse a maintenant ' + keep(coins(a.balance) + ' RGC') + ' d’essai.',
             el('p', {class: 'next'}, el('a', {href: '/portefeuille', id: 'to-wallet'}, 'Ouvrir mon portefeuille'),
                el('a', {href: '/pools', id: 'to-pools'}, 'Voir les pools')));
         tank();
@@ -238,7 +244,7 @@ $('ask').addEventListener('submit', async e => {
   busy = false; $('go').disabled = false;
   if (turn !== watching) return;
   if (a.status === 200) {
-    say('wait', 'C’est parti : ' + coins(a.data.amount) + ' RGC d’essai vont vers ton adresse. Ils arrivent en quelques secondes…');
+    say('wait', 'C’est parti : ' + keep(coins(a.data.amount) + ' RGC') + ' d’essai vont vers ton adresse. Ils arrivent en quelques secondes…');
     tank();
     arrival(address, turn);
   } else say('no', tapSaid(a.status, a.data, coins(gift)));
@@ -254,4 +260,4 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) tank
 </script>
 </body>
 </html>
-""".replace("__LOGO__", LOGO_DATA_URI).replace("__TAP_JS__", TAP_JS.strip())
+""".replace("__LOGO__", LOGO_DATA_URI).replace("__KEEP_JS__", KEEP_JS.strip()).replace("__TAP_JS__", TAP_JS.strip())
