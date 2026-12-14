@@ -131,15 +131,47 @@ def test_the_pool_page_shows_what_the_chain_says(tmp_path, procs):
         assert page.locator("#view img").count() == 0 and not dialogs
         assert page.get_attribute(".list .item", "data-address") == pool
         # la ligne entière mène à la fiche ; le logo ramène à la liste
-        page.click(".list .item")
+        page.click(".list .item b")
         page.wait_for_selector(".lock h2")
         assert page.url.endswith("#/" + pool)
         page.click(".brand")
         page.wait_for_selector(".list .item")
+        # un bouton le dit, sur chaque ligne : sous le doigt, rien d'autre ne montre qu'une ligne se touche
+        see = page.locator(".list .item .see")
+        assert see.count() == 1 and see.inner_text() == "Voir la fiche" and see.is_visible()
+        assert row.rstrip().endswith("Voir la fiche")
+        # il fait partie du lien de la ligne (un seul lien, qui porte ses mots), et il a la forme d'un bouton
+        assert page.evaluate("document.querySelector('.list .item .see').closest('a').dataset.address") == pool
+        assert page.locator(".list .item a, .list a.item a").count() == 0
+        shape = page.evaluate("""() => { const c = getComputedStyle(document.querySelector('.list .item .see'));
+            return [c.backgroundColor !== 'rgba(0, 0, 0, 0)', parseFloat(c.borderRadius) >= 8, parseInt(c.fontWeight) >= 600]; }""")
+        assert shape == [True, True, True]
+        # sur un écran large : sous le verdict, dans sa colonne, sans élargir la ligne
+        box = lambda sel: page.locator(sel).bounding_box()             # noqa: E731
+        line, chk, btn = box(".list .item"), box(".list .item .chk"), box(".list .item .see")
+        assert abs(btn["x"] - chk["x"]) < 2 and btn["y"] >= chk["y"] + chk["height"]
+        assert btn["x"] + btn["width"] <= line["x"] + line["width"] + 1
+        see.click()
+        page.wait_for_selector(".lock h2")
+        assert page.url.endswith("#/" + pool)
+        page.click(".brand")
+        page.wait_for_selector(".list .item")
+        # sur un téléphone : toute la largeur de la ligne, assez haut pour un doigt, et rien ne déborde
+        phone = browser.new_context(locale="fr-FR", viewport={"width": 360, "height": 740}, has_touch=True).new_page()
+        phone.goto(url + "/pools")
+        phone.wait_for_selector(".list .item .see")
+        line, btn = phone.locator(".list .item").bounding_box(), phone.locator(".list .item .see").bounding_box()
+        assert btn["width"] >= 0.9 * line["width"] - 20 and btn["height"] >= 44
+        assert btn["y"] > phone.locator(".list .item .chk").bounding_box()["y"]        # sous le reste de la ligne
+        assert phone.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        phone.tap(".list .item .see")
+        phone.wait_for_selector(".lock h2")
+        assert phone.url.endswith("#/" + pool)
+        phone.close()
 
         # la fiche du pool, par son adresse collée dans le champ
         page.fill("#q", pool)
-        page.click("text=Voir la fiche")
+        page.click("#find button")                    # le bouton du champ, « Voir la fiche » lui aussi
         page.wait_for_selector(".lock h2")
         assert page.url.endswith("#/" + pool)
         who = page.inner_text(".who")

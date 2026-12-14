@@ -172,12 +172,22 @@ dd .with { display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .item .chk .mark { width:24px; height:24px; font-size:13px; margin:0; }
 .item.danger .when.bad, .item.danger .chk { color:var(--danger); }
 .item.warn .chk { color:var(--warn); }
+/* The whole line leads to the sheet, and a button says so: under a finger nothing shows
+   that a line can be touched. On a wide screen it sits under the verdict, in its column. */
+.item > span:nth-child(-n+3) { grid-row:1 / span 2; }
+.item .chk { grid-column:4; grid-row:1; }
+.item .see { grid-column:4; grid-row:2; justify-self:start; padding:6px 12px; border-radius:9px;
+             background:var(--violet-soft); color:var(--violet); font-size:14px; font-weight:600; white-space:nowrap; }
+.item:hover .see, .item:focus-visible .see { background:var(--violet); color:var(--bg); }
 .more { margin-top:16px; }
 .count { font-size:15px; color:var(--muted); margin:0; }
 @media (max-width:560px) {
   body { font-size:16px; } h1 { font-size:28px; } .lock { padding:20px 16px 16px; } .lock h2 { font-size:22px; }
   dl { grid-template-columns:1fr; gap:2px 0; } dd { margin-bottom:10px; } .row { flex-wrap:wrap; }
   .item { grid-template-columns:1fr 1fr; }
+  .item > span:nth-child(-n+3), .item .chk { grid-row:auto; grid-column:auto; }
+  .item .see { grid-column:1 / -1; grid-row:auto; justify-self:stretch; text-align:center; margin-top:8px;
+               padding:12px 14px; border-radius:10px; font-size:16px; }
 }
 </style>
 </head>
@@ -594,7 +604,8 @@ function listLine(p) {
     el('span', {}, mini, el('span', {class: 'when' + (bad ? ' bad' : '')}, when)),
     el('span', {class: 'liq'}, p.state === 'open' ? rgcShort(p.rgc) : '',
        p.state === 'open' ? el('span', {class: 'sub'}, 'de liquidité') : ''),
-    el('span', {class: 'chk'}, said ? el('span', {class: 'mark', 'aria-hidden': 'true'}, MARKS[level]) : '', said)));
+    el('span', {class: 'chk'}, said ? el('span', {class: 'mark', 'aria-hidden': 'true'}, MARKS[level]) : '', said),
+    el('span', {class: 'see'}, 'Voir la fiche')));
 }
 async function home() {
   let contracts = true, creating = false, tap = false;
