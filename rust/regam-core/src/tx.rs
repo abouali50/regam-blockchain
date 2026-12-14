@@ -2,7 +2,7 @@
 //! The rules of each kind (check_static, apply_tx) come with the state, step 4.
 
 use crate::codec::{CodecError, Reader, Writer};
-use crate::crypto::{self, Address, Hash, ADDR_LEN, PUB_LEN, SIG_LEN};
+use crate::crypto::{self, Address, Hash, KeyPair, ADDR_LEN, PUB_LEN, SIG_LEN, ZERO_ADDR};
 
 pub const TRANSFER: u8 = 1;
 pub const STAKE: u8 = 2;
@@ -42,6 +42,29 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    /// A miner's ticket for `epoch` (transaction.ticket in Python). `proof` is the
+    /// whole proof: the nonce (version 1), or the Equihash proof followed by the
+    /// beacon part (version 2). `candidate`: the miner sits on the committee if drawn.
+    pub fn ticket(kp: &KeyPair, epoch: u64, proof: &[u8], nonce: u64, fee: u64, chain_id: u32, candidate: bool) -> Self {
+        let mut payload = epoch.to_be_bytes().to_vec();
+        payload.extend_from_slice(proof);
+        payload.push(candidate as u8);
+        let mut tx = Self {
+            chain_id,
+            kind: TICKET,
+            sender_pub: kp.public.clone(),
+            nonce,
+            to: ZERO_ADDR,
+            amount: 0,
+            fee,
+            payload_type: 0, // public
+            payload,
+            signature: Vec::new(),
+        };
+        tx.signature = kp.sign(&tx.hash());
+        tx
+    }
+
     /// What is hashed and signed: every field but the signature.
     pub fn signing_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();

@@ -55,6 +55,16 @@ impl Ledger {
         Ok(())
     }
 
+    /// A block the consensus of this node just made final: the chain and the queue
+    /// already have it, it joins the recent blocks.
+    pub fn keep(&mut self, block: Block, commit: Commit) {
+        let receipts_root = receipts_root(&self.chain.state.receipts_rsvm);
+        self.blocks.insert(block.header.height, Kept { block, commit, receipts_root });
+        while self.blocks.len() > BLOCKS_KEPT {
+            self.blocks.pop_first();
+        }
+    }
+
     /// A transaction heard from the network: taken if the queue accepts it.
     pub fn hear(&mut self, raw: &[u8]) -> bool {
         Transaction::decode(raw).is_ok_and(|tx| self.mempool.add(&self.chain, tx).is_ok())

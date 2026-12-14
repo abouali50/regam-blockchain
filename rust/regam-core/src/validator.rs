@@ -76,6 +76,28 @@ impl Signer for KeyPair {
 /// A step of the consensus: height, round, and proposal, prevote or precommit.
 type Step = (u64, u32, u8);
 
+/// The highest block for which the signing file at `path` holds a signature or a
+/// lock; None when there is no file. A node that comes back with its chain behind
+/// that block must not sign before it is there again: it would sign with part of
+/// its memory out of reach. A file that cannot be read is an error, never "nothing".
+pub fn signed_up_to(path: &str) -> Result<Option<u64>, String> {
+    if !std::path::Path::new(path).exists() {
+        return Ok(None);
+    }
+    let unreadable = |what: &str| format!("signing state {path}: {what}");
+    let text = std::fs::read_to_string(path).map_err(|e| unreadable(&e.to_string()))?;
+    let data: serde_json::Value = serde_json::from_str(&text).map_err(|e| unreadable(&e.to_string()))?;
+    let mut top = 0;
+    for entry in data["signed"].as_array().ok_or_else(|| unreadable("no list of signed votes"))? {
+        top = top.max(entry[0].as_u64().ok_or_else(|| unreadable("a signed vote that cannot be read"))?);
+    }
+    let saved_at = data["height"].as_u64().ok_or_else(|| unreadable("no height"))?;
+    if data["locked_hash"].as_str().is_some_and(|text| !text.is_empty()) {
+        top = top.max(saved_at);
+    }
+    Ok(Some(top))
+}
+
 pub struct Validator {
     /// None: a node that follows without ever signing.
     kp: Option<Box<dyn Signer>>,
