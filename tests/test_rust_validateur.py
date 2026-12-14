@@ -545,6 +545,39 @@ def test_the_rust_node_cuts_off_a_peer_that_forges_a_vote(noeud, tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("refused", ["sign_state.json.tmp", "sign_state.json.block.tmp"])
+def test_a_chain_that_needs_the_rust_vote_starts_again_when_its_disk_is_back(noeud, tmp_path, refused):
+    """Four seats, two Python validators and the Rust one: every vote is needed. The disk
+    of the Rust validator refuses what it signs (its signing state, or only the block it
+    attaches to): the chain waits. The disk comes back: the Rust validator gives the vote
+    it owed, and the chain starts again without anyone restarting it."""
+    async def scenario():
+        genesis, vkeys, _ = make_genesis(4, PARAMS)
+        nodes = await launch_watched(genesis, vkeys[:2])
+        rust = None
+        try:
+            rust = await start_rust(noeud, tmp_path, genesis, vkeys[3], nodes)
+            await wait_until(lambda: min(heights(nodes)) >= 20, timeout=40)
+            blocker = os.path.join(str(tmp_path), "rust", refused)
+            os.mkdir(blocker)                # a folder sits where the file is written before it takes its place
+            await rust.until("ALERTE : l'état de signature ne s'écrit pas sur le disque")
+            await asyncio.sleep(0.6)
+            stopped = max(heights(nodes))
+            await asyncio.sleep(1.5)
+            assert max(heights(nodes)) == stopped, "un bloc est final sans que le vote ait pu être écrit"
+            os.rmdir(blocker)
+            await wait_until(lambda: min(heights(nodes)) >= stopped + 20, timeout=40)
+            await rust.until("l'état de signature s'écrit de nouveau")
+            assert rust.proc.returncode is None and len(rust.said("vote actif")) == 1     # never restarted
+            for block, commit in certificates(nodes[0], since=stopped + 2):
+                assert vkeys[3].address in {v.validator for v in commit.votes}, block.header.height
+            never_signed_twice(nodes, vkeys[3])
+        finally:
+            await stop_all(nodes, *([rust] if rust else []))
+
+    asyncio.run(scenario())
+
+
 def test_the_rust_node_takes_no_block_without_its_certificate(noeud, tmp_path):
     """A Rust node behind asks a peer for blocks. A block whose certificate lacks votes is
     refused and that peer is cut off; the same blocks with their certificates are taken."""

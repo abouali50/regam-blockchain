@@ -8,9 +8,10 @@ tours (ConsensusDriver), ses délais, et les messages voyagent avec un retard ti
 Le réseau est malmené : un proposeur coupé du réseau, le témoin isolé pendant que les
 autres avancent, des messages lents, des engagements perdus, une proposition qui n'arrive
 jamais au témoin, une horloge en avance, un double vote, des redémarrages au milieu d'un
-tour. Dans trois autres chaînes le témoin est seul, et une main lui écrit chaque proposition
+tour. Dans quatre autres chaînes le témoin est seul, et une main lui écrit chaque proposition
 et chaque vote : la mémoire des blocs gardés remplie jusqu'à son plafond, des voix inégales
-aux bornes exactes d'un tiers et d'un quorum, un témoin sans siège.
+aux bornes exactes d'un tiers et d'un quorum, un témoin sans siège, un disque qui refuse ce
+que le témoin signe puis le reprend (le vote décidé part alors, redemandé à chaque période).
 
 Python tire un aléa à chaque signature : une même graine ne redonne pas deux fois le même
 réseau. Le jeu écrit pour le dépôt (graine 7342) doit contenir chacun des cas de la liste
@@ -48,7 +49,8 @@ from vecteurs_vote import b64, digest                                  # noqa: E
 
 from regam import UNIT, Node, Params, mempool                          # noqa: E402
 from regam import driver as driver_mod                                 # noqa: E402
-from regam.block import NIL, PRECOMMIT, PREVOTE, Block, Commit, Proposal, Vote, proposal_hash  # noqa: E402
+from regam.block import (NIL, PRECOMMIT, PREVOTE, PROPOSAL, Block, Commit, Proposal, Vote,  # noqa: E402
+                         proposal_hash)
 from regam.chain import BlockError, CertificateError                   # noqa: E402
 from regam.codec import Reader                                         # noqa: E402
 from regam.consensus import make_vote, select_proposer                 # noqa: E402
@@ -200,7 +202,7 @@ class Witness:
                 [[self.vote(e.vote_a), self.vote(e.vote_b)] for e in n.evidence.values()],
                 len(n.seen), len(n.mempool),
                 digest(c._pending_raw) if c._pending_raw else "",
-                text, kept]
+                text, kept, d._polka is not None]
 
     # ---------------------------------------------------------------- events
     def begin(self):
@@ -392,6 +394,11 @@ class Net:
         if i in self.down:
             return
         d, self.acting = self.drivers[i], i
+        if i == 0:
+            self.w.begin()
+        d.retry()                              # a vote the disk refused to record: asked again
+        if i == 0:
+            self.w.end("retry")
         if self.now - d.last_commit > self.t.block_interval + self.t.gossip:
             if i == 0:
                 self.w.begin()
@@ -775,6 +782,26 @@ class Hand:
         self.net.inject(0, MSG_VOTE, v.encode())
         self.step()
         return v, self.told(before, "vote")
+
+    def disk(self, sign=True, block=True):
+        """The disk of the witness takes (True) or refuses (False) its signing state, and the
+        block it attaches to: a folder sits where the file is written before it takes its
+        place. Noted as a line, so that Rust does the same to its own files at the same place."""
+        for takes, tmp in ((sign, self.w.path + ".tmp"), (block, self.w.path + ".block.tmp")):
+            if takes and os.path.isdir(tmp):
+                os.rmdir(tmp)
+            elif not takes and not os.path.isdir(tmp):
+                os.mkdir(tmp)
+        self.w.begin()
+        self.w.end("disk", [sign, block])
+
+    def retry(self):
+        """Ask again, as the node does at every period. What left the witness, as vote numbers."""
+        self.net.acting = 0
+        self.w.begin()
+        self.d.retry()
+        self.w.end("retry")
+        return [o[1] for o in self.w.events[-1][-3] if o[0] == "V"]
 
     def follow(self, pause=0.0):
         """The witness made a block final: the place where blocks are composed takes it too.
@@ -1180,6 +1207,189 @@ def spectator(name, rng, params, folder, timing):
     return hand.finish()
 
 
+def disk(name, rng, params, folder, timing):
+    """The disk of the witness refuses to keep what it signs, then takes it again: the vote
+    it had decided, and could not give, leaves when it is asked again. Never another one."""
+    hand = Hand(name, rng, params, folder, timing, (10, 10, 10, 10))
+    net, w, vals, count = hand.net, hand.w, hand.vals, hand.w.counts
+    propose, votes, body = hand.propose, hand.votes, hand.body
+    pause = 0.9 * timing.block_interval
+    number = lambda v: w.votes[v.encode()]                           # noqa: E731
+
+    def mine(round_, kind):
+        """The vote of the witness for this step, as the driver holds it."""
+        table = hand.d.prevotes if kind == PREVOTE else hand.d.precommits
+        return table.get(round_, {}).get(hand.W.address)
+
+    def quiet_block():
+        """A block as usual: proposed (by the witness if it is its turn), voted by all, final."""
+        d, r = hand.d, hand.d.round
+        hand.step(0.2 * timing.block_interval)
+        if r in d.proposals:
+            block = d.proposals[r].block
+        else:
+            block = body()
+            assert propose(r, block)
+        votes(vals[:2], r, PREVOTE, block.hash)
+        votes(vals[:2], r, PRECOMMIT, block.hash)
+        assert hand.W.chain.height == block.header.height
+        hand.follow(pause=pause)
+
+    def turn_of(witness):
+        """Go to a block whose first round is proposed by the witness, or by another validator."""
+        while (hand.boss(0).address == hand.W.address) != witness:
+            quiet_block()
+        assert hand.d.round == 0 and hand.d.step == driver_mod.S_PROPOSE
+
+    def final(block):
+        """The three other validators commit to the block at a round further on: it is final."""
+        votes(vals, hand.d.round + 3, PRECOMMIT, block.hash)
+        assert hand.W.chain.height == block.header.height
+        hand.follow(pause=pause)
+
+    quiet_block()
+    # --- the vote for a block: decided while the disk refuses, it leaves when the disk is back
+    turn_of(False)
+    W, d = hand.W, hand.d
+    hand.disk(sign=False, block=False)
+    block = body()
+    assert propose(0, block) and d.step == driver_mod.S_PREVOTE and mine(0, PREVOTE) is None
+    assert W.signed[(hand.height, 0, PREVOTE)] == block.hash and W.storage_error
+    assert hand.retry() == [] and hand.retry() == []                 # the disk still refuses
+    hand.disk()
+    given = hand.retry()
+    assert given == [number(mine(0, PREVOTE))] and mine(0, PREVOTE).block_hash == block.hash
+    assert hand.retry() == [] and W.storage_error is None            # given once
+    count["disque : le vote pour un bloc part au retour du disque"] += 1
+    votes(vals[:2], 0, PREVOTE, block.hash)                          # the quorum: it attaches and commits as usual
+    assert mine(0, PRECOMMIT).block_hash == block.hash
+    votes(vals[:2], 0, PRECOMMIT, block.hash)
+    assert W.chain.height == block.header.height
+    hand.follow(pause=pause)
+
+    # --- the vote for no block, and with it the quorum: its commitment leaves in the same breath
+    turn_of(False)
+    hand.disk(sign=False, block=False)
+    hand.step(0.1 * timing.block_interval + timing.propose + 0.05)   # no proposal: its delay rings
+    assert d.step == driver_mod.S_PREVOTE and mine(0, PREVOTE) is None
+    votes(vals[:2], 0, PREVOTE, NIL)
+    assert d.step == driver_mod.S_PREVOTE                            # two votes of four: no quorum without its own
+    hand.disk()
+    given = hand.retry()
+    assert given == [number(mine(0, PREVOTE)), number(mine(0, PRECOMMIT))]
+    assert mine(0, PREVOTE).block_hash == NIL and mine(0, PRECOMMIT).block_hash == NIL
+    count["disque : le vote dû apporte le quorum"] += 1
+    votes(vals[:2], 0, PRECOMMIT, NIL)
+    hand.step(timing.precommit + 0.05)
+    assert d.round == 1
+    quiet_block()
+
+    # --- the commitment for no block
+    turn_of(False)
+    hand.step(0.1 * timing.block_interval + timing.propose + 0.05)
+    assert mine(0, PREVOTE).block_hash == NIL
+    hand.disk(sign=False, block=False)
+    votes(vals[:2], 0, PREVOTE, NIL)                                 # the quorum comes while the disk refuses
+    assert d.step == driver_mod.S_PRECOMMIT and mine(0, PRECOMMIT) is None and not d._polka
+    assert hand.retry() == []
+    hand.disk()
+    assert hand.retry() == [number(mine(0, PRECOMMIT))] and mine(0, PRECOMMIT).block_hash == NIL
+    assert hand.retry() == []
+    count["disque : l'engagement pour aucun bloc part au retour du disque"] += 1
+    votes(vals[:2], 0, PRECOMMIT, NIL)
+    hand.step(timing.precommit + 0.05)
+    assert d.round == 1
+    quiet_block()
+
+    # --- only the block it attaches to cannot be kept: its vote left, its commitment did not.
+    #     It is asked again for the lock itself.
+    turn_of(False)
+    block = body()
+    assert propose(0, block) and mine(0, PREVOTE).block_hash == block.hash
+    hand.disk(sign=True, block=False)
+    votes(vals[:2], 0, PREVOTE, block.hash)
+    assert d.step == driver_mod.S_PRECOMMIT and mine(0, PRECOMMIT) is None and d._polka
+    assert (hand.height, 0, PRECOMMIT) not in W.signed and W.locked_hash == block.hash
+    assert hand.retry() == [] and d._polka
+    hand.disk()
+    assert hand.retry() == [number(mine(0, PRECOMMIT))] and mine(0, PRECOMMIT).block_hash == block.hash
+    assert not d._polka and hand.retry() == []
+    count["disque : le verrou dû est redemandé"] += 1
+    votes(vals[:2], 0, PRECOMMIT, block.hash)
+    assert W.chain.height == block.header.height
+    hand.follow(pause=pause)
+
+    # --- the block is kept, the signing state is refused: the commitment is decided, and owed
+    turn_of(False)
+    block = body()
+    assert propose(0, block)
+    hand.disk(sign=False, block=True)
+    votes(vals[:2], 0, PREVOTE, block.hash)
+    assert d.step == driver_mod.S_PRECOMMIT and mine(0, PRECOMMIT) is None
+    assert W.signed[(hand.height, 0, PRECOMMIT)] == block.hash
+    assert hand.retry() == []
+    hand.disk()
+    assert hand.retry() == [number(mine(0, PRECOMMIT))] and mine(0, PRECOMMIT).block_hash == block.hash
+    assert not d._polka
+    count["disque : l'engagement décidé part au retour du disque"] += 1
+    votes(vals[:2], 0, PRECOMMIT, block.hash)
+    assert W.chain.height == block.header.height
+    hand.follow(pause=pause)
+
+    # --- the round is left while a vote and a lock are owed: nothing is asked for it afterwards
+    turn_of(False)
+    block = body()
+    assert propose(0, block)
+    hand.disk(sign=True, block=False)
+    votes(vals[:2], 0, PREVOTE, block.hash)
+    assert d._polka and mine(0, PRECOMMIT) is None
+    votes(vals[:2], 1, PRECOMMIT, NIL)                               # the others are in the next round
+    assert d.round == 1 and not d._polka
+    hand.disk()
+    assert hand.retry() == [] and (hand.height, 0, PRECOMMIT) not in W.signed
+    assert W.locked_hash == block.hash and W.locked_round == 0      # it stays attached to that block
+    count["disque : rien n'est redemandé pour un tour quitté"] += 1
+    final(block)
+
+    # --- its own proposal while the disk refuses: lost for the round, which goes on without a block
+    turn_of(True)
+    hand.disk(sign=False, block=False)
+    mark = len(w.events)
+    hand.step(0.2 * timing.block_interval)                           # its turn: it has nothing to send
+    assert d.step == driver_mod.S_PROPOSE and 0 not in d.proposals
+    assert (hand.height, 0, PROPOSAL) in W.signed
+    hand.disk()
+    assert hand.retry() == [] and d.step == driver_mod.S_PROPOSE     # a proposal is not asked again
+    hand.step(timing.propose + 0.05)
+    assert mine(0, PREVOTE).block_hash == NIL
+    assert not any(o[0] == "P" for e in w.events[mark:] for o in e[-3])
+    count["disque : sa proposition perdue pour le tour"] += 1
+    votes(vals[:2], 0, PREVOTE, NIL)
+    votes(vals[:2], 0, PRECOMMIT, NIL)
+    hand.step(timing.precommit + 0.05)
+    assert d.round == 1
+    quiet_block()
+
+    # --- it voted, then restarted: back before the step of the vote, nothing is "owed"
+    turn_of(False)
+    block = body()
+    assert propose(0, block)
+    voted = mine(0, PREVOTE)
+    net.restart()
+    W, d = hand.W, hand.d
+    assert d.step == driver_mod.S_PROPOSE and W.signed[(hand.height, 0, PREVOTE)] == block.hash
+    assert hand.retry() == []                                        # not before its step
+    assert propose(0, block)                                         # the proposal again: its vote is the one it gave
+    assert mine(0, PREVOTE).block_hash == voted.block_hash == block.hash
+    count["disque : un vote donné avant un redémarrage n'est pas dû"] += 1
+    votes(vals[:2], 0, PREVOTE, block.hash)
+    votes(vals[:2], 0, PRECOMMIT, block.hash)
+    assert W.chain.height == block.header.height
+    hand.follow()
+    hand.step()
+    return hand.finish()
+
+
 def finish(sim, net):
     out = {"name": sim.name, "genesis": sim.genesis.to_json(), "genesis_hash": sim.chain.genesis_hash.hex(),
            "rules": dict(sim.rules), "create_fees": [[a, str(b)] for a, b in sim.fees],
@@ -1191,7 +1401,7 @@ def finish(sim, net):
 
 # What the witness must have gone through at least once in the set kept in the repository.
 EXPECTED = (
-    "start", "restart", "timer", "vote", "proposal", "blocks", "regossip", "tx",
+    "start", "restart", "timer", "vote", "proposal", "blocks", "regossip", "tx", "retry", "disk",
     "délai : propose", "délai : timeout_propose", "délai : timeout_prevote", "délai : timeout_precommit",
     "sortie : un bloc neuf", "sortie : un bloc déjà voté", "sortie : un vote pour un bloc",
     "sortie : un vote blanc", "sortie : un bloc final", "rattrapage : blocs pris",
@@ -1210,6 +1420,10 @@ EXPECTED = (
     "poids : sa proposition revenue, il ne repropose pas", "spectateur : suit sans voter",
     "spectateur : un tiers et une voix", "spectateur : le dernier délai d'un tour passé ne fait rien",
     "spectateur : votes partagés, un quorum juste", "spectateur : un délai armé de nouveau à un autre bloc",
+    "disque : le vote pour un bloc part au retour du disque", "disque : le vote dû apporte le quorum",
+    "disque : l'engagement pour aucun bloc part au retour du disque", "disque : le verrou dû est redemandé",
+    "disque : l'engagement décidé part au retour du disque", "disque : rien n'est redemandé pour un tour quitté",
+    "disque : sa proposition perdue pour le tour", "disque : un vote donné avant un redémarrage n'est pas dû",
 )
 
 
@@ -1246,6 +1460,8 @@ def main():
                 weights("poids", rng, Params(**base), folder, timing),
                 # a node without a seat
                 spectator("spectateur", rng, Params(**base), folder, timing),
+                # the disk of the witness refuses what it signs, then takes it again
+                disk("disque", rng, Params(**base), folder, timing),
             ]
     finally:
         driver_mod._now_ms, driver_mod.MAX_HELD_BYTES = real_now, MAX_HELD

@@ -330,6 +330,17 @@ impl Validator {
         self.sign(chain, chain.height() + 1, round, kind, NIL, false)
     }
 
+    /// The vote this validator already decided for this step of the block in
+    /// progress. It may still owe it: when its disk refused the write, the vote was
+    /// decided and did not leave. Asked here, the write is tried again first. None
+    /// when it decided nothing for this step, and while the disk still refuses.
+    /// Never a new decision.
+    pub fn owed(&mut self, chain: &Chain, round: u32, kind: u8) -> Option<Vote> {
+        let key = (chain.height() + 1, round, kind);
+        let first = self.signed_at(&key)?;
+        self.sign(chain, key.0, round, kind, first, false)
+    }
+
     fn has_quorum(&self, chain: &Chain, votes: &[Vote], round: u32, kind: u8, block_hash: &Hash) -> bool {
         let ballot = Ballot { chain_id: chain.params.chain_id, shard_id: chain.state.shard_id, height: chain.height() + 1, round, kind, block_hash };
         let good = valid_votes(votes, &ballot, &chain.validators, &chain.pubkeys);

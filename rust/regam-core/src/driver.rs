@@ -196,6 +196,9 @@ pub struct Driver {
     timers: Vec<Timer>,
     order: u64,
     scheduled: HashSet<(Alarm, u32)>,
+    /// The block of this round and its prevotes, when the validator could not
+    /// record the lock on it: see `retry`.
+    polka: Option<(Arc<Block>, Vec<Vote>)>,
     /// What to send and to tell, in order. Whoever runs the driver empties it.
     pub out: Vec<Out>,
 }
@@ -220,6 +223,7 @@ impl Driver {
             timers: Vec::new(),
             order: 0,
             scheduled: HashSet::new(),
+            polka: None,
             out: Vec::new(),
         }
     }
@@ -317,6 +321,7 @@ impl Driver {
     fn start_round(&mut self, n: &mut Node, round: u32) {
         self.round = round;
         self.step = Step::Propose;
+        self.polka = None;
         let Some(proposer) = select_proposer(&n.chain.validators, &n.chain.tip_hash, self.height, round) else {
             return; // no committee: nothing to run
         };
@@ -456,6 +461,46 @@ impl Driver {
         if table.add(vote) {
             self.check_votes(n, round);
         }
+    }
+
+    /// Ask the validator again for the votes of the round in progress that it
+    /// decided and could not give: its disk refused to record them, and nothing
+    /// leaves that is not written first. The step is already counted as done, so
+    /// nothing else would ask again, and a round that needs this vote would wait
+    /// for it forever. To call at every period; nothing happens when nothing is
+    /// owed. Only what was decided is asked again, in the round where it was
+    /// decided: never a new vote.
+    pub fn retry(&mut self, n: &mut Node) {
+        if !self.running || self.step == Step::Propose {
+            return;
+        }
+        let me = n.me.address();
+        let mine = |table: &Table, round: u32| me.is_some_and(|address| table.has(round, &address));
+        if !mine(&self.prevotes, self.round) {
+            if let Some(vote) = n.me.owed(n.chain, self.round, PREVOTE) {
+                self.emit(n, vote); // may bring the quorum, the lock, even the final block
+            }
+        }
+        if self.step != Step::Precommit || mine(&self.precommits, self.round) {
+            return;
+        }
+        let mut vote = n.me.owed(n.chain, self.round, PRECOMMIT);
+        if vote.is_none() {
+            if let Some((block, polka)) = self.polka.clone() {
+                // the lock itself could not be written: ask for it again, the same way
+                vote = n.me.on_polka(n.chain, &block, self.round, &polka);
+                self.enforce(n);
+            }
+        }
+        if let Some(vote) = vote {
+            self.polka = None;
+            self.emit(n, vote);
+        }
+    }
+
+    /// Is a lock of this round still to be asked again? (see `retry`)
+    pub fn owes_lock(&self) -> bool {
+        self.polka.is_some()
     }
 
     /// Send again what is held for the current height: it heals lost messages and
@@ -733,6 +778,8 @@ impl Driver {
                     self.step = Step::Precommit;
                     if let Some(vote) = vote {
                         self.emit(n, vote);
+                    } else if n.me.storage_error.is_some() {
+                        self.polka = Some((block, polka)); // its disk refused: asked again by retry
                     }
                 }
                 _ => {
