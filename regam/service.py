@@ -21,6 +21,7 @@ from .p2p import (MSG_BLOCKS, MSG_GET_BLOCKS, MSG_PROPOSAL, MSG_STATUS, MSG_TX, 
 from .rpc import RpcServer
 from .storage import SqliteStore
 from .transaction import Transaction, TxError
+from .upgrades import shares_a_real_number
 
 SYNC_BATCH = 50
 SYNC_BYTES = 8 * 1024 * 1024
@@ -76,9 +77,15 @@ class NodeService:
         self.p2p = P2P(self, host, p2p_port, node_key, prologue, allowed_peers, max_peers,
                        public_addr=public_addr, book_path=book, target_peers=target_peers,
                        discover=discover, discover_every=discover_every, guard=guard)
+        chain = self.node.chain
+        if log is not None and shares_a_real_number(chain.genesis_hash, chain.params.chain_id):
+            log(f"attention : ce réseau porte le numéro d'un réseau réel ({chain.params.chain_id}). Ce "
+                "qui est signé ici vaut aussi là-bas : n'y utilise aucune clé du réseau réel. Un "
+                "nouveau réseau (regam init) tire son propre numéro.")
         # The tap of a test network (faucet.py), when the configuration asks for one:
-        # never on a real network, whatever the configuration says.
-        self.faucet = Faucet.from_config(faucet, self.node.chain.genesis_hash, log)
+        # never on a real network, nor on one that shares its number, whatever the
+        # configuration says.
+        self.faucet = Faucet.from_config(faucet, chain.genesis_hash, chain.params.chain_id, log)
         self.rpc = RpcServer(self, rpc_host, rpc_port, rpc_allow_tx, guard=self.p2p.guard,
                              public=public_gateway, faucet=self.faucet)
         self.driver = ConsensusDriver(self.node, self.broadcast, self.timing, self._committed)

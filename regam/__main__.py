@@ -40,6 +40,7 @@ from .multishard import ShardedNetwork, keys_on_shard, run_load, try_submit
 from .service import NodeService, load_or_create_node_key
 from .shard import Inbound
 from .tokens import TokenError, token_id
+from .upgrades import NUMBER_MAX, fresh_number, reserved_number
 from .nfts import NftError, collection_id
 from .transaction import (collection_close, collection_create, nft_burn, nft_mint, nft_transfer)
 from .transaction import (Transaction, stake, ticket, token_burn, token_close, token_create,
@@ -480,8 +481,12 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
          public_status: bool = False, block_time_ms: int | None = None,
          epoch_blocks: int | None = None, puzzle_bits: int | None = None,
          remote: int = 0, code: str | None = None,
-         candidates_path: str | None = None) -> None:
+         candidates_path: str | None = None, chain_id: int | None = None) -> None:
     """Create a network with the distribution of the white paper (chapter 6).
+
+    The network gets a number of its own (`chain_id`, drawn at random unless given):
+    it is in every signature, so nothing signed on this network is valid on another.
+    The number of a listed network (the mainnet) is refused (upgrades.NETWORK_NUMBERS).
 
     `host` is the address nodes use to reach each other, `listen` the address
     they accept connections on. With `public_status`, node 1 serves its status
@@ -501,11 +506,19 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
         raise SystemExit("il faut garder au moins un validateur sur ce serveur")
     if remote:
         _code_chars(code)   # refused before anything is written
+    if chain_id is None:
+        chain_id = fresh_number()
+    elif not 1 <= chain_id <= NUMBER_MAX:
+        raise SystemExit(f"numéro de réseau refusé : {chain_id} (un entier de 1 à {NUMBER_MAX})")
+    elif reserved_number(chain_id):
+        raise SystemExit(f"le numéro {chain_id} est celui du mainnet REGAM : ce qui serait signé sur ce "
+                         "nouveau réseau vaudrait aussi sur le mainnet. Choisis un autre numéro, ou "
+                         "laisse la commande en tirer un (sans --chain-id). Rien n'a été créé.")
     os.makedirs(os.path.join(directory, "fonds"), exist_ok=True)
     extra = {k: v for k, v in (("block_time_ms", block_time_ms), ("epoch_blocks", epoch_blocks),
                                ("puzzle_bits", puzzle_bits)) if v is not None}
     # The committee never shrinks below the founding validators.
-    params = Params(committee_min=min(n, Params.committee_min), **extra)
+    params = Params(committee_min=min(n, Params.committee_min), chain_id=chain_id, **extra)
     born = int(time.time() * 1000)
     local = n - remote
     if candidates is not None:
@@ -565,10 +578,14 @@ def init(directory: str, n: int, host: str, base_port: int, listen: str | None =
             config["public_addr"] = f"{host}:{base_port + 2 * i}"
         with open(os.path.join(home, "config.json"), "w") as f:
             json.dump(config, f, indent=2)
+    number = (f"Numéro de ce réseau : {chain_id}. Il est dans chaque signature : ce qui est signé "
+              "ici ne vaut sur aucun autre réseau.")
     if candidates is not None:
         _ceremony_done(directory, genesis, candidates)
+        print(number)
         return
     print(f"Réseau créé dans {directory}/ : genesis.json, node1 … node{local}")
+    print(number)
     if remote:
         print(f"Validateurs {local + 1} à {n} : laissés au second serveur, qui les lance avec "
               "« regam adopt » et le code")
@@ -1906,6 +1923,9 @@ def main() -> None:
     i.add_argument("--block-time-ms", type=int, help="pour les essais : durée d'un bloc")
     i.add_argument("--epoch-blocks", type=int, help="pour les essais : blocs par époque")
     i.add_argument("--puzzle-bits", type=int, help="pour les essais : difficulté du puzzle")
+    i.add_argument("--chain-id", type=int,
+                   help="numéro du réseau, dans chaque signature (défaut : tiré au hasard, propre à ce "
+                        "réseau ; celui du mainnet est refusé)")
     i.add_argument("--remote", type=int, default=0,
                    help="nombre de validateurs laissés à un second serveur (avec --code)")
     i.add_argument("--code", default=os.environ.get("REGAM_CODE"),
@@ -2112,7 +2132,7 @@ def main() -> None:
     elif args.cmd == "init":
         init(args.dir, args.validators, args.host, args.base_port, args.listen,
              args.public_status, args.block_time_ms, args.epoch_blocks, args.puzzle_bits,
-             args.remote, args.code, args.candidatures)
+             args.remote, args.code, args.candidatures, args.chain_id)
     elif args.cmd == "share":
         share(args.file, args.port, args.host)
     elif args.cmd == "candidate":

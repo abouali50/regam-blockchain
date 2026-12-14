@@ -87,6 +87,8 @@ it replay with the fee of their time.
 """
 from __future__ import annotations
 
+import secrets
+
 MANDATE_LOCK = "mandate_lock"
 TOKENS = "tokens"
 CONTRACTS = "contracts"
@@ -124,6 +126,42 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         # without CONTRACTS, and follows the same path as it.
     },
 }
+
+
+# "<genesis hash, hex>": the number that network signs with (Params.chain_id).
+# The number is in every transaction, block and vote, and it is all that tells one
+# network from another in a signature: what is signed for a network is valid on every
+# network that carries the same number. So no other network may carry the number of a
+# listed (running, real) one. A new network draws its own (`regam init`), and a network
+# that shares the number of a listed one is not opened to strangers: it never has a tap
+# (faucet.py), and the script of the test network asks for a new chain (deploy/).
+NETWORK_NUMBERS: dict[str, int] = {
+    "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd": 7342,   # REGAM mainnet
+}
+NUMBER_MAX = (1 << 32) - 1            # the number is written on four bytes
+# A new network draws its number here: far from the small numbers people pick by hand.
+FRESH_NUMBER_FROM, FRESH_NUMBER_BELOW = 100_000_000, 2_000_000_000
+
+
+def reserved_number(chain_id: int) -> bool:
+    """Is this the number of a listed network?"""
+    return int(chain_id) in NETWORK_NUMBERS.values()
+
+
+def shares_a_real_number(genesis_hash: bytes, chain_id: int) -> bool:
+    """A network that is not listed, and yet carries the number of a listed one: what is
+    signed on it is valid on that real network too (and the other way round)."""
+    return genesis_hash.hex() not in NETWORK_NUMBERS and reserved_number(chain_id)
+
+
+def fresh_number(draw=None) -> int:
+    """The number of a new network: drawn at random, never the number of a listed one.
+    Two networks made this way do not accept each other's signatures."""
+    draw = draw or secrets.randbelow
+    while True:
+        number = FRESH_NUMBER_FROM + draw(FRESH_NUMBER_BELOW - FRESH_NUMBER_FROM)
+        if not reserved_number(number):
+            return number
 
 
 # "<genesis hash, hex>": ((height of the stuck block, (("<address hex>", epochs), ...)), ...)

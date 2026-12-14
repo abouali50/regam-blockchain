@@ -85,14 +85,25 @@ fi
 [ -f "$EXTRAIT" ] || die "le site du testnet est introuvable ($EXTRAIT) : lance d'abord bash deploy/testnet-rsvm-https.sh avec son nom"
 DOMAIN="$(sed -n 's/^\([a-z0-9][a-z0-9.-]*\.[a-z0-9-]*\)[[:space:]]*{[[:space:]]*$/\1/p' "$EXTRAIT" | head -1)"
 [ -n "$DOMAIN" ] || die "le nom du site du testnet ne se lit pas dans $EXTRAIT"
-# A real network never has a tap: checked here before anything is written, and by the node itself.
-(cd "$CODE_DIR" && python3 - "$DATA_DIR/genesis.json" <<'PY') || die "ce reseau est un reseau reel : il n'aura jamais de robinet. Rien n'a ete modifie."
+# A real network never has a tap, nor a network that carries the number of one: checked
+# here before anything is written, and by the node itself.
+KIND=0
+(cd "$CODE_DIR" && python3 - "$DATA_DIR/genesis.json" <<'PY') || KIND=$?
 import sys
 from regam import Blockchain, Genesis
 from regam.faucet import Faucet
+from regam.upgrades import ACTIVATIONS
 with open(sys.argv[1]) as f:
-    sys.exit(0 if Faucet.allowed_on(Blockchain(Genesis.from_json(f.read())).genesis_hash) else 1)
+    chain = Blockchain(Genesis.from_json(f.read()))
+if chain.genesis_hash.hex() in ACTIVATIONS:
+    sys.exit(3)
+sys.exit(0 if Faucet.allowed_on(chain.genesis_hash, chain.params.chain_id) else 4)
 PY
+case "$KIND" in
+  0) ;;
+  4) die "ce testnet porte le numero de reseau du mainnet : ce qui est signe ici vaudrait aussi sur le mainnet, et un robinet y inviterait des visiteurs. Donne-lui d'abord son propre numero avec  RSVM_RESET=1 bash deploy/testnet-rsvm.sh  (la chaine d'essai repart de zero), puis relance cette ligne. Rien n'a ete modifie." ;;
+  *) die "ce reseau est un reseau reel : il n'aura jamais de robinet. Rien n'a ete modifie." ;;
+esac
 TX_PORT="$(python3 - "$SOURCE_DIR" <<'PY'
 import glob, json, sys
 for path in sorted(glob.glob(sys.argv[1] + "/node*/config.json")):
