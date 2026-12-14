@@ -17,12 +17,13 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
 | 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** ; les deux API comparées sur le testnet de Paris et sur le mainnet (13 décembre 2026) |
-| 5c | Le consensus : proposer et voter | testnet seulement | à faire |
+| 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature | premier temps **fait**, sans aucun serveur ; restent les tours et leurs délais, puis le testnet |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
 L'étape 4c est prouvée sur tout le mainnet. Aucun nœud Rust ne vote pour autant : celui de
 l'étape 5a observe, il n'a ni clé de validateur ni portefeuille. Le vote n'arrive qu'à
-l'étape 5c, et sur le testnet d'abord.
+l'étape 5c, et sur le testnet d'abord. Le premier temps de la 5c est écrit : les règles du
+vote, dans la bibliothèque. Le nœud ne s'en sert pas encore.
 
 ## Étapes 1 à 4c : `regam-core`
 
@@ -440,3 +441,115 @@ Ce que ces essais sur serveur ne disent pas : les blocs en direct étaient vides
 transaction n'a circulé pendant les deux observations, et l'API du nœud Rust y était en
 lecture seule. La file des transactions et l'envoi d'une transaction par le nœud Rust ne
 sont donc prouvés que par les essais locaux.
+
+## Étape 5c, premier temps : ce que répond un validateur
+
+L'étape 5c se fait en trois temps. Le premier est fait : les règles du vote, comparées à
+celles de Python, sans réseau et sans serveur. Le deuxième sera un nœud Rust qui vote avec
+des validateurs Python sur un réseau local. Le troisième, un essai sur le testnet de Paris
+avec une clé du testnet. Jamais le mainnet à cette étape.
+
+### Ce qui est écrit
+
+`regam-core/src/validator.rs` reprend la partie « consensus » de `regam/node.py` : ce qu'un
+validateur répond quand on lui montre quelque chose.
+
+| On lui montre | Il répond | Fonction |
+| --- | --- | --- |
+| son tour de proposer | un bloc neuf, ou le bloc qui a déjà réuni un quorum avec les votes qui le prouvent ; rien s'il a déjà proposé un autre bloc pour ce tour | `propose` |
+| une proposition | son vote pour le bloc, ou pour aucun bloc ; rien si la proposition n'est pas signée par le proposeur du tour | `check_proposal`, `on_proposal` |
+| un quorum de votes pour un bloc | il s'attache au bloc, garde le bloc et ces votes sur disque, s'engage | `on_polka` |
+| un bloc et son certificat | le bloc devient la pointe, ou le refus dit si c'est le certificat ou le bloc qui est faux | `on_commit` |
+| le vote d'un autre | il le note ; un second vote différent du même validateur pour la même étape devient une preuve, mise dans le prochain bloc qu'il propose | `observe_vote` |
+| un délai écoulé | son vote pour aucun bloc | `sign_nil` |
+
+Les quatre règles sont celles de Python : voter pour une proposition valide sauf si on est
+attaché à un autre bloc ; s'attacher au bloc qui réunit un quorum ; ne se détacher que sur
+la preuve d'un quorum plus récent pour un autre bloc ; ne jamais signer deux votes
+différents pour la même hauteur, le même tour et la même étape. Redemandé, le validateur
+redonne son premier vote.
+
+Ce qu'il a signé et le bloc auquel il est attaché sont écrits sur disque avant que le vote
+ne parte, dans les deux fichiers du nœud Python et au même format : le fichier de
+signature est le même texte au caractère près, le fichier du bloc les mêmes octets. Un
+validateur qui passerait d'un programme à l'autre garderait donc sa mémoire.
+
+Autour, dans le reste de la bibliothèque : composer un bloc (`Chain::build_block`),
+l'exécuter à part sans toucher à l'état tant qu'il n'est pas final
+(`Chain::execute_pending`, `Chain::finalize`), garder un vote arrivé après la fin du bloc
+(`Chain::add_tip_vote`), désigner le proposeur d'un tour (`select_proposer`), la
+proposition et sa signature (`Proposal`, `proposal_hash`).
+
+Ce qui n'est pas écrit : les tours et leurs délais (`regam/driver.py`), l'envoi des
+propositions et des votes sur le réseau. Rien dans `regam-noeud` n'appelle ce code : le
+nœud Rust observe toujours, il ne peut pas voter.
+
+### Ce qui le prouve
+
+`rust/vecteurs_vote.py` fait vivre deux réseaux Python de quatre validateurs : l'un avec
+toutes les règles (30 blocs), l'autre comme le mainnet d'aujourd'hui, sans contrats et
+avec les tickets version 1 (12 blocs). Le premier validateur de chacun est le témoin : tout
+ce qu'on lui demande est noté avec sa réponse, et après chaque demande son état et le
+contenu de ses deux fichiers. Le réseau ne fait pas que des blocs sans histoire :
+
+- des tours sans proposition, des engagements perdus, un bloc qui revient à un tour
+  suivant avec sa preuve, proposé par le témoin ou par un autre ;
+- le témoin attaché seul à un bloc que les autres quittent : cinq preuves qui ne doivent
+  pas le détacher (trop peu de votes, un quorum du tour même, un quorum du tour de son
+  verrou, les votes d'un autre bloc, ceux d'un autre tour), puis la bonne ;
+- des propositions qui ne méritent aucun vote : autre hauteur, autre proposeur, nom de
+  l'un et signature de l'autre, signature faite pour une autre preuve ou un autre tour ;
+- un bloc daté une milliseconde trop loin (refusé) et un à la limite exacte (accepté), un
+  bloc qui ne s'exécute pas, un bloc au bon titre et au contenu changé ;
+- un proposeur qui propose deux blocs pour un tour ; un quorum qui arrive après le délai ;
+- des certificats qui ne prouvent rien : trop peu de votes, un autre tour, des votes à la
+  place d'engagements, un autre bloc, le bloc précédent ; deux validateurs sur trois ;
+- dix-sept redémarrages : après un vote, après un engagement, après une proposition,
+  après la fin du bloc ;
+- onze fois le fichier du bloc changé sous lui : coupé, allongé, effacé, d'un autre tour,
+  d'une autre hauteur, d'un autre bloc, avec trop peu de votes, et deux fois remis en état ;
+- un double vote : la preuve gardée, remplacée à sa place, composée dans un bloc parmi
+  dix-neuf autres qui ne valent rien, puis punie ; un vote arrivé après la fin de son bloc ;
+- plus de tickets et de transactions en attente qu'un bloc n'en porte ; un bloc composé
+  avec une horloge en retard ; les blocs manqués par le témoin absent, puis rattrapés ;
+- une époque entière où le témoin n'a pas de siège : il suit, et ne signe rien.
+
+Rust rejoue le tout avec la clé du témoin (`tests/vote.rs`). Dans le jeu du dépôt :
+822 demandes, 451 votes, 103 transactions, 42 blocs. À chaque ligne il
+doit répondre la même chose, et après chaque ligne dix-huit éléments sont comparés : la
+pointe et son tour, les votes qui la portent, le comité, le bloc tenu et son tour, le bloc
+gardé avec ses votes, tout ce qui est signé, les preuves, la file, le bloc en attente, et
+le contenu des deux fichiers. Les blocs que le témoin propose ou compose sont comparés
+octet pour octet à ceux de Python.
+
+`tests/test_rust.py` refait un jeu neuf à chaque lancement, avec une autre graine, et le
+donne à Rust. Quarante autres graines ont été essayées à la main, sans un écart.
+
+**Les essais sont-ils assez durs ?** 89 règles du code Rust ont été changées une par une
+(une borne décalée, un contrôle retiré, un fichier écrit trop tard, un champ non comparé) :
+les essais doivent alors échouer. Les 89 changements sont attrapés par le jeu du dépôt. Les
+premiers passages en avaient laissé passer dix ; chacun a montré un cas que le jeu ne
+contenait pas (par exemple un quorum pour un autre bloc dans le tour même du verrou, ou un
+compte déjà puni qui garde une part de son dépôt), et le cas a été ajouté.
+
+### Une différence voulue avec Python
+
+Une seule, et elle ne se voit que si le disque refuse d'écrire. Le nœud Python lève alors
+une erreur ; redemandé pour la même étape, il donne le vote alors que rien n'est sur le
+disque (vérifié : le second appel renvoie un vote, le fichier n'existe pas). S'il
+redémarrait à ce moment, il aurait oublié ce vote. Le code Rust ne donne rien tant que
+l'écriture n'a pas réussi, et réessaie à chaque demande (`tests/vote.rs`,
+`rien_n_est_signe_qui_ne_soit_d_abord_sur_le_disque`). Le nœud Python n'a pas été touché :
+la correction est à décider à part.
+
+### Ce que ce premier temps ne dit pas
+
+- Les signatures du témoin ne sont pas comparées : Python tire un aléa, Rust non. Celles
+  de Rust sont vérifiées avec la clé publique du témoin.
+- Rien n'a tourné sur un réseau : ni délais, ni messages perdus ou en retard, ni deux
+  validateurs Rust ensemble. C'est le deuxième temps.
+- Dans le réseau « toutes les règles », un double vote prend la moitié du dépôt, et non
+  tout comme sur le mainnet, pour que « déjà puni » et « plus rien à prendre » soient deux
+  refus distincts. Dans l'autre, un bloc porte au plus trois tickets. Ce sont des
+  réglages des genesis d'essai ; aucune règle du mainnet n'est concernée.
+- Le plafond de dix mille votes dans le fichier du bloc n'est pas essayé.

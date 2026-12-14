@@ -9,11 +9,16 @@
 //! compared with the one in its header. This is what a replay does for every
 //! block since the genesis.
 //!
-//! There is no journal yet: a block that is refused leaves the state half
-//! changed, and the chain refuses to go on. Executing a proposal and taking it
-//! back comes with the node, step 5.
+//! `commit_block` works in place, which is what a replay wants: a block that is
+//! refused leaves the state half changed, and the chain refuses to go on.
+//!
+//! A validator needs more (step 5c): to execute a proposed block before voting
+//! for it, and to take it back if another block wins. `execute_pending` and
+//! `build_block` run on a copy of the state, kept aside with the exact bytes of
+//! the block; `finalize` adopts that copy once the block has its certificate,
+//! and touches nothing when anything fails.
 
-use crate::block::{Block, Commit, Header, Vote, PRECOMMIT};
+use crate::block::{Block, Commit, Evidence, Header, Vote, PRECOMMIT};
 use crate::checkpoint::Picture;
 use crate::consensus::{quorum, verify_commit, weight};
 use crate::crypto::{self, empty_root, Address, Hash};
@@ -23,7 +28,7 @@ use crate::params::Params;
 use crate::rsvm::receipts_root;
 use crate::rules::Rules;
 use crate::state::State;
-use crate::tx::TICKET;
+use crate::tx::{Transaction, TICKET};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn no<T>(why: impl Into<String>) -> Rule<T> {
@@ -45,6 +50,35 @@ pub fn next_base_fee(p: &Params, parent: &Header) -> u64 {
     fee.min(p.base_fee as i128 * p.max_fee_multiplier as i128) as u64
 }
 
+/// Why a block with its certificate was not made the tip. The two are told apart
+/// because they do not call for the same answer: a certificate that does not hold
+/// says nothing against the body of the block, a body that does not hold is never
+/// tried again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitError {
+    /// The votes: not for this block, not from this committee, or not enough.
+    Certificate(String),
+    /// The block itself.
+    Block(String),
+}
+
+impl std::fmt::Display for CommitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CommitError::Certificate(why) | CommitError::Block(why) => f.write_str(why),
+        }
+    }
+}
+
+/// A block executed and not final: the state it gives, kept apart.
+struct Pending {
+    hash: Hash,
+    /// Its exact bytes: the block id is the hash of the header, and another body
+    /// may come under the same id.
+    raw: Vec<u8>,
+    state: State,
+}
+
 pub struct Chain {
     pub params: Params,
     pub rules: Rules,
@@ -63,9 +97,13 @@ pub struct Chain {
     /// The votes of the tip's certificate, already checked: a vote carried by the
     /// next block that is one of them is not verified a second time.
     pub tip_votes: BTreeMap<Address, Vote>,
+    /// The round of that certificate: a vote for the tip that arrives late must be
+    /// of that round to be kept.
+    pub tip_round: u32,
     /// The stuck height of the last restart applied (rules.recoveries), if any.
     pub recovered_at: Option<u64>,
     broken: bool,
+    pending: Option<Pending>,
 }
 
 impl Chain {
@@ -92,8 +130,10 @@ impl Chain {
             tip_validators: BTreeMap::new(),
             tip_pubkeys: HashMap::new(),
             tip_votes: BTreeMap::new(),
+            tip_round: 0,
             recovered_at: None,
             broken: false,
+            pending: None,
         };
         chain.refresh_validators();
         Ok(chain)
@@ -152,6 +192,7 @@ impl Chain {
         if let Some(commit) = certificate {
             chain.tip_votes = verify_commit(commit, &picture.tip_hash, tip.height, chain.params.chain_id, state.shard_id, &chain.tip_validators, &chain.tip_pubkeys)
                 .map_err(|e| format!("the certificate of the block of the picture: {e}"))?;
+            chain.tip_round = commit.round;
         }
         chain.state = state;
         chain.tip_hash = picture.tip_hash;
@@ -279,8 +320,12 @@ impl Chain {
 
     /// Execute a block on the state; returns the state root it gives.
     pub fn execute(&mut self, block: &Block) -> Rule<Hash> {
-        let (hdr, p, rules) = (&block.header, &self.params, &self.rules);
-        let st = &mut self.state;
+        Self::run(&mut self.state, block, &self.params, &self.rules)
+    }
+
+    /// The same on any state: the chain's own, or a copy kept aside.
+    fn run(st: &mut State, block: &Block, p: &Params, rules: &Rules) -> Rule<Hash> {
+        let hdr = &block.header;
         let signers: HashSet<Address> = block.votes.iter().map(|v| v.validator).collect();
         st.note_votes(hdr.height, &signers, p);
         st.begin_block(hdr.height, &hdr.parent_hash, hdr.timestamp_ms, p, rules);
@@ -312,15 +357,141 @@ impl Chain {
             return no("block does not extend the current tip");
         }
         let votes = verify_commit(commit, &block.hash(), height, self.params.chain_id, self.state.shard_id, &self.validators, &self.pubkeys)?;
-        self.advance(block, votes)
+        self.advance(block, votes, commit.round)
     }
 
     /// The same for a block already known to be final, without its certificate.
     pub fn apply(&mut self, block: &Block) -> Rule<()> {
-        self.advance(block, BTreeMap::new())
+        self.advance(block, BTreeMap::new(), 0)
     }
 
-    fn advance(&mut self, block: &Block, votes: BTreeMap<Address, Vote>) -> Rule<()> {
+    // -------------------------------------------- what a validator needs
+    /// Forget the block that was executed and is not final.
+    pub fn drop_pending(&mut self) {
+        self.pending = None;
+    }
+
+    /// The exact bytes of the block executed and not final, if there is one.
+    pub fn pending_raw(&self) -> Option<&[u8]> {
+        self.pending.as_ref().map(|p| &p.raw[..])
+    }
+
+    /// Validate a block by executing it, on a copy of the state. The result is
+    /// kept (not final) so that committing the same block later costs nothing
+    /// more. The block id is the header hash: a body that is not the one executed
+    /// may come under the same id, so the result is reused only for the very
+    /// same bytes.
+    pub fn execute_pending(&mut self, block: &Block) -> Rule<()> {
+        let (hash, raw) = (block.hash(), block.encode());
+        if self.pending.as_ref().is_some_and(|p| p.hash == hash && p.raw == raw) {
+            return Ok(());
+        }
+        self.pending = None;
+        self.check_static(block)?;
+        let mut state = self.state.clone();
+        if Self::run(&mut state, block, &self.params, &self.rules)? != block.header.state_root {
+            return no("state root mismatch");
+        }
+        self.pending = Some(Pending { hash, raw, state });
+        Ok(())
+    }
+
+    /// Assemble the next block. Candidates must already be signature-checked (the
+    /// queue does it); any that no longer apply are simply left out, and so is
+    /// evidence a block would refuse. The block carries every vote this node
+    /// holds for the tip. It is executed as it is built, and kept as the block
+    /// that is not final yet.
+    pub fn build_block<'t>(
+        &mut self,
+        candidates: impl IntoIterator<Item = &'t Transaction>,
+        evidence: &[Evidence],
+        proposer: &Address,
+        timestamp_ms: u64,
+    ) -> Block {
+        self.pending = None;
+        let (p, rules) = (&self.params, &self.rules);
+        let (height, base_fee) = (self.height() + 1, self.next_base_fee());
+        let timestamp_ms = timestamp_ms.max(self.tip.timestamp_ms + p.block_time_ms);
+        let votes: Vec<Vote> = self.tip_votes.values().cloned().collect(); // in the order of the addresses
+        let mut st = self.state.clone();
+        st.note_votes(height, &self.tip_votes.keys().copied().collect(), p);
+        st.begin_block(height, &self.tip_hash, timestamp_ms, p, rules);
+        let mut included = Vec::new();
+        for ev in evidence {
+            if check_evidence(&st, ev, height, p, rules).is_err() {
+                continue;
+            }
+            st.slash(&ev.vote_a.validator, p);
+            included.push(ev.clone());
+        }
+        let (mut txs, mut fees, mut tickets) = (Vec::new(), 0u128, 0u32);
+        let cap = rules.ticket_cap(p.max_block_tickets, height);
+        for tx in candidates {
+            if txs.len() >= p.max_block_txs as usize {
+                break;
+            }
+            if tx.kind == TICKET && tickets >= cap {
+                continue;
+            }
+            let Ok(fee) = apply_tx(&mut st, tx, base_fee, height, p, rules) else { continue };
+            fees += fee;
+            tickets += (tx.kind == TICKET) as u32;
+            txs.push(tx.clone());
+        }
+        st.end_block(proposer, fees, height, p);
+        let header = Header {
+            chain_id: p.chain_id,
+            shard_id: st.shard_id,
+            height,
+            parent_hash: self.tip_hash,
+            tx_root: Block::tx_root(&txs),
+            ticket_root: Block::ticket_root(&txs),
+            evidence_root: Block::evidence_root(&included),
+            receipt_root: empty_root(), // one shard: nothing leaves for another
+            inbound_root: Block::inbound_root(&[]),
+            votes_root: Block::votes_root(&votes),
+            state_root: st.root(),
+            timestamp_ms,
+            proposer: *proposer,
+            base_fee,
+            tx_count: txs.len() as u32,
+            rsvm_root: (height >= rules.contract_receipts).then(|| receipts_root(&st.receipts_rsvm)),
+        };
+        let block = Block { header, txs, evidence: included, inbound: Vec::new(), votes };
+        self.pending = Some(Pending { hash: block.hash(), raw: block.encode(), state: st });
+        block
+    }
+
+    /// A block with its finality certificate, as a validator takes it: the block
+    /// is executed apart (or already was), and becomes the tip only if the
+    /// certificate and the block both hold. Nothing changes otherwise.
+    pub fn finalize(&mut self, block: &Block, commit: &Commit) -> Result<(), CommitError> {
+        let height = self.height() + 1;
+        if block.header.height != height {
+            return Err(CommitError::Certificate("block does not extend the current tip".into()));
+        }
+        let votes = verify_commit(commit, &block.hash(), height, self.params.chain_id, self.state.shard_id, &self.validators, &self.pubkeys)
+            .map_err(|e| CommitError::Certificate(e.0))?;
+        if self.broken {
+            return Err(CommitError::Block("a refused block left the state half changed".into()));
+        }
+        self.execute_pending(block).map_err(|e| CommitError::Block(e.0))?;
+        self.state = self.pending.take().expect("the block was just executed").state;
+        self.adopt(block, votes, commit.round);
+        Ok(())
+    }
+
+    /// A vote for the tip that arrived after it was final: kept for the next
+    /// block, so that a slow but honest validator is not counted as absent.
+    pub fn add_tip_vote(&mut self, vote: &Vote) -> bool {
+        if self.tip_votes.contains_key(&vote.validator) || !self.tip_vote_ok(vote, self.tip_round) {
+            return false;
+        }
+        self.tip_votes.insert(vote.validator, vote.clone());
+        true
+    }
+
+    fn advance(&mut self, block: &Block, votes: BTreeMap<Address, Vote>, round: u32) -> Rule<()> {
         if self.broken {
             return no("a refused block left the state half changed: start again from a picture or from the genesis");
         }
@@ -335,13 +506,20 @@ impl Chain {
             self.broken = true;
             return done;
         }
+        self.adopt(block, votes, round);
+        Ok(())
+    }
+
+    /// The state is the one after `block`: make the block the tip.
+    fn adopt(&mut self, block: &Block, votes: BTreeMap<Address, Vote>, round: u32) {
+        self.pending = None;
         self.tip = block.header.clone();
         self.tip_hash = self.tip.hash();
         // the committee that voted this block, before the block changed it
         self.tip_validators = std::mem::take(&mut self.validators);
         self.tip_pubkeys = std::mem::take(&mut self.pubkeys);
         self.tip_votes = votes;
+        self.tip_round = round;
         self.refresh_validators();
-        Ok(())
     }
 }

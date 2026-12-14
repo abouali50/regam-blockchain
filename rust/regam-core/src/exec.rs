@@ -321,9 +321,7 @@ fn write_onion(anchor_epoch: u64, last_epoch: u64, value: &Hash) -> Vec<u8> {
 /// still be punished, and only while its deposit is locked or unbonding.
 pub fn check_evidence(st: &State, ev: &Evidence, height: u64, p: &Params, rules: &Rules) -> Rule<()> {
     let (a, b) = (&ev.vote_a, &ev.vote_b);
-    let same = (a.chain_id, a.shard_id, a.height, a.round, a.kind, a.validator)
-        == (b.chain_id, b.shard_id, b.height, b.round, b.kind, b.validator);
-    if !(same && a.block_hash != b.block_hash) {
+    if !crate::consensus::is_equivocation(ev) {
         return no("evidence is not a double-sign");
     }
     if a.chain_id != p.chain_id || a.shard_id != st.shard_id {

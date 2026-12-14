@@ -127,6 +127,21 @@ def test_the_rust_queue_says_what_the_python_queue_says(tmp_path):
         assert done.returncode == 0, done.stdout + done.stderr
 
 
+def test_the_rust_validator_answers_what_the_python_validator_answers(tmp_path):
+    # everything one validator of two small Python networks was asked (proposals, quorums,
+    # certificates, votes of others, restarts, a spoiled file) with what it answered and its
+    # state after each request: Rust is asked the same with the same key, and must answer the
+    # same, compose the same blocks byte for byte and write the same signing files. Fresh each run.
+    fresh = str(tmp_path / "vote.json.gz")
+    made = subprocess.run([sys.executable, os.path.join(RUST, "vecteurs_vote.py"), "--sortie", fresh,
+                           "--graine", str(random.randrange(1 << 30))],
+                          capture_output=True, text=True, timeout=900)
+    assert made.returncode == 0, made.stderr
+    for vectors in ({}, {"REGAM_VECTEURS_VOTE": fresh}):          # the set of the repository, then the fresh one
+        done = run(cargo, "test", "--release", "--quiet", "-p", "regam-core", "--test", "vote", **vectors)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+
 def test_rust_reads_a_genesis_file_and_names_the_same_network(tmp_path):
     from regam import Blockchain, LocalNetwork
     from regam.upgrades import RULES

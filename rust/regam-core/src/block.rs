@@ -6,6 +6,10 @@ use crate::tx::{Transaction, TICKET};
 
 pub const PREVOTE: u8 = 1;
 pub const PRECOMMIT: u8 = 2;
+/// Not a vote: the step under which a proposer's own double-sign guard files its proposal.
+pub const PROPOSAL: u8 = 0;
+/// A vote for "no block this round".
+pub const NIL: Hash = [0u8; HASH_LEN];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
@@ -122,6 +126,58 @@ impl Vote {
             validator: r.array()?,
             signature: r.raw(SIG_LEN)?.to_vec(),
         })
+    }
+}
+
+/// What a proposer signs: the block of a round, and the round of the prevote quorum
+/// that justifies proposing it again (-1: none).
+pub fn proposal_hash(chain_id: u32, height: u64, round: u32, block_hash: &Hash, pol_round: i64) -> Hash {
+    let mut w = Writer::new();
+    w.u32(chain_id).u64(height).u32(round).raw(block_hash).u32((pol_round + 1) as u32);
+    crypto::h(b"regam/proposal", &[&w.done()])
+}
+
+/// A block proposed for a round, signed by the proposer of that round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    pub height: u64,
+    pub round: u32,
+    pub block: Block,
+    /// Round of the prevote quorum justifying a re-proposal, or -1.
+    pub pol_round: i64,
+    /// Those prevotes.
+    pub pol: Vec<Vote>,
+    pub proposer: Address,
+    pub signature: Vec<u8>,
+}
+
+impl Proposal {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.u64(self.height).u32(self.round).var(&self.block.encode());
+        w.u32((self.pol_round + 1) as u32).u32(self.pol.len() as u32);
+        for v in &self.pol {
+            v.write(&mut w);
+        }
+        w.raw(&self.proposer).raw(&self.signature);
+        w.done()
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self, CodecError> {
+        let mut r = Reader::new(data);
+        let (height, round, block) = (r.u64()?, r.u32()?, Block::decode(r.var()?)?);
+        let pol_round = r.u32()? as i64 - 1;
+        let n = r.u32()?;
+        if n > 10_000 {
+            return Err(CodecError::TooLong); // too many votes in proposal
+        }
+        let mut pol = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            pol.push(Vote::read(&mut r)?);
+        }
+        let proposal = Self { height, round, block, pol_round, pol, proposer: r.array()?, signature: r.raw(SIG_LEN)?.to_vec() };
+        r.end()?;
+        Ok(proposal)
     }
 }
 

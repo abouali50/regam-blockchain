@@ -23,6 +23,7 @@ pub mod rsvm;
 pub mod rules;
 pub mod state;
 pub mod tx;
+pub mod validator;
 
 pub use block::{Block, Commit, Evidence, Header, Vote};
 pub use codec::{CodecError, Reader, Writer};
