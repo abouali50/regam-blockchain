@@ -79,7 +79,8 @@ pub struct Validator {
     sign_state_path: Option<String>,
     /// The signing state could not be written: nothing is signed until it is.
     unsaved: bool,
-    /// The last failure to write the signing state, for whoever runs the node.
+    /// Why the last write of the signing state failed, for whoever runs the
+    /// node; None once a write succeeds.
     pub storage_error: Option<String>,
 }
 
@@ -240,9 +241,7 @@ impl Validator {
 
     fn stored(&mut self, done: std::io::Result<()>) -> bool {
         self.unsaved = done.is_err();
-        if let Err(e) = &done {
-            self.storage_error = Some(e.to_string());
-        }
+        self.storage_error = done.as_ref().err().map(|e| e.to_string());
         done.is_ok()
     }
 

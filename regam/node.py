@@ -8,6 +8,8 @@ The voting rules are the Tendermint ones:
 
 What a validator has signed and what it is locked on is written to disk before
 the vote leaves the node, so a crash and restart cannot make it contradict itself.
+If the disk refuses the write, nothing leaves: the validator gives no vote and no
+proposal until a write succeeds, however many times it is asked.
 
 A restart must not block the network either, even when every validator restarts
 in the middle of the same round:
@@ -49,6 +51,8 @@ class Node:
         self.seen: dict[tuple, Vote] = {}          # votes observed, to detect equivocation
         self.evidence: dict[bytes, Evidence] = {}  # validator -> proof of double-signing
         self.sign_state_path = sign_state_path
+        self._unsaved = False                      # something in memory is not on disk yet
+        self.storage_error: str | None = None      # why the last write failed; None once one succeeds
         self._reset_height()
         self._load_sign_state()
 
@@ -174,43 +178,51 @@ class Node:
             return
         self.valid_block, self.valid_round, self.valid_polka = block, round_, polka
 
-    def _save_locked_block(self) -> None:
+    def _write(self, path: str, data: bytes) -> bool:
+        """Put a file on disk whole: the old content or the new one, never half of it.
+        False when the disk refuses (full, read-only, gone...): the reason is kept in
+        `storage_error`, and the validator signs nothing until a write succeeds."""
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except OSError as e:
+            self._unsaved, self.storage_error = True, str(e) or type(e).__name__
+            return False
+        self._unsaved, self.storage_error = False, None
+        return True
+
+    def _save_locked_block(self) -> bool:
         path = self.sign_state_path
         if not path:
-            return
+            return True
         w = Writer().u64(self.chain.height + 1).u32(self.valid_round)
         w.var(self.valid_block.encode()).u32(len(self.valid_polka))
         for vote in self.valid_polka:
             w.raw(vote.encode())
-        tmp = path + ".block.tmp"
-        with open(tmp, "wb") as f:
-            f.write(w.done())
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path + ".block")
+        return self._write(path + ".block", w.done())
 
-    def _save_sign_state(self) -> None:
+    def _save_sign_state(self) -> bool:
         path = self.sign_state_path
         if not path:
-            return
+            return True
         data = {
             "height": self.chain.height + 1,
             "locked_hash": self.locked_hash.hex() if self.locked_hash else None,
             "locked_round": self.locked_round,
             "signed": [[h, r, k, v.hex()] for (h, r, k), v in self.signed.items()],
         }
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(data, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        return self._write(path, json.dumps(data).encode())
 
     # ----------------------------------------------------------------- consensus
     def _sign(self, height: int, round_: int, kind: int, block_hash: bytes,
               save: bool = False) -> Vote | None:
         """Sign a vote. A validator never signs two different votes for the same
-        height, round and step: asked again, it repeats the first one."""
+        height, round and step: asked again, it repeats the first one. Nothing is
+        signed that is not on disk first: None while the disk refuses the write."""
         if not self.is_validator:
             return None
         key = (height, round_, kind)
@@ -220,8 +232,8 @@ class Node:
             save = True
         else:
             block_hash = first    # signing anything else here would be a double vote
-        if save:
-            self._save_sign_state()
+        if (save or self._unsaved) and not self._save_sign_state():
+            return None       # asked again, the write is tried again before any vote leaves
         # ML-DSA signing is randomized: keep the vote once signed, so the very same
         # bytes are sent again (the content could not differ anyway: same block hash).
         cache = self.__dict__.setdefault("_vote_cache", {})
@@ -247,7 +259,7 @@ class Node:
     def propose(self, round_: int, now_ms: int) -> Proposal | None:
         """The proposal of this validator for the round, or None when it already
         proposed another block for this round (before a restart) and may not
-        propose a second one."""
+        propose a second one. None too while the disk refuses to record it."""
         c = self.chain
         height = c.height + 1
         key = (height, round_, PROPOSAL)
@@ -268,7 +280,8 @@ class Node:
             pol_round, pol = -1, ()
         if first is None:
             self.signed[key] = block.hash
-            self._save_sign_state()
+        if (first is None or self._unsaved) and not self._save_sign_state():
+            return None
         sig = self.kp.sign(proposal_hash(c.params.chain_id, height, round_, block.hash, pol_round))
         return Proposal(height, round_, block, pol_round, tuple(pol), self.address, sig)
 
@@ -309,7 +322,8 @@ class Node:
             return None
         self.locked_hash, self.locked_round = block.hash, round_
         self.valid_block, self.valid_round, self.valid_polka = block, round_, tuple(prevotes)
-        self._save_locked_block()                 # on disk before the lock itself is recorded
+        if not self._save_locked_block():         # on disk before the lock itself is recorded
+            return None
         return self._sign(self.chain.height + 1, round_, PRECOMMIT, block.hash, save=True)
 
     def on_commit(self, block: Block, commit: Commit) -> None:
