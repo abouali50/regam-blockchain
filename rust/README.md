@@ -17,13 +17,13 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
 | 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** ; les deux API comparées sur le testnet de Paris et sur le mainnet (13 décembre 2026) |
-| 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature | premier temps **fait**, sans aucun serveur ; restent les tours et leurs délais, puis le testnet |
+| 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`). Deuxième temps, première partie : les tours et leurs délais (`regam-core/src/driver.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature ; tout ce qui arrive au pilote des tours d'un nœud Python, rejoué par Rust aux mêmes instants : mêmes votes et propositions émis, mêmes délais armés, même état | premier temps **fait** ; deuxième temps : les tours **faits** dans la bibliothèque, le nœud qui vote sur un réseau local **reste à écrire** ; puis le testnet. Aucun serveur touché |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
 L'étape 4c est prouvée sur tout le mainnet. Aucun nœud Rust ne vote pour autant : celui de
 l'étape 5a observe, il n'a ni clé de validateur ni portefeuille. Le vote n'arrive qu'à
-l'étape 5c, et sur le testnet d'abord. Le premier temps de la 5c est écrit : les règles du
-vote, dans la bibliothèque. Le nœud ne s'en sert pas encore.
+l'étape 5c, et sur le testnet d'abord. De la 5c sont écrits, dans la bibliothèque : les
+règles du vote, puis les tours et leurs délais. Le nœud ne s'en sert pas encore.
 
 ## Étapes 1 à 4c : `regam-core`
 
@@ -34,6 +34,8 @@ python3 rust/vecteurs_rsvm.py            # refaire les scénarios de la machine 
 python3 rust/vecteurs_regles.py          # refaire les chaînes et les transactions d'essai
 python3 rust/vecteurs_reseau.py          # refaire les vecteurs du transport chiffré
 python3 rust/vecteurs_file.py            # refaire les vecteurs de la file des transactions
+python3 rust/vecteurs_vote.py            # refaire ce qu'on demande à un validateur
+python3 rust/vecteurs_tours.py           # refaire les tours du consensus et leurs délais
 python3 -m pytest tests/test_rust.py     # vecteurs neufs + signature Rust vérifiée par Python
 python3 -m pytest tests/test_rust_reseau.py   # le nœud Rust en direct avec des nœuds Python
 ```
@@ -445,9 +447,10 @@ sont donc prouvés que par les essais locaux.
 ## Étape 5c, premier temps : ce que répond un validateur
 
 L'étape 5c se fait en trois temps. Le premier est fait : les règles du vote, comparées à
-celles de Python, sans réseau et sans serveur. Le deuxième sera un nœud Rust qui vote avec
-des validateurs Python sur un réseau local. Le troisième, un essai sur le testnet de Paris
-avec une clé du testnet. Jamais le mainnet à cette étape.
+celles de Python, sans réseau et sans serveur. Le deuxième est un nœud Rust qui vote avec
+des validateurs Python sur un réseau local : sa première partie, les tours et leurs
+délais, est faite (section suivante) ; le nœud lui-même reste à écrire. Le troisième sera
+un essai sur le testnet de Paris avec une clé du testnet. Jamais le mainnet à cette étape.
 
 ### Ce qui est écrit
 
@@ -480,9 +483,10 @@ l'exécuter à part sans toucher à l'état tant qu'il n'est pas final
 (`Chain::add_tip_vote`), désigner le proposeur d'un tour (`select_proposer`), la
 proposition et sa signature (`Proposal`, `proposal_hash`).
 
-Ce qui n'est pas écrit : les tours et leurs délais (`regam/driver.py`), l'envoi des
-propositions et des votes sur le réseau. Rien dans `regam-noeud` n'appelle ce code : le
-nœud Rust observe toujours, il ne peut pas voter.
+Ce qui n'était pas écrit à ce premier temps : les tours et leurs délais
+(`regam/driver.py`), venus depuis (section suivante), et l'envoi des propositions et des
+votes sur le réseau, qui reste à faire. Rien dans `regam-noeud` n'appelle ce code : le nœud
+Rust observe toujours, il ne peut pas voter.
 
 ### Ce qui le prouve
 
@@ -567,9 +571,158 @@ Cette correction ne change rien sur les serveurs tant qu'ils ne sont pas mis à 
 - Les signatures du témoin ne sont pas comparées : Python tire un aléa, Rust non. Celles
   de Rust sont vérifiées avec la clé publique du témoin.
 - Rien n'a tourné sur un réseau : ni délais, ni messages perdus ou en retard, ni deux
-  validateurs Rust ensemble. C'est le deuxième temps.
+  validateurs Rust ensemble. C'est le deuxième temps (les délais et les messages perdus :
+  section suivante, sur une horloge simulée).
 - Dans le réseau « toutes les règles », un double vote prend la moitié du dépôt, et non
   tout comme sur le mainnet, pour que « déjà puni » et « plus rien à prendre » soient deux
   refus distincts. Dans l'autre, un bloc porte au plus trois tickets. Ce sont des
   réglages des genesis d'essai ; aucune règle du mainnet n'est concernée.
 - Le plafond de dix mille votes dans le fichier du bloc n'est pas essayé.
+
+## Étape 5c, deuxième temps, première partie : les tours et leurs délais
+
+Le premier temps dit ce qu'un validateur répond. Celui-ci dit **quand** : à quel moment il
+propose, combien de temps il attend une proposition ou un accord, quand il passe au tour
+suivant, quand un bloc est final. C'est le rôle de `regam/driver.py` dans le nœud Python.
+
+Le deuxième temps a deux parties. Celle-ci est dans la bibliothèque et se prouve sans
+réseau. L'autre, le nœud qui vote pour de bon avec des validateurs Python sur un réseau
+local, **n'est pas écrite**. Aucun nœud Rust ne vote donc encore, nulle part.
+
+### Ce qui est écrit
+
+`regam-core/src/driver.rs` reprend `regam/driver.py`. Il ne lit ni horloge ni réseau :
+celui qui le fait tourner lui donne l'heure à chaque appel, lui remet ce qui arrive, lui
+demande l'heure de son prochain délai, et envoie ce qu'il dépose dans `out`. Le même code
+tourne ainsi sur une horloge simulée (les essais) ou sur une vraie (le nœud, plus tard).
+
+| On lui remet | Fonction | Il peut en sortir |
+| --- | --- | --- |
+| une proposition reçue | `on_proposal` | son vote ; « à faire suivre » ou non |
+| un vote reçu | `on_vote` | son engagement, un bloc final ; « à faire suivre » ou non |
+| un délai échu | `ring` | sa proposition, son vote pour aucun bloc, le tour suivant |
+| des blocs finals reçus en rattrapage | `on_blocks` | le nombre de blocs pris, le motif du refus |
+| rien depuis un moment | `regossip` | sa proposition et tous les votes du bloc en cours, renvoyés |
+
+Quatre délais, les mêmes que Python, au bit près de leur heure :
+
+| Délai | Durée | À l'échéance |
+| --- | --- | --- |
+| son tour de proposer | la pause entre deux blocs, comptée depuis le dernier bloc final (tour 0), sinon tout de suite | il propose |
+| pas de proposition | la pause, plus l'attente d'une proposition, allongée de moitié à chaque tour | il vote pour aucun bloc |
+| votes partagés | une attente fixe, armée quand les votes reçus font un quorum sans qu'un bloc l'ait à lui seul | il s'engage pour aucun bloc |
+| engagements partagés | une attente fixe, armée quand les engagements reçus font un quorum sans qu'un bloc l'ait à lui seul | tour suivant |
+
+Les règles reprises : un bloc est final dès que plus des deux tiers des voix s'y sont
+engagées, à n'importe quel tour ; quand plus d'un tiers des voix est déjà dans un tour plus
+avancé, le nœud le rejoint ; une seule proposition par tour ; rien n'est gardé d'un tour
+à plus de 64 tours du sien ; un délai d'un tour passé ou d'un bloc passé ne fait rien.
+
+La mémoire des blocs proposés est bornée comme dans le nœud Python : deux blocs au plus
+sous un même identifiant, et un budget d'octets pour tous ceux d'une hauteur (64 Mio).
+Quand le budget est atteint, les tours passés cèdent la place, puis, pour le tour en
+cours seulement, les tours à venir les plus lointains. Deux blocs restent toujours : celui
+que le nœud a exécuté pour le voter, et celui auquel il est attaché.
+
+Deux retouches dans `validator.rs` : celui qui signe est maintenant un trait (`Signer`),
+la clé en mémoire n'étant qu'une façon de signer parmi d'autres ; et le validateur garde,
+à côté du bloc auquel il est attaché, les octets de ce bloc.
+
+### Ce qui le prouve
+
+`rust/vecteurs_tours.py` fait tourner de vrais pilotes Python sur une horloge simulée,
+reliés par un réseau simulé qui retarde, perd et mélange les messages. Tout ce qui arrive
+au pilote d'un des nœuds, le témoin, est noté avec l'heure exacte, et tout ce qui en sort ;
+après chaque ligne, son état. Cinq chaînes :
+
+- **« égal »** : quatre validateurs de même poids, toutes les règles, un ennui par bloc :
+  le proposeur coupé du réseau, tous les messages lents et dans le désordre, les
+  engagements perdus, le témoin coupé pendant un bloc puis pendant plusieurs (il rattrape),
+  le témoin redémarré au milieu d'un bloc, puis après des tours ratés, la proposition qui
+  n'arrive jamais au témoin, ou après son délai, l'horloge d'un proposeur en avance de neuf
+  secondes, le témoin que personne n'entend, des messages qu'un pilote doit laisser (autre
+  hauteur, tour trop lointain, signataire inconnu, genre de vote inconnu). Le témoin seul
+  voit un quorum, s'attache au bloc, et le propose de nouveau au tour suivant avec les votes
+  qui le prouvent. Un validateur signe deux votes pour la même étape : la preuve est dans
+  les mains du témoin, puis dans un bloc ;
+- **« inégal »** : poids 5, 10, 7 et 3, les règles du mainnet d'aujourd'hui ;
+- **« plafond »** : le témoin seul, et une main qui lui écrit chaque proposition et chaque
+  vote. La mémoire des blocs est remplie jusqu'à son plafond (abaissé à quelques blocs pour
+  l'essai, à la même ligne dans les deux programmes) : un troisième bloc sous un même
+  identifiant (refusé), un tour à 64 tours du sien (pris) puis à 65 (refusé), les tours passés qui cèdent, le bloc tenu qui reste quoi
+  qu'il arrive, trois redémarrages, un faux bloc sous le bon identifiant, les engagements
+  qui arrivent avant le bloc, un délai de votes partagés qui sonne après l'accord ;
+- **« poids »** : poids 5, 13, 12 et 6. Sur 36 voix, un quorum est 25 et un tiers 12 :
+  exactement un tiers ne suffit pas à faire rejoindre un tour, exactement un quorum
+  suffit à s'attacher et à rendre un bloc final ; le témoin redémarre et retrouve sa
+  propre proposition avant son tour, il ne propose pas une seconde fois ;
+- **« spectateur »** : le témoin n'a pas de siège (poids des autres : 5, 12, 12 et 6, soit
+  35 voix). Il suit les tours, rend les blocs finals, et ne signe jamais rien. Une voix de
+  plus qu'un tiers le fait changer de tour ; le dernier délai d'un tour qu'il a quitté ne
+  le fait pas reculer.
+
+Rust reçoit les mêmes choses aux mêmes heures (`tests/tours.rs`). Dans le jeu du dépôt :
+761 lignes, 491 votes, 176 transactions, 61 blocs, 51 délais qui sonnent, 6 redémarrages. À chaque ligne, ce qui sort du pilote doit être identique,
+dans l'ordre, octet pour octet ; puis trente et un éléments sont comparés : hauteur, tour,
+étape, tours qui ont une proposition, votes et engagements de chaque tour dans leur ordre
+d'arrivée, blocs gardés et leur tour, octets gardés, blocs refusés, délais armés avec leur
+heure au bit près, la pointe, le comité, le bloc tenu, tout ce qui est signé, les preuves,
+la file, et le contenu des deux fichiers de signature. Deux contrôles s'ajoutent : un
+délai ne sonne pas un instant avant son heure (essayé au plus petit pas d'horloge avant),
+et entre deux lignes rien n'est échu que Python n'ait sonné.
+
+Pour que les octets se comparent, le témoin Rust signe ici avec les signatures que le
+témoin Python a faites (elles sont dans le fichier, chacune vérifiée avec sa clé
+publique) : Python tire un aléa en signant. La signature de Rust est essayée au premier
+temps.
+
+À cause de cet aléa, une même graine ne redonne pas deux fois le même réseau. Le
+générateur vérifie donc que le jeu qu'il écrit pour le dépôt contient bien chacun des
+cinquante et un cas attendus, et refuse de l'écrire sinon. `tests/test_rust.py` refait un
+jeu neuf à chaque lancement et le donne à Rust. Soixante-dix autres graines ont été
+essayées à la main au fil de l'écriture, les trente dernières sur la version du dépôt,
+sans un écart.
+
+**Les essais sont-ils assez durs ?** 96 règles de `driver.rs` ont été changées une par
+une (une borne décalée, un contrôle retiré, un délai armé deux fois, un ordre inversé).
+84 font échouer l'essai sur le jeu du dépôt. Les 12 autres ne changent rien de visible, et
+voici pourquoi :
+
+| Changement | Pourquoi rien ne change |
+| --- | --- |
+| la pause comptée depuis maintenant et non depuis le dernier bloc final | un bloc neuf commence toujours à l'instant même où le précédent est final |
+| un délai d'un autre bloc pris pour celui du bloc en cours | tous les délais sont annulés à chaque nouveau bloc |
+| le délai « pas de proposition » accepté hors de son étape | le vote vérifie lui-même l'étape |
+| après un engagement pour aucun bloc, les votes ne sont pas recomptés | émettre l'engagement les recompte déjà ; un nœud sans siège n'a rien de neuf à compter |
+| une proposition d'un autre bloc acceptée par le pilote | le validateur la refuse juste après |
+| dernier recours du budget : autre ordre, pas d'arrêt, tour en cours chassé (3 changements) | à ce point il reste au plus un bloc ordinaire, celui du tour en cours |
+| le bloc déjà exécuté n'est pas essayé le premier | cela n'épargne que du travail ; un bloc refusé est oublié dès que le bon est final |
+| un quorum d'engagements pour aucun bloc traité comme un bloc | aucun bloc ne porte cet identifiant |
+| le pilote continue sur un tour qui n'est plus le sien après s'être engagé | les tables de votes sont vides après un nouveau bloc |
+| un certificat refusé condamne le bloc | impossible par les entrées du pilote : chaque vote compté a été vérifié à son arrivée |
+
+Les passages d'avant en avaient laissé passer vingt-neuf autres. Vingt-sept montraient un
+cas que le jeu ne contenait pas ; deux, un cas que le hasard du réseau n'amenait pas à
+chaque fois. Tous ont été ajoutés aux chaînes écrites à la main : « plafond », « poids » et
+« spectateur » viennent de là.
+
+Ce que le hasard décide encore : sur les 84 changements attrapés, 83 le sont par ces trois
+chaînes seules, dont le déroulement est écrit d'avance. Le dernier (l'heure du dernier
+bloc non notée après un rattrapage) a besoin d'un rattrapage en plein réseau ; le
+générateur exige qu'il y en ait un dans le jeu du dépôt.
+
+### Ce que cette partie ne dit pas
+
+- Aucun nœud Rust ne vote. Le pilote est dans la bibliothèque ; `regam-noeud` ne l'appelle
+  pas, n'a pas de clé de validateur, et observe toujours.
+- Rien n'a tourné sur un vrai réseau ni sur une vraie horloge. Un pilote Rust n'a pas
+  encore tourné parmi des pilotes Python, ni deux pilotes Rust ensemble : c'est la partie
+  qui reste.
+- Le réseau simulé imite ce que le service du nœud Python fait d'un message (une seule
+  fois au pilote, puis aux autres). Le service lui-même, ses connexions et son rattrapage
+  ne sont pas dans cet essai.
+- Les durées sont celles de l'essai (pause d'une seconde, deux secondes pour proposer).
+  Ce sont des réglages du nœud, pas des règles de la chaîne.
+- Le budget de 64 Mio n'est pas atteint pour de bon : le plafond est abaissé pour l'essai.
+- Les réglages des genesis d'essai (époques de dix blocs, comité de trois au moins) ne
+  touchent aucune règle du mainnet.

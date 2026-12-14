@@ -14,6 +14,7 @@ pub mod checkpoint;
 pub mod codec;
 pub mod consensus;
 pub mod crypto;
+pub mod driver;
 pub mod exec;
 pub mod genesis;
 pub mod mempool;
