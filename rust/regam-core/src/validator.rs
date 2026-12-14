@@ -28,7 +28,7 @@
 use crate::block::{proposal_hash, Block, Commit, Evidence, Proposal, Vote, NIL, PRECOMMIT, PREVOTE, PROPOSAL};
 use crate::chain::{Chain, CommitError};
 use crate::codec::{Reader, Writer};
-use crate::consensus::{make_vote, quorum, select_proposer, valid_votes, weight, Ballot};
+use crate::consensus::{quorum, select_proposer, valid_votes, weight, Ballot};
 use crate::crypto::{self, Address, Hash, KeyPair};
 use crate::mempool::Mempool;
 use std::collections::HashMap;
@@ -57,12 +57,28 @@ fn write_whole(path: &str, tmp: &str, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
+/// What signs for a validator: its key, or anything that holds the key for it.
+pub trait Signer: Send {
+    fn address(&self) -> Address;
+    fn sign(&self, msg: &[u8]) -> Vec<u8>;
+}
+
+impl Signer for KeyPair {
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        KeyPair::sign(self, msg)
+    }
+}
+
 /// A step of the consensus: height, round, and proposal, prevote or precommit.
 type Step = (u64, u32, u8);
 
 pub struct Validator {
     /// None: a node that follows without ever signing.
-    kp: Option<KeyPair>,
+    kp: Option<Box<dyn Signer>>,
     /// The double-sign guard: (height, round, step) -> what was signed there, in
     /// the order it was signed (the order of the file).
     signed: Vec<(Step, Hash)>,
@@ -74,6 +90,8 @@ pub struct Validator {
     pub locked_round: i64,
     /// The block that gathered a prevote quorum at this height, with that quorum.
     pub valid_block: Option<Block>,
+    /// The bytes of that block, kept beside it: encoded once.
+    valid_raw: Vec<u8>,
     pub valid_round: i64,
     pub valid_polka: Vec<Vote>,
     sign_state_path: Option<String>,
@@ -88,6 +106,11 @@ impl Validator {
     /// `sign_state_path`: where the signing state lives. A file that is there and
     /// cannot be read stops the validator: it must not sign with its memory lost.
     pub fn new(kp: Option<KeyPair>, sign_state_path: Option<String>, chain: &Chain) -> Result<Self, String> {
+        Self::with_signer(kp.map(|kp| Box::new(kp) as Box<dyn Signer>), sign_state_path, chain)
+    }
+
+    /// The same, with whatever signs in the place of a key held here.
+    pub fn with_signer(kp: Option<Box<dyn Signer>>, sign_state_path: Option<String>, chain: &Chain) -> Result<Self, String> {
         let mut me = Self {
             kp,
             signed: Vec::new(),
@@ -96,6 +119,7 @@ impl Validator {
             locked_hash: None,
             locked_round: -1,
             valid_block: None,
+            valid_raw: Vec::new(),
             valid_round: -1,
             valid_polka: Vec::new(),
             sign_state_path,
@@ -110,16 +134,22 @@ impl Validator {
         self.locked_hash = None;
         self.locked_round = -1;
         self.valid_block = None;
+        self.valid_raw = Vec::new();
         self.valid_round = -1;
         self.valid_polka = Vec::new();
     }
 
     pub fn address(&self) -> Option<Address> {
-        self.kp.as_ref().map(|kp| kp.address)
+        self.kp.as_ref().map(|kp| kp.address())
+    }
+
+    /// The bytes of the block that gathered a prevote quorum at this height, if any.
+    pub fn valid_bytes(&self) -> Option<&[u8]> {
+        self.valid_block.as_ref().map(|_| &self.valid_raw[..])
     }
 
     pub fn is_validator(&self, chain: &Chain) -> bool {
-        self.kp.as_ref().is_some_and(|kp| chain.validators.contains_key(&kp.address))
+        self.kp.as_ref().is_some_and(|kp| chain.validators.contains_key(&kp.address()))
     }
 
     /// What was signed, as (height, round, step, block hash), in the order it was signed.
@@ -189,7 +219,8 @@ impl Validator {
         let Ok(raw) = std::fs::read(format!("{path}.block")) else { return };
         let mut r = Reader::new(&raw);
         let read = (|| {
-            let (height, round, block) = (r.u64().ok()?, r.u32().ok()?, Block::decode(r.var().ok()?).ok()?);
+            let (height, round, kept) = (r.u64().ok()?, r.u32().ok()?, r.var().ok()?);
+            let block = Block::decode(kept).ok()?;
             let count = r.u32().ok()?;
             if count > 10_000 {
                 return None;
@@ -199,9 +230,9 @@ impl Validator {
                 polka.push(Vote::read(&mut r).ok()?);
             }
             r.end().ok()?;
-            Some((height, round, block, polka))
+            Some((height, round, block, kept.to_vec(), polka))
         })();
-        let Some((height, round, block, polka)) = read else { return };
+        let Some((height, round, block, kept, polka)) = read else { return };
         let hash = block.hash();
         if height != chain.height() + 1 || round as i64 != self.locked_round || Some(hash) != self.locked_hash {
             return;
@@ -210,15 +241,18 @@ impl Validator {
             return;
         }
         self.valid_block = Some(block);
+        self.valid_raw = kept;
         self.valid_round = round as i64;
         self.valid_polka = polka;
     }
 
     fn save_locked_block(&mut self, chain: &Chain) -> bool {
         let Some(path) = self.sign_state_path.clone() else { return true };
-        let Some(block) = &self.valid_block else { return true };
+        if self.valid_block.is_none() {
+            return true;
+        }
         let mut w = Writer::new();
-        w.u64(chain.height() + 1).u32(self.valid_round as u32).var(&block.encode()).u32(self.valid_polka.len() as u32);
+        w.u64(chain.height() + 1).u32(self.valid_round as u32).var(&self.valid_raw).u32(self.valid_polka.len() as u32);
         for vote in &self.valid_polka {
             w.raw(&vote.encode());
         }
@@ -265,7 +299,9 @@ impl Validator {
             return None;
         }
         let kp = self.kp.as_ref()?;
-        Some(make_vote(kp, chain.params.chain_id, chain.state.shard_id, height, round, kind, &block_hash))
+        let (chain_id, shard_id) = (chain.params.chain_id, chain.state.shard_id);
+        let signature = kp.sign(&crate::block::vote_hash(chain_id, shard_id, height, round, kind, &block_hash));
+        Some(Vote { chain_id, shard_id, height, round, kind, block_hash, validator: kp.address(), signature })
     }
 
     pub fn sign_nil(&mut self, chain: &Chain, round: u32, kind: u8) -> Option<Vote> {
@@ -355,6 +391,7 @@ impl Validator {
         self.locked_hash = Some(block_hash);
         self.locked_round = round as i64;
         self.valid_block = Some(block.clone());
+        self.valid_raw = block.encode();
         self.valid_round = round as i64;
         self.valid_polka = prevotes.to_vec();
         // on disk before the lock itself is recorded

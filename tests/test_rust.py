@@ -142,6 +142,24 @@ def test_the_rust_validator_answers_what_the_python_validator_answers(tmp_path):
         assert done.returncode == 0, done.stdout + done.stderr
 
 
+def test_the_rust_rounds_run_like_the_python_rounds(tmp_path):
+    # Python validators ran together on a simulated clock through a mistreated network (a
+    # proposer cut off, slow and lost messages, a clock ahead, a double vote, restarts), and
+    # one of them was driven by hand through the cases a network seldom gives (exact quorums,
+    # the budget of block bodies). Everything that reached the round driver of that one was
+    # written down with its time, and everything that left it. The Rust driver is given the
+    # same at the same times: same votes and proposals out, byte for byte, same alarms to the
+    # last bit of their time, same state and same signing files after every line. Fresh each run.
+    fresh = str(tmp_path / "tours.json.gz")
+    made = subprocess.run([sys.executable, os.path.join(RUST, "vecteurs_tours.py"), "--sortie", fresh,
+                           "--graine", str(random.randrange(1 << 30))],
+                          capture_output=True, text=True, timeout=900)
+    assert made.returncode == 0, made.stderr
+    for vectors in ({}, {"REGAM_VECTEURS_TOURS": fresh}):         # the set of the repository, then the fresh one
+        done = run(cargo, "test", "--release", "--quiet", "-p", "regam-core", "--test", "tours", **vectors)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+
 def test_rust_reads_a_genesis_file_and_names_the_same_network(tmp_path):
     from regam import Blockchain, LocalNetwork
     from regam.upgrades import RULES
