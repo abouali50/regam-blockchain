@@ -10,6 +10,7 @@
 //! ```
 
 use crate::crypto::{h, Address, Hash};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const EQ_K: usize = 5;
 pub const EQ_NONCE: usize = 8;
@@ -195,16 +196,24 @@ pub fn verify2(puzzle_log_n: u32, seed: &Hash, address: &Address, proof: &[u8]) 
 
 /// Nonce and solution of the first instance that has one, from the nonce `start`.
 pub fn solve2(puzzle_log_n: u32, seed: &Hash, address: &Address, start: u64) -> Vec<u8> {
+    solve2_until(puzzle_log_n, seed, address, start, &AtomicBool::new(false)).expect("never stopped")
+}
+
+/// The same search, given up as soon as `stop` is set (the epoch ended): None then.
+pub fn solve2_until(puzzle_log_n: u32, seed: &Hash, address: &Address, start: u64, stop: &AtomicBool) -> Option<Vec<u8>> {
     let c = eq_c(puzzle_log_n);
     let mut counter = start;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
         let nonce = counter.to_be_bytes();
         let header = eq_header(seed, address, &nonce);
         for indices in eq_solve(c, &header) {
             if eq_verify(c, &header, &indices) {
                 let mut proof = nonce.to_vec();
                 proof.extend_from_slice(&pack(c, &indices));
-                return proof;
+                return Some(proof);
             }
         }
         counter += 1;
@@ -235,4 +244,20 @@ pub fn verify(p: &crate::params::Params, seed: &Hash, public: &[u8], nonce: &[u8
         return true;
     }
     u64::from_be_bytes(digest[..8].try_into().expect("8 bytes")) >> (64 - p.puzzle_bits) == 0
+}
+
+/// Search a version 1 nonce from `start`, as polw.solve in Python: the first counter
+/// whose digest meets the difficulty. None when `stop` is set before one is found.
+pub fn solve(p: &crate::params::Params, seed: &Hash, public: &[u8], start: u64, stop: &AtomicBool) -> Option<[u8; 8]> {
+    let mut counter = start;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let nonce = counter.to_be_bytes();
+        if verify(p, seed, public, &nonce) {
+            return Some(nonce);
+        }
+        counter = counter.checked_add(1)?;
+    }
 }

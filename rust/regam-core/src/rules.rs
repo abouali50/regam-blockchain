@@ -20,6 +20,17 @@ pub const MAINNET_GENESIS: Hash = [
     0x95, 0x36, 0xf7, 0x75, 0xbf, 0x0b, 0x27, 0x30, 0x16, 0x55, 0x7c, 0x9d, 0x8f, 0xf1, 0x6b, 0xcd,
 ];
 
+/// The number each real network signs with (`Params.chain_id`), as in
+/// regam/upgrades.py (NETWORK_NUMBERS). The number is in every transaction, block
+/// and vote, and it is all that tells one network from another in a signature:
+/// what is signed for a network is valid on every network that carries its number.
+pub const NETWORK_NUMBERS: [(Hash, u32); 1] = [(MAINNET_GENESIS, 7342)];
+
+/// Is this the number of a real network?
+pub fn reserved_number(chain_id: u32) -> bool {
+    NETWORK_NUMBERS.iter().any(|(_, number)| *number == chain_id)
+}
+
 /// First height of each rule (0: from the start; NEVER: not scheduled).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rules {

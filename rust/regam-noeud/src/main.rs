@@ -20,13 +20,35 @@
 //! Une ligne par bloc reçu en direct ; le nombre entre parenthèses est le temps écoulé entre
 //! l'heure écrite dans le bloc par celui qui l'a proposé et son arrivée ici, une fois final.
 //!
+//!   regam-noeud valide <genesis.json> --pair <hôte:port> [--pair …] [options]
+//!
+//! Le nœud qui prend part au consensus, sur un réseau local seulement (étape 5c, deuxième
+//! temps) : il suit la chaîne avec plusieurs pairs, fait suivre ce qu'il a vérifié et, avec
+//! une clé de validateur d'essai, propose et vote. Il refuse le mainnet et tout réseau qui
+//! porte son numéro, et tout pair qui n'est pas sur cette machine.
+//!
+//!   --pair <hôte:port[@clé]>  un pair à appeler (plusieurs fois) ; @clé : sa clé de nœud attendue
+//!   --cle <fichier>           la clé du validateur (le fichier d'un nœud Python) ; sans elle
+//!                             le nœud suit sans jamais signer
+//!   --dossier <dossier>       où sont gardés ce que le validateur a signé (sign_state.json,
+//!                             écrit avant que le vote ne parte) et la clé de nœud ; exigé avec --cle
+//!   --ecoute <hôte:port>      accepter aussi les connexions (port 0 : un port libre)
+//!   --delais <a,b,c,d,e>      en secondes : pause entre deux blocs, attente d'une proposition,
+//!                             des votes, des engagements, période des échos
+//!   --minage non              ne pas miner le ticket de chaque époque
+//!   --blocs <n>               s'arrêter après n blocs rendus finals par ce nœud
+//!   --duree <secondes>        s'arrêter après cette durée (défaut : 60)
+//!   --regles, --api, --tx     comme pour `observe`
+//!
 //!   regam-noeud empreinte < bloc
 //!
 //! Lit un bloc sur l'entrée standard, écrit sa hauteur et son empreinte.
 
 use regam_core::genesis::Genesis;
 use regam_core::rules::Rules;
+use regam_core::driver::Timing;
 use regam_noeud::observer::{Observer, Stop};
+use regam_noeud::service::{Options, Service};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -138,6 +160,169 @@ fn observe(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Is every address this name gives on this very machine?
+fn local(addr: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    match addr.to_socket_addrs() {
+        Ok(found) => {
+            let found: Vec<_> = found.collect();
+            !found.is_empty() && found.iter().all(|a| a.ip().is_loopback())
+        }
+        Err(_) => false,
+    }
+}
+
+const LOCAL_ONLY: &str = "à cette étape, le nœud Rust qui vote ne parle qu'à des nœuds de cette machine (127.0.0.1)";
+
+/// The seed of a validator key, from the key file of a Python node.
+fn read_key(path: &str) -> Result<[u8; 32], String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("fichier de clé {path} : {e}"))?;
+    let data: serde_json::Value = serde_json::from_str(&text).map_err(|_| format!("fichier de clé {path} illisible"))?;
+    let seed = data["private_key"].as_str().ok_or(format!("fichier de clé {path} : pas de clé"))?;
+    unhex32(seed).map_err(|_| format!("fichier de clé {path} : clé illisible"))
+}
+
+/// The node key kept in the folder of the node, made at the first start
+/// (the file of a Python node: node_key.json, readable by its owner only).
+fn node_key(folder: &str) -> Result<x25519_dalek::StaticSecret, String> {
+    let path = format!("{folder}/node_key.json");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let data: serde_json::Value = serde_json::from_str(&text).map_err(|_| format!("{path} illisible"))?;
+        let raw = unhex32(data["private_key"].as_str().ok_or(format!("{path} : pas de clé"))?).map_err(|_| format!("{path} : clé illisible"))?;
+        return Ok(x25519_dalek::StaticSecret::from(raw));
+    }
+    let key = regam_noeud::noise::generate_key();
+    let text = format!(
+        "{{\n  \"public_key\": \"{}\",\n  \"private_key\": \"{}\"\n}}",
+        hex(&regam_noeud::noise::public_bytes(&key)),
+        hex(&key.to_bytes())
+    );
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|e| format!("{path} : {e}"))?;
+    file.write_all(text.as_bytes()).map_err(|e| format!("{path} : {e}"))?;
+    Ok(key)
+}
+
+fn valide(args: &[String]) -> Result<(), String> {
+    let genesis = Genesis::from_json(&std::fs::read_to_string(&args[0]).map_err(|e| format!("{} : {e}", args[0]))?)?;
+    let (mut peers, mut key_file, mut folder, mut listen, mut rules, mut timing) = (Vec::new(), None, None, None, None, None);
+    let (mut mine, mut want, mut duration, mut api, mut accept_tx) = (true, None, 60u64, None, false);
+    let mut rest = args[1..].iter();
+    while let Some(option) = rest.next() {
+        let value = rest.next().ok_or(format!("{option} attend une valeur"))?;
+        match option.as_str() {
+            "--pair" => {
+                let (addr, expected) = match value.split_once('@') {
+                    Some((addr, key)) => (addr, Some(unhex32(key)?)),
+                    None => (value.as_str(), None),
+                };
+                if !local(addr) {
+                    return Err(format!("{addr} : {LOCAL_ONLY}"));
+                }
+                peers.push((addr.to_string(), expected));
+            }
+            "--cle" => key_file = Some(value.clone()),
+            "--dossier" => folder = Some(value.clone()),
+            "--ecoute" => {
+                if !local(value) {
+                    return Err(format!("{value} : {LOCAL_ONLY}"));
+                }
+                listen = Some(std::net::TcpListener::bind(value).map_err(|e| format!("écoute sur {value} : {e}"))?);
+            }
+            "--regles" => rules = Some(Rules::from_json(&std::fs::read_to_string(value).map_err(|e| format!("{value} : {e}"))?)?),
+            "--delais" => {
+                let parts: Vec<f64> = value.split(',').filter_map(|x| x.parse().ok()).filter(|x: &f64| x.is_finite() && *x > 0.0).collect();
+                let [block_interval, propose, prevote, precommit, gossip] = parts[..] else {
+                    return Err("--delais attend cinq durées en secondes, séparées par des virgules".into());
+                };
+                timing = Some(Timing { block_interval, propose, prevote, precommit, gossip });
+            }
+            "--minage" => mine = value != "non",
+            "--blocs" => want = Some(value.parse::<u64>().map_err(|_| "--blocs attend un nombre")?),
+            "--duree" => duration = value.parse().map_err(|_| "--duree attend des secondes")?,
+            "--api" => api = Some(std::net::TcpListener::bind(value).map_err(|e| format!("API sur {value} : {e}"))?),
+            "--tx" => accept_tx = value == "oui",
+            other => return Err(format!("option inconnue : {other}")),
+        }
+    }
+    if peers.is_empty() && listen.is_none() {
+        return Err("aucun pair : donner au moins un --pair ou un --ecoute".into());
+    }
+    let validator = match (&key_file, &folder) {
+        (Some(key), Some(folder)) => Some((read_key(key)?, format!("{folder}/sign_state.json"))),
+        // nothing is signed that is not written on disk first: a validator needs the place for it
+        (Some(_), None) => return Err("--cle exige --dossier : ce que le validateur signe est écrit sur disque avant de partir".into()),
+        (None, _) => None,
+    };
+    let node_key = match &folder {
+        Some(folder) => {
+            std::fs::create_dir_all(folder).map_err(|e| format!("{folder} : {e}"))?;
+            node_key(folder)?
+        }
+        None => regam_noeud::noise::generate_key(),
+    };
+    println!("noeud {}", hex(&regam_noeud::noise::public_bytes(&node_key)));
+    if let Some(listener) = &listen {
+        println!("ecoute {}", listener.local_addr().map_err(|e| e.to_string())?);
+    }
+    let log = Box::new(|line: String| {
+        println!("{line}");
+        let _ = std::io::stdout().flush();
+    });
+    let mut node = Service::start(Options { genesis, rules, validator, node_key, peers, listener: listen, timing, mine }, log)?;
+    {
+        let ledger = node.ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        println!("genese {}", hex(&ledger.chain.genesis_hash));
+        println!("numero {}", ledger.chain.params.chain_id);
+    }
+    match node.address {
+        Some(address) => println!("validateur {}", hex(&address)),
+        None => println!("suiveur (aucune clé : ce nœud ne signe rien)"),
+    }
+    if let Some(listener) = api {
+        node.ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).accept_tx = accept_tx;
+        println!("api {} ({})", listener.local_addr().map_err(|e| e.to_string())?, if accept_tx { "lecture et transactions" } else { "lecture seule" });
+        regam_noeud::api::serve(listener, node.ledger.clone());
+    }
+    let _ = std::io::stdout().flush();
+    let started = Instant::now();
+    let mut failure = None;
+    while started.elapsed() < Duration::from_secs(duration) && want.is_none_or(|n| node.counts.finals < n) {
+        if let Err(e) = node.step(Duration::from_millis(200)) {
+            failure = Some(e);
+            break;
+        }
+    }
+    node.stop();
+    let ledger = node.ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let c = &node.counts;
+    println!("pointe {} {}", ledger.chain.height(), hex(&ledger.chain.tip_hash));
+    println!("racine_etat {}", hex(&ledger.chain.tip.state_root));
+    println!("validateurs {}", ledger.chain.validators.len());
+    println!("vote_actif {}", if node.voting { "oui" } else { "non" });
+    println!("finals {} (dont {} proposés par ce nœud)", c.finals, c.mine);
+    println!("rattrapes {}", c.caught_up);
+    println!("propositions {}", c.proposals);
+    println!("votes {}", c.votes);
+    println!("tickets {}", c.tickets);
+    println!("ecartes {}", c.dropped);
+    println!("duree_s {:.1}", started.elapsed().as_secs_f64());
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    if !ledger.chain.state.check_supply() {
+        return Err("masse monétaire incohérente".into());
+    }
+    println!("RÉUSSI : pointe au bloc {}, {} blocs rendus finals par ce nœud", ledger.chain.height(), c.finals);
+    Ok(())
+}
+
 /// For the cross tests: accept one connection on a local port, answer the
 /// handshake, then send back every message with its type raised by one.
 fn essai_reponse(args: &[String]) -> Result<(), String> {
@@ -176,12 +361,15 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let done = match args.get(1).map(String::as_str) {
         Some("observe") if args.len() >= 4 => observe(&args[2..]),
+        Some("valide") if args.len() >= 3 => valide(&args[2..]),
         Some("empreinte") if args.len() == 2 => empreinte(),
         Some("essai-reponse") if args.len() == 3 => essai_reponse(&args[2..]),
         _ => {
             eprintln!(
                 "usage : regam-noeud observe <genesis.json> <hôte:port> [--reprise f] [--pair clé] \
-                 [--regles f] [--blocs n] [--duree s] [--api hôte:port] [--tx oui]"
+                 [--regles f] [--blocs n] [--duree s] [--api hôte:port] [--tx oui]\n\
+                 \x20       regam-noeud valide <genesis.json> --pair <hôte:port> [--pair …] [--cle f --dossier d] \
+                 [--ecoute hôte:port] [--delais a,b,c,d,e] [--minage non] [--blocs n] [--duree s]"
             );
             std::process::exit(2);
         }

@@ -234,32 +234,83 @@ impl Link {
     /// arrived yet. A quiet peer may stay quiet as long as it likes; a message
     /// that has started must be complete within FRAME_TIMEOUT.
     pub fn poll(&mut self, wait: Duration) -> Result<Option<(u8, Vec<u8>)>, NetError> {
-        let deadline = Instant::now() + wait;
-        let mut buf = vec![0u8; 1 << 16];
-        loop {
-            if let Some(frame) = self.inbox.next()? {
-                self.partial_since = if self.inbox.pending() { Some(Instant::now()) } else { None };
-                return Ok(Some(frame));
-            }
-            if self.partial_since.is_some_and(|t| t.elapsed() > FRAME_TIMEOUT) {
-                return Err(NetError::Timeout);
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            self.stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
-            match self.stream.read(&mut buf) {
-                Ok(0) => return Err(NetError::Closed),
-                Ok(n) => {
-                    self.inbox.feed(&buf[..n])?;
-                    if self.partial_since.is_none() && self.inbox.pending() {
-                        self.partial_since = Some(Instant::now());
-                    }
-                }
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
-                Err(e) => return Err(e.into()),
-            }
+        poll(&mut self.stream, &mut self.inbox, &mut self.partial_since, wait)
+    }
+
+    /// The two sides of the connection, for a node that talks to several peers:
+    /// one thread waits for what the peer says, another sends, and neither holds
+    /// the other up.
+    pub fn split(self) -> Result<(Listening, Sending), NetError> {
+        let stream = self.stream.try_clone()?;
+        let listening = Listening { stream: self.stream, inbox: self.inbox, partial_since: self.partial_since, remote: self.remote };
+        Ok((listening, Sending { stream, tx: self.tx }))
+    }
+}
+
+fn poll(stream: &mut TcpStream, inbox: &mut Inbox, partial_since: &mut Option<Instant>, wait: Duration) -> Result<Option<(u8, Vec<u8>)>, NetError> {
+    let deadline = Instant::now() + wait;
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        if let Some(frame) = inbox.next()? {
+            *partial_since = if inbox.pending() { Some(Instant::now()) } else { None };
+            return Ok(Some(frame));
         }
+        if partial_since.is_some_and(|t| t.elapsed() > FRAME_TIMEOUT) {
+            return Err(NetError::Timeout);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        match stream.read(&mut buf) {
+            Ok(0) => return Err(NetError::Closed),
+            Ok(n) => {
+                inbox.feed(&buf[..n])?;
+                if partial_since.is_none() && inbox.pending() {
+                    *partial_since = Some(Instant::now());
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// The side of a connection that waits for what the peer says.
+pub struct Listening {
+    stream: TcpStream,
+    inbox: Inbox,
+    partial_since: Option<Instant>,
+    pub remote: [u8; 32],
+}
+
+impl Listening {
+    /// As `Link::poll`.
+    pub fn poll(&mut self, wait: Duration) -> Result<Option<(u8, Vec<u8>)>, NetError> {
+        poll(&mut self.stream, &mut self.inbox, &mut self.partial_since, wait)
+    }
+
+    /// A handle to hang up from another thread: both sides then see the end.
+    pub fn hang_up(&self) -> Result<TcpStream, NetError> {
+        Ok(self.stream.try_clone()?)
+    }
+}
+
+/// The side of a connection that sends.
+pub struct Sending {
+    stream: TcpStream,
+    tx: CipherState,
+}
+
+impl Sending {
+    pub fn send(&mut self, mtype: u8, payload: &[u8]) -> Result<(), NetError> {
+        let bytes = seal(&mut self.tx, mtype, payload)?;
+        self.stream.write_all(&bytes)?;
+        Ok(())
+    }
+
+    pub fn close(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }

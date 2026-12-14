@@ -17,13 +17,15 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
 | 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** ; les deux API comparées sur le testnet de Paris et sur le mainnet (13 décembre 2026) |
-| 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`). Deuxième temps, première partie : les tours et leurs délais (`regam-core/src/driver.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature ; tout ce qui arrive au pilote des tours d'un nœud Python, rejoué par Rust aux mêmes instants : mêmes votes et propositions émis, mêmes délais armés, même état | premier temps **fait** ; deuxième temps : les tours **faits** dans la bibliothèque, le nœud qui vote sur un réseau local **reste à écrire** ; puis le testnet. Aucun serveur touché |
+| 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`). Deuxième temps : les tours et leurs délais (`regam-core/src/driver.rs`), puis le nœud qui vote (`regam-noeud/src/service.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature ; tout ce qui arrive au pilote des tours d'un nœud Python, rejoué par Rust aux mêmes instants : mêmes votes et propositions émis, mêmes délais armés, même état ; un validateur Rust et des validateurs Python en direct sur un réseau local : blocs proposés par Rust rendus finals par Python, votes de Rust dans les certificats, arrêt brutal et retour sans double vote | premier temps **fait** ; deuxième temps **fait** : les tours dans la bibliothèque, puis un nœud Rust qui vote avec des validateurs Python **sur un réseau local seulement** ; reste le troisième temps, le testnet. Aucun serveur touché |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
 L'étape 4c est prouvée sur tout le mainnet. Aucun nœud Rust ne vote pour autant : celui de
 l'étape 5a observe, il n'a ni clé de validateur ni portefeuille. Le vote n'arrive qu'à
-l'étape 5c, et sur le testnet d'abord. De la 5c sont écrits, dans la bibliothèque : les
-règles du vote, puis les tours et leurs délais. Le nœud ne s'en sert pas encore.
+l'étape 5c, et sur le testnet d'abord. De la 5c sont écrits : les règles du vote, les tours
+et leurs délais, et un nœud qui vote. Ce nœud n'a voté que sur des réseaux d'essai qui ne
+quittent pas une machine : il refuse le mainnet, tout réseau qui porte son numéro, et tout
+pair qui n'est pas sur la machine. Aucun nœud Rust ne vote sur un serveur.
 
 ## Étapes 1 à 4c : `regam-core`
 
@@ -38,6 +40,7 @@ python3 rust/vecteurs_vote.py            # refaire ce qu'on demande à un valida
 python3 rust/vecteurs_tours.py           # refaire les tours du consensus et leurs délais
 python3 -m pytest tests/test_rust.py     # vecteurs neufs + signature Rust vérifiée par Python
 python3 -m pytest tests/test_rust_reseau.py   # le nœud Rust en direct avec des nœuds Python
+python3 -m pytest tests/test_rust_validateur.py   # un validateur Rust avec des validateurs Python
 ```
 
 ### Les règles
@@ -448,9 +451,9 @@ sont donc prouvés que par les essais locaux.
 
 L'étape 5c se fait en trois temps. Le premier est fait : les règles du vote, comparées à
 celles de Python, sans réseau et sans serveur. Le deuxième est un nœud Rust qui vote avec
-des validateurs Python sur un réseau local : sa première partie, les tours et leurs
-délais, est faite (section suivante) ; le nœud lui-même reste à écrire. Le troisième sera
-un essai sur le testnet de Paris avec une clé du testnet. Jamais le mainnet à cette étape.
+des validateurs Python sur un réseau local : il est fait, en deux parties (les deux
+sections suivantes). Le troisième sera un essai sur le testnet de Paris avec une clé du
+testnet. Jamais le mainnet à cette étape.
 
 ### Ce qui est écrit
 
@@ -484,9 +487,8 @@ l'exécuter à part sans toucher à l'état tant qu'il n'est pas final
 proposition et sa signature (`Proposal`, `proposal_hash`).
 
 Ce qui n'était pas écrit à ce premier temps : les tours et leurs délais
-(`regam/driver.py`), venus depuis (section suivante), et l'envoi des propositions et des
-votes sur le réseau, qui reste à faire. Rien dans `regam-noeud` n'appelle ce code : le nœud
-Rust observe toujours, il ne peut pas voter.
+(`regam/driver.py`) et l'envoi des propositions et des votes sur le réseau, venus depuis
+(les deux sections suivantes).
 
 ### Ce qui le prouve
 
@@ -586,8 +588,8 @@ propose, combien de temps il attend une proposition ou un accord, quand il passe
 suivant, quand un bloc est final. C'est le rôle de `regam/driver.py` dans le nœud Python.
 
 Le deuxième temps a deux parties. Celle-ci est dans la bibliothèque et se prouve sans
-réseau. L'autre, le nœud qui vote pour de bon avec des validateurs Python sur un réseau
-local, **n'est pas écrite**. Aucun nœud Rust ne vote donc encore, nulle part.
+réseau. L'autre est le nœud qui vote pour de bon avec des validateurs Python sur un réseau
+local (section suivante).
 
 ### Ce qui est écrit
 
@@ -713,11 +715,8 @@ générateur exige qu'il y en ait un dans le jeu du dépôt.
 
 ### Ce que cette partie ne dit pas
 
-- Aucun nœud Rust ne vote. Le pilote est dans la bibliothèque ; `regam-noeud` ne l'appelle
-  pas, n'a pas de clé de validateur, et observe toujours.
-- Rien n'a tourné sur un vrai réseau ni sur une vraie horloge. Un pilote Rust n'a pas
-  encore tourné parmi des pilotes Python, ni deux pilotes Rust ensemble : c'est la partie
-  qui reste.
+- Dans ces essais rien ne tourne sur un vrai réseau ni sur une vraie horloge : un pilote
+  Rust parmi des pilotes Python, et deux pilotes Rust ensemble, c'est la section suivante.
 - Le réseau simulé imite ce que le service du nœud Python fait d'un message (une seule
   fois au pilote, puis aux autres). Le service lui-même, ses connexions et son rattrapage
   ne sont pas dans cet essai.
@@ -726,3 +725,137 @@ générateur exige qu'il y en ait un dans le jeu du dépôt.
 - Le budget de 64 Mio n'est pas atteint pour de bon : le plafond est abaissé pour l'essai.
 - Les réglages des genesis d'essai (époques de dix blocs, comité de trois au moins) ne
   touchent aucune règle du mainnet.
+
+## Étape 5c, deuxième temps, seconde partie : un nœud Rust qui vote, sur un réseau local
+
+Le nœud Rust prend un siège de validateur parmi des validateurs Python : il propose des
+blocs, il vote, il mine son ticket. **Sur un réseau d'essai qui ne quitte pas la machine,
+et nulle part ailleurs.** Aucun serveur n'a été touché.
+
+### Ce qui est écrit
+
+`regam-noeud/src/service.rs` reprend `regam/service.py` : la chaîne, le pilote des tours et
+plusieurs pairs, reliés. Ce que le nœud fait d'un message : une fois au pilote, puis aux
+autres pairs s'il était neuf et valide.
+
+- **Plusieurs pairs.** Il appelle ceux qu'on lui nomme (`--pair`), les rappelle toutes les
+  secondes s'ils tombent, et accepte des connexions (`--ecoute`). Pour chaque pair, un fil
+  écoute et un autre envoie : un pair lent ne retient personne, et il est écarté quand
+  trop de messages l'attendent.
+- **Ce qu'il fait suivre.** Seulement ce qu'il a vérifié. Un pair qui envoie un vote, une
+  proposition ou une transaction dont la signature est fausse sous la clé de son auteur
+  est écarté ; un message seulement en retard ou inutile ne l'est pas.
+- **Le rattrapage.** Il demande les blocs qui lui manquent au pair le plus avancé, vérifie
+  le certificat de chacun, et donne les siens à qui les demande.
+- **Le ticket de minage**, à chaque époque, dans les deux versions (celle du mainnet
+  d'aujourd'hui et celle de la règle `POLW2`) : sans lui un validateur perd son siège.
+
+Avant de signer quoi que ce soit, le nœud s'en tient à trois choses :
+
+1. **Il rattrape d'abord.** Tant qu'un pair est plus avancé que lui, il suit et ne signe rien.
+2. **Il lit son fichier de signature à ce moment-là seulement**, contre la chaîne qu'il a
+   rattrapée. Un fichier illisible arrête le nœud.
+3. **Si le fichier dit qu'il a déjà signé plus loin que la chaîne qu'il voit, il continue
+   de suivre.** Il ne signe pas avec une partie de sa mémoire hors d'atteinte.
+
+Ce nœud garde la chaîne en mémoire : après un arrêt il la relit depuis le genesis chez ses
+pairs. Ces trois règles font que ce qu'il avait signé avant l'arrêt le lie toujours après.
+
+Où il refuse de voter, avant d'avoir rien signé :
+
+| Refus | Pourquoi |
+| --- | --- |
+| le mainnet, et tout réseau qui porte son numéro (7342) | un vote signé pour le numéro d'un réseau réel est un vote sur ce réseau (`docs/NUMERO-DE-RESEAU.md`). Les numéros réservés sont dans `regam-core/src/rules.rs`, les mêmes que `regam/upgrades.py` |
+| un pair qui n'est pas sur la machine, une écoute ailleurs que sur `127.0.0.1` | à cette étape il ne vote que sur un réseau local |
+| une clé sans dossier (`--cle` sans `--dossier`) | ce qu'il signe est écrit sur disque avant de partir : il lui faut l'endroit |
+
+```bash
+cd rust && cargo build --release -p regam-noeud
+target/release/regam-noeud valide genesis.json --pair 127.0.0.1:26656 --pair 127.0.0.1:26657 \
+    --cle cle-essai.json --dossier /tmp/validateur-rust
+```
+
+Sans `--cle`, le nœud suit par plusieurs pairs et ne signe jamais. Le fichier de clé et le
+fichier de signature (`sign_state.json`) sont ceux d'un nœud Python, au même format.
+**Une clé, un seul programme à la fois** : deux nœuds lancés avec la même clé, Python ou
+Rust, signeraient chacun de leur côté. Rien dans les fichiers ne l'empêche.
+
+Autour, dans la bibliothèque : la recherche du ticket qu'on peut arrêter quand l'époque
+change (`polw::solve`, `polw::solve2_until`), la transaction du ticket
+(`Transaction::ticket`), jusqu'où va le fichier de signature (`validator::signed_up_to`),
+les numéros de réseau réservés (`rules::NETWORK_NUMBERS`). Dans le nœud : une connexion
+qui se sépare en un côté qui écoute et un côté qui envoie (`Link::split`).
+
+### Ce qui le prouve
+
+`tests/test_rust_validateur.py` lance de vrais nœuds Python (`NodeService`) et le
+programme Rust sur la machine, reliés par le réseau chiffré. Onze essais :
+
+| Essai | Ce qu'il montre |
+| --- | --- |
+| trois validateurs Python et un Rust | Rust rattrape, prend son siège, propose des blocs que les Python rendent finals (certains portent des transactions), ses engagements sont dans leurs certificats, il mine son ticket à chaque époque, et les quatre ont la même chaîne, bloc pour bloc |
+| les règles du mainnet d'aujourd'hui | le même siège sans contrats et avec le ticket de première version |
+| quatre sièges, deux Python éveillés | aucun bloc sans la voix de Rust : la chaîne avance quand il est là, s'arrête quand on le tue, repart quand il revient avec son fichier de signature, au bloc même où il avait été tué |
+| le fichier de signature fixe un vote | il dit que Rust a voté « aucun bloc » au premier tour du bloc en cours ; un validateur sans mémoire voterait le bloc proposé ; celui-ci redonne son premier vote, le tour échoue, le bloc est final à un tour suivant |
+| le fichier va plus loin que la chaîne | il suit et ne signe rien ; le fichier reste tel quel. Fichier illisible : le nœud s'arrête sans avoir signé |
+| les refus | chaque numéro de réseau réservé de `regam/upgrades.py`, des pairs d'une autre machine, une écoute sur toutes les adresses, une clé sans dossier |
+| deux Rust et deux Python | un Python appelle un Rust, un Rust appelle l'autre ; un Python s'arrête : les deux Rust et le dernier Python continuent, chaque certificat porte les deux voix Rust ; un nœud Python qui ne connaît qu'un nœud Rust reçoit de lui toute la chaîne, puis la suit |
+| sans clé, et sans minage | le nœud sans clé suit et ne signe rien ; le validateur qui ne mine pas perd son siège aux époques suivantes, continue de suivre et ne signe plus |
+| un pair qui forge un vote | des votes inutiles mais honnêtes ne lui valent rien ; un vote au nom d'un validateur sous la signature d'une autre clé le fait écarter |
+| un bloc sans son certificat | refusé, le pair écarté ; les mêmes blocs avec leurs certificats sont pris |
+| le disque refuse d'écrire | Rust le dit, ne signe rien, les trois Python continuent sans lui ; le disque revient, il signe de nouveau au bloc suivant |
+
+Dans chaque essai, à la fin : aucun nœud Python ne tient deux votes différents du
+validateur Rust pour une même étape, aucun bloc ne porte de preuve de double vote, son
+dépôt est entier.
+
+**Les essais sont-ils assez durs ?** Onze règles de sûreté du nœud ont été retirées une par
+une (voter sur un réseau au numéro du mainnet, parler à une autre machine, voter avant
+d'avoir rattrapé, voter sans lire son fichier, voter alors que le fichier va plus loin,
+signer dès le départ, garder un pair qui forge un vote, garder un pair qui donne un bloc
+sans certificat, ne rien faire suivre, ne donner aucun bloc, ne pas miner) : chaque fois un
+essai échoue.
+
+**Une course de trois minutes** (à la main, hors de la suite) : deux validateurs Rust et
+deux Python, un bloc toutes les 50 ms, des transferts en continu. 2 462 blocs, proposés
+par chacun à tour de rôle (623 et 605 par les Python, 641 et 593 par les Rust), 3 676
+transactions, 123 époques et autant de tickets minés par chaque nœud Rust. Les deux nœuds
+Rust finissent sur le même bloc que les Python. Aucun pair écarté, aucune faute relevée
+par les nœuds Python dans ce que Rust leur envoie, aucun double vote. La suite, elle, a été
+lancée douze fois de rang : un seul échec, dû à un seuil de l'essai trop serré, corrigé.
+
+### Un second défaut du nœud Python, trouvé ici, pas encore corrigé
+
+Quand le disque refuse d'écrire, le validateur ne donne pas son vote (c'est la correction du
+14 décembre). Mais le pilote des tours ne le lui redemande pas dans le même tour : il a
+déjà noté l'étape comme faite. Si les autres validateurs ont le quorum sans lui, rien ne se
+voit, il revote au bloc suivant. Si sa voix est nécessaire, **la chaîne attend, et continue
+d'attendre après le retour du disque**, jusqu'à ce qu'on redémarre ce nœud.
+
+Vérifié sur des nœuds Python seuls : quatre sièges, trois validateurs éveillés, le disque
+de l'un refusé pendant une seconde et demie puis rendu. Six secondes après, la chaîne est
+au même bloc, le nœud au tour 0, son vote jamais parti. Le pilote Rust fait de même,
+puisqu'il suit Python ligne à ligne.
+
+Ce n'est pas un danger pour ce qui est signé : aucun vote ne part sans être écrit. C'est
+un arrêt possible, que le redémarrage du nœud lève. Il faut deux pannes à la fois pour le
+voir sur un réseau qui supporte un absent. La correction touche le pilote de référence
+(Python) et son double Rust : elle se fera dans une branche à part, pas ici.
+
+### Ce que cette partie ne dit pas
+
+- **Aucun serveur.** Le nœud n'a voté que sur cette machine, avec des clés tirées pour
+  l'essai. Le testnet de Paris est le troisième temps.
+- **Le testnet devra porter son propre numéro.** Le nœud Rust refuse le numéro 7342 ; un
+  testnet créé avant le 14 décembre 2026 le porte encore (`docs/NUMERO-DE-RESEAU.md`).
+- **Pas de base de blocs.** La chaîne est en mémoire : chaque lancement la relit depuis le
+  genesis chez ses pairs, et le nœud ne donne aux autres que les 2 000 derniers blocs.
+- **Pas de recherche de pairs, pas de garde.** Il ne parle qu'aux pairs qu'on lui nomme. Il
+  n'a ni les limites de débit ni le bannissement du nœud Python (`regam/guard.py`) : un pair
+  écarté peut rappeler. Suffisant sur une machine, pas sur un réseau ouvert.
+- **Les durées sont celles des essais** (un bloc toutes les 50 ms). Les délais sont des
+  réglages (`--delais`), pas des règles.
+- **Un arrêt brutal seulement.** Le nœud s'arrête à la fin de sa durée ou quand on le tue ;
+  ce qu'il a signé est déjà sur disque dans les deux cas.
+- Le refus du mainnet par son empreinte ne peut pas être essayé sans son fichier genesis,
+  qui n'est pas dans le dépôt ; le refus par son numéro, qui le couvre aussi, l'est.
