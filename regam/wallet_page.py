@@ -12,7 +12,9 @@ Auteur : Aziz Mernissi
 import functools
 import os
 
+from . import pools
 from .logo import LOGO_DATA_URI
+from .pool_code import POOL_INIT, POOL_RUNTIME
 from .rsvm.script import selector_of
 
 WALLET_HEADERS = (
@@ -26,6 +28,11 @@ WALLET_HEADERS = (
 # their selectors, as REGAM Script computes them from the signatures.
 POOL_BUY = selector_of("buy(u256)").to_bytes(4, "big").hex()
 POOL_SELL = selector_of("sell(u256)").to_bytes(4, "big").hex()
+# The two its creator calls from the page "Créer un pool", which deploys the published
+# code of the pool (regam/pool_code.py) and says what its sheet will say, by the
+# thresholds of the sheet themselves (regam/pools.py).
+POOL_OPEN = selector_of("open(u256)").to_bytes(4, "big").hex()
+POOL_CANCEL = selector_of("cancel()").to_bytes(4, "big").hex()
 
 _PAGE = r"""<!doctype html>
 <html lang="fr">
@@ -102,7 +109,7 @@ Si tu perds à la fois ce navigateur et ta copie papier de la clé, tes REGAM so
 <script>
 "use strict";
 const UNIT = 1000000000n, ALG = 0x01, STORE = 'regam-portefeuille-v1', ITER = 600000;
-const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3, TICKET: 4, TOKEN_TRANSFER: 6, NFT_TRANSFER: 12,
+const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3, TICKET: 4, TOKEN_CREATE: 5, TOKEN_TRANSFER: 6, NFT_TRANSFER: 12,
                CONTRACT_DEPLOY: 15, CONTRACT_CALL: 16, CONTRACT_CALL_TOKEN: 17};
 const enc = new TextEncoder();
 const $ = id => document.getElementById(id);
@@ -358,6 +365,7 @@ function lockScreen() {
   screen(el('div', {class: 'card'},
     el('h2', {}, 'Portefeuille verrouillé'),
     poolLink() ? el('p', {class: 'muted', id: 'pool-next'}, 'Ouvre ton portefeuille pour continuer vers le pool.') : '',
+    createLink() ? el('p', {class: 'muted', id: 'create-next'}, 'Ouvre ton portefeuille pour créer ton pool.') : '',
     el('p', {class: 'mono'}, s.address),
     el('label', {}, 'Mot de passe'), pw, box,
     el('button', {on: {click: go}}, 'Ouvrir'),
@@ -403,6 +411,12 @@ function home() {
       views['Pool'] = () => poolView(want);
       tabs.append(el('button', {on: {click: () => show('Pool')}}, 'Pool'));
       show('Pool');
+    }
+    // Creating a pool: asked by the link "Créer un pool" of the page of the pools.
+    if (createLink() && s.contracts && s.call_tokens && !views['Créer un pool']) {
+      views['Créer un pool'] = createView;
+      tabs.append(el('button', {on: {click: () => show('Créer un pool')}}, 'Créer un pool'));
+      show('Créer un pool');
     }
   }).catch(() => {});
   const show = name => {
@@ -1004,7 +1018,14 @@ const POOL_WHY = {
   'lock ended: buying is closed': 'Le cadenas est terminé : ce pool ne vend plus.',
   'pool not open': 'Ce pool n’est pas ouvert.', 'pool closed': 'Ce pool est fermé.',
   'amount too small': 'Montant trop petit pour ce pool.', 'wrong token': 'Ce n’est pas le jeton de ce pool.',
+  // what the contract answers to its creator (the page "Créer un pool")
+  'the lock must end in the future': 'La fin du cadenas doit être dans le futur.',
+  'the lock date has passed': 'La date du cadenas est déjà passée.',
+  'send the tokens to the pool first': 'Le pool ne détient pas encore ces jetons.',
+  'not enough tokens': 'Il faut déposer plus de jetons.', 'not enough RGC': 'Il faut déposer plus de RGC.',
+  'only the creator': 'Seul le créateur du pool peut faire cela.', 'already opened': 'Ce pool est déjà ouvert.',
 };
+const whyNot = rec => { const why = refusal(rec); return POOL_WHY[why] || why; };
 function cleanName(text, most) {       // a name chosen by a stranger: no hidden or reversing character
   const t = String(text).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').trim();
   return t.length > most ? t.slice(0, most) + '…' : t;
@@ -1151,6 +1172,274 @@ function poolForm(root, title, want, s) {
   mode(side);
 }
 
+// ------------------------------------------------------ creating a pool with a lock
+// What a creator does without a command line: the token (if it does not exist yet), the
+// contract of the pool, the tokens sent to it, its opening. Each is one transaction,
+// asked and signed on its own. Where the creator stands is read on the chain, never
+// remembered: a page closed half-way resumes at the right step.
+const POOL_INIT = '__POOL_INIT__', POOL_RUNTIME = '__POOL_RUNTIME__';
+const POOL_OPEN = '__POOL_OPEN__', POOL_CANCEL = '__POOL_CANCEL__';
+const POOL_DEPLOY_GAS = 1500000, POOL_OPEN_GAS = 250000, POOL_CANCEL_GAS = 200000;
+const POOL_MIN = 1000n;                // MIN_LIQUIDITY of the contract, in smallest units
+const SHARE_WARN_BP = BigInt('__SHARE_WARN_BP__'), SHARE_DANGER_BP = BigInt('__SHARE_DANGER_BP__');
+const LOCK_SHORT_DAYS = Number('__LOCK_SHORT_DAYS__'), LOCK_VERY_SHORT_DAYS = Number('__LOCK_VERY_SHORT_DAYS__');
+const LOCK_MAX_DAYS = 3650, DAY_MS = 86400000, COIN_SYMBOLS = ['RGC', 'REGAM'];
+function createLink() { return location.hash === '#/creer-pool'; }
+let createPick = '';                   // the token just created here: chosen when the form comes back
+const dayOf = ms => new Date(ms).toLocaleDateString('fr-FR', {day: 'numeric', month: 'long', year: 'numeric'});
+const shortOf = id => id.slice(0, 10) + '…' + id.slice(-6);
+const maybe = async path => { try { return await api(path); } catch (e) { if (e.refused) return null; throw e; } };
+const draftKey = () => 'regam-pool-brouillon-' + CHAIN_ID + '-' + wallet.address;
+// The amounts typed for a pool not yet open, kept for comfort only: they fill the form
+// again after a reload, and are read like anything typed (checked before any signature).
+function draft() { try { const d = JSON.parse(localStorage.getItem(draftKey())); return d && typeof d === 'object' ? d : {}; } catch (e) { return {}; } }
+function keepDraft(d) { try { d ? localStorage.setItem(draftKey(), JSON.stringify(d)) : localStorage.removeItem(draftKey()); } catch (e) { /* comfort only */ } }
+
+async function chainNow() {            // the clock of the chain, not the one of this computer
+  const s = await api('/status');
+  return s.height > 0 ? (await api('/block/' + s.height)).timestamp_ms : Date.now();
+}
+// A plain transaction (no contract), then its effect awaited on the chain.
+async function stepTx(box, button, text, kind, to, value, payload, seen) {
+  button.disabled = true;
+  try {
+    const tx = await prepareTx(kind, to, value, payload);
+    if (!confirm(text + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee) +
+                 ' RGC (le réseau prélève le tarif du bloc, souvent moins).')) return false;
+    say(box, 'signature et envoi…', true);
+    const sent = await sendTx(tx);
+    say(box, 'Transmise. En attente d’un bloc (quelques secondes)… Transaction ' + sent.hash, true);
+    for (let i = 0; i < 45; i++) {
+      if (await seen(tx.nonce)) return true;
+      await new Promise(f => setTimeout(f, 2000));
+    }
+    throw new Error('pas encore visible sur la chaîne : regarde l’historique dans un moment, puis rouvre cette page');
+  } catch (e) { say(box, (e.unknown ? 'Attention : ' : 'Refusé : ') + e.message, false); return false; }
+  finally { button.disabled = false; }
+}
+// The latest pool this wallet created that is not open yet, found in its own history.
+async function pendingPool() {
+  const h = await api('/history/' + wallet.address);
+  for (const t of h.txs.filter(t => t.kind === KINDS.CONTRACT_DEPLOY && t.outgoing).slice(0, 8)) {
+    const rec = await maybe('/receipt/' + t.hash);
+    if (!rec || !rec.success || !rec.contract) continue;
+    const s = await maybe('/pool/' + rec.contract);
+    if (s && s.recognized && s.creator === wallet.address && s.state === 'created' && s.token && s.token.known) return s;
+  }
+  return null;
+}
+// What the sheet of the pool will say about the share its creators keep (same thresholds,
+// compared exactly): `kept` units out of `supply`.
+function shareSaid(kept, supply) {
+  const pct = (Number(kept * 10000n / supply) / 100).toLocaleString('fr-FR', {maximumFractionDigits: 2}) + ' %';
+  const over = bp => kept * 10000n > bp * supply;
+  if (over(SHARE_DANGER_BP)) return {level: 'bad', text: 'Tu gardes ' + pct + ' des jetons : la fiche affichera une alerte (plus de la moitié).'};
+  if (over(SHARE_WARN_BP)) return {level: 'warn', text: 'Tu gardes ' + pct + ' des jetons : la fiche le signalera (plus de ' + Number(SHARE_WARN_BP) / 100 + ' %).'};
+  return {level: 'ok', text: 'Tu gardes ' + pct + ' des jetons : rien à signaler sur la fiche.'};
+}
+function lockSaid(days) {
+  if (days < LOCK_VERY_SHORT_DAYS) return {level: 'bad', text: 'Moins de ' + LOCK_VERY_SHORT_DAYS + ' jours : la fiche affichera une alerte.'};
+  if (days < LOCK_SHORT_DAYS) return {level: 'warn', text: 'Moins de ' + LOCK_SHORT_DAYS + ' jours : la fiche dira « cadenas court ».'};
+  return {level: 'ok', text: 'Rien à signaler sur la fiche pour cette durée.'};
+}
+function firstPrice(rgc, tokens, t) {  // both ways, cut: RGC for one token, whole tokens for one RGC
+  const one = 10n ** BigInt(t.decimals);
+  return amount(rgc * one / tokens) + ' RGC (' + (tokens * UNIT / rgc / one).toLocaleString('fr-FR') + ' ' + t.symbol + ' pour 1 RGC)';
+}
+
+function createView() {
+  const title = () => el('h2', {}, 'Créer un pool avec cadenas');
+  const root = el('div', {id: 'create'}, title(), el('p', {class: 'muted'}, 'lecture de la chaîne…'));
+  const fail = text => root.replaceChildren(title(), el('div', {class: 'msg bad', id: 'create-refused'}, text));
+  const start = async () => {
+    const status = await api('/status');
+    if (!status.contracts || !status.call_tokens) return fail('Ce réseau n’a pas les pools.');
+    const pending = await pendingPool();
+    if (pending) await createSteps(root, title(), pending, restart); else await createForm(root, title(), status, restart);
+  };
+  const restart = () => start().catch(e => fail('Le nœud ne répond pas : ' + e.message));
+  restart();
+  return root;
+}
+
+// Step 1: the token, the lock, and the contract of the pool.
+async function createForm(root, title, status, restart) {
+  const mine = (await api('/assets/' + wallet.address)).tokens.filter(t => BigInt(t.balance) > 0n);
+  const d = draft();
+  const pick = el('select', {id: 'create-token'},
+    ...mine.map(t => el('option', {value: t.id}, t.symbol + ' — ' + cleanName(t.name, 30) + ' (' + tokenAmount(t.balance, t.decimals) + ')')),
+    el('option', {value: ''}, 'Créer un nouveau jeton…'));
+  const fresh = el('div', {id: 'create-new'}), box = el('div'), said = el('div', {id: 'create-lock-said'});
+  const sym = el('input', {id: 'new-symbol', placeholder: 'ex. ATLAS', autocomplete: 'off', spellcheck: 'false', maxlength: '12'});
+  const name = el('input', {id: 'new-name', placeholder: 'ex. Atlas Coin', autocomplete: 'off', maxlength: '48'});
+  const supply = el('input', {id: 'new-supply', placeholder: 'ex. 1 000 000 000', inputmode: 'decimal', autocomplete: 'off'});
+  const decimals = el('select', {id: 'new-decimals'}, el('option', {value: '6'}, 'en millionièmes (conseillé)'),
+    el('option', {value: '2'}, 'en centièmes'), el('option', {value: '0'}, 'il ne se divise pas'));
+  const newBox = el('div');
+  const make = el('button', {id: 'new-go', on: {click: async () => {
+    try {
+      const s = sym.value.trim(), n = name.value.trim(), dec = parseInt(decimals.value, 10);
+      if (!/^[A-Z0-9]{1,12}$/.test(s)) throw new Error('le symbole : 1 à 12 lettres majuscules ou chiffres');
+      if (COIN_SYMBOLS.includes(s)) throw new Error('RGC et REGAM désignent la monnaie : choisis un autre symbole');
+      const nb = enc.encode(n);
+      if (!nb.length || nb.length > 48 || /[\x00-\x1f\x7f]/.test(n)) throw new Error('le nom : 1 à 48 caractères, sans retour à la ligne');
+      const units = parseTokenAmount(supply.value, dec);
+      if (BigInt((await api('/account/' + wallet.address)).spendable) <= BigInt(status.create_fee))
+        throw new Error('solde insuffisant : créer un jeton coûte ' + amount(BigInt(status.create_fee)) + ' RGC, rien n’est signé');
+      const payload = concat(be(dec, 1), be(0, 1), be(s.length, 1), enc.encode(s), be(nb.length, 1), nb);
+      const id = nonce => hex(H('regam/token-id', concat(parseAddress(wallet.address), be(nonce, 8))));
+      const done = await stepTx(newBox, make, 'Créer le jeton ' + s + ' (' + n + ')\n\nQuantité totale : ' + tokenAmount(units, dec) + ' ' + s +
+        ', fixe pour toujours. Tu les reçois tous.\nCréer un jeton coûte ' + amount(BigInt(status.create_fee)) + ' RGC, en plus des frais.',
+        KINDS.TOKEN_CREATE, new Uint8Array(32), units, payload,
+        async nonce => { if (!(await maybe('/token/' + id(nonce)))) return false; createPick = id(nonce); return true; });
+      if (done) restart();
+    } catch (e) { say(newBox, e.message, false); }
+  }}}, 'Créer le jeton');
+  fresh.append(el('label', {for: 'new-symbol'}, 'Symbole (majuscules et chiffres, 12 au plus)'), sym,
+    el('label', {for: 'new-name'}, 'Nom'), name,
+    el('label', {for: 'new-supply'}, 'Quantité totale, fixe pour toujours'), supply,
+    el('label', {for: 'new-decimals'}, 'Le jeton se divise'), decimals, newBox, make,
+    el('p', {class: 'muted'}, 'Une fois le jeton créé, la suite s’affiche ici : le cadenas, puis la liquidité.'));
+  const days = el('input', {id: 'create-days', inputmode: 'numeric', autocomplete: 'off', value: /^\d{1,4}$/.test(d.days) ? d.days : '180'});
+  const quick = el('div', {class: 'row'}, ...[30, 90, 180, 365].map(n =>
+    el('button', {class: 'light', on: {click: () => { days.value = String(n); lock(); }}}, n + ' jours')));
+  const readDays = () => {
+    const n = /^\d{1,4}$/.test(days.value.trim()) ? parseInt(days.value, 10) : 0;
+    if (n < 1 || n > LOCK_MAX_DAYS) throw new Error('la durée du cadenas : de 1 à ' + LOCK_MAX_DAYS + ' jours');
+    return n;
+  };
+  const lock = () => {
+    try {
+      const n = readDays(), v = lockSaid(n);
+      said.className = 'msg ' + v.level;
+      said.textContent = 'Fin du cadenas : vers le ' + dayOf(Date.now() + n * DAY_MS) + '. ' + v.text;
+    } catch (e) { said.className = 'msg bad'; said.textContent = e.message; }
+  };
+  const go = el('button', {id: 'create-go', on: {click: async () => {
+    try {
+      const t = mine.find(x => x.id === pick.value);
+      if (!t) throw new Error('choisis d’abord un jeton, ou crée-le');
+      const n = readDays(), until = await chainNow() + n * DAY_MS;
+      const r = await contractTx(box, go, 'Créer le contrat du pool pour le jeton ' + t.symbol + ' (' + shortOf(t.id) + ')\n\n' +
+        'Cadenas jusqu’au ' + dayOf(until) + ' (' + n + ' jours).\nAvant cette date, personne ne pourra retirer la liquidité, pas même toi. ' +
+        'La date pourra être repoussée, jamais avancée.\n\nÀ cette étape, rien n’est encore bloqué.',
+        KINDS.CONTRACT_DEPLOY, new Uint8Array(32), 0n,
+        concat(be(POOL_INIT.length / 2, 4), unhex(POOL_INIT), be(POOL_RUNTIME.length / 2, 4), unhex(POOL_RUNTIME),
+               be(64, 4), unhex(t.id), be(until, 32)), POOL_DEPLOY_GAS);
+      if (!r) return;
+      if (!r.rec.success) return say(box, 'Le pool n’a pas été créé. ' + whyNot(r.rec), false);
+      keepDraft({days: String(n)});
+      restart();
+    } catch (e) { say(box, e.message, false); }
+  }}}, '1. Créer le contrat du pool');
+  if (mine.some(t => t.id === createPick)) pick.value = createPick;
+  const locking = el('div', {id: 'create-locking'}, el('label', {for: 'create-days'}, 'Durée du cadenas, en jours'), days, quick, said);
+  const show = () => { fresh.hidden = pick.value !== ''; go.hidden = locking.hidden = pick.value === ''; };
+  pick.addEventListener('change', show);
+  days.addEventListener('input', lock);
+  root.replaceChildren(title,
+    el('p', {class: 'muted'}, 'Tu déposes des jetons et des RGC dans un pool, et tu les mets sous cadenas jusqu’à une date. ' +
+       'Les acheteurs voient le cadenas avant d’acheter. Quatre étapes au plus, chacune signée à part.'),
+    el('label', {for: 'create-token'}, 'Le jeton du pool'), pick, fresh, locking, box, go);
+  show(); lock();
+}
+
+// Steps 2 and 3: the tokens sent to the pool, then its opening. Or giving it up.
+async function createSteps(root, title, s, restart) {
+  const t = s.token, sym = t.symbol, to = parseAddress(s.address), d = draft();
+  const held = BigInt(s.held.token);
+  const own = BigInt((await api('/token/' + t.id + '/' + wallet.address)).balance);
+  const other = t.creator === wallet.address ? 0n : BigInt((await api('/token/' + t.id + '/' + t.creator)).balance);
+  const supply = BigInt(t.supply), until = s.lock.until_ms, left = Math.max(Math.floor((until - s.now_ms) / DAY_MS), 0);
+  const tokens = el('input', {id: 'create-tokens', inputmode: 'decimal', autocomplete: 'off',
+                              value: held > 0n ? tokenAmount(held, t.decimals) : (typeof d.tokens === 'string' ? d.tokens : '')});
+  const rgc = el('input', {id: 'create-rgc', inputmode: 'decimal', autocomplete: 'off', placeholder: 'ex. 100',
+                           value: typeof d.rgc === 'string' ? d.rgc : ''});
+  const said = el('div', {id: 'create-said'}), box = el('div');
+  const send = el('button', {id: 'create-send'}, '2. Envoyer les jetons au pool');
+  const open = el('button', {id: 'create-open'}, '3. Ouvrir le pool');
+  const quit = el('button', {class: 'light', id: 'create-quit'}, 'Renoncer et reprendre mes jetons');
+  const readTokens = () => {
+    const v = parseTokenAmount(tokens.value, t.decimals);
+    if (v < POOL_MIN) throw new Error('il faut déposer au moins ' + tokenAmount(POOL_MIN, t.decimals) + ' ' + sym);
+    if (v < held) throw new Error('le pool détient déjà ' + tokenAmount(held, t.decimals) + ' ' + sym + ' : dépose au moins autant');
+    if (v - held > own) throw new Error('tu ne détiens que ' + tokenAmount(own, t.decimals) + ' ' + sym);
+    return v;
+  };
+  const readRgc = () => {
+    const v = parseAmount(rgc.value);
+    if (v < POOL_MIN) throw new Error('il faut déposer un peu plus de RGC');
+    return v;
+  };
+  const late = until <= s.now_ms;
+  const draw = () => {
+    keepDraft({...d, tokens: tokens.value, rgc: rgc.value});
+    if (late) {
+      send.hidden = open.hidden = true; said.className = 'msg bad';
+      said.textContent = 'La date du cadenas est passée : ce pool ne peut plus être ouvert. Renonce à ce pool pour reprendre ce qu’il contient, puis crées-en un autre.';
+      return;
+    }
+    let v = null;
+    try { v = readTokens(); } catch (e) { if (tokens.value.trim()) { said.className = 'msg bad'; said.textContent = e.message; } else { said.className = ''; said.textContent = ''; } }
+    send.hidden = v === null || v <= held; open.hidden = v === null || v > held;
+    if (v === null) return;
+    const share = shareSaid(own - (v - held) + other, supply);
+    let price = '';
+    try { price = 'Premier prix : 1 ' + sym + ' = ' + firstPrice(readRgc(), v, t) + '. '; } catch (e) { /* no RGC typed yet */ }
+    said.className = 'msg ' + share.level; said.textContent = price + share.text;
+  };
+  send.addEventListener('click', async () => {
+    try {
+      const v = readTokens(), more = v - held;
+      const done = await stepTx(box, send, 'Envoyer ' + tokenAmount(more, t.decimals) + ' ' + sym + ' (jeton ' + shortOf(t.id) + ') au pool\n' + s.address +
+        '\n\nTant que le pool n’est pas ouvert, tu peux renoncer et les reprendre.', KINDS.TOKEN_TRANSFER, to, more, unhex(t.id),
+        async () => BigInt((await api('/token/' + t.id + '/' + s.address)).balance) >= v);
+      if (done) restart();
+    } catch (e) { say(box, e.message, false); }
+  });
+  open.addEventListener('click', async () => {
+    try {
+      const v = readTokens(), r = readRgc();
+      const now = await api('/pool/' + s.address);
+      if (!now.recognized || now.state !== 'created' || now.creator !== wallet.address) throw new Error('ce pool n’est plus à ouvrir, rien n’est signé');
+      if (BigInt(now.held.token) < v) throw new Error('le pool ne détient pas encore ces jetons, rien n’est signé');
+      const acc = await api('/account/' + wallet.address);
+      if (BigInt(acc.spendable) <= r) throw new Error('solde insuffisant : ' + amount(acc.spendable, 4) + ' RGC disponibles, rien n’est signé');
+      const res = await contractTx(box, open, 'Ouvrir le pool ' + shortOf(s.address) + '\n\nJe dépose ' + tokenAmount(v, t.decimals) + ' ' + sym + ' et ' + amount(r) + ' RGC' +
+        '\nPremier prix : 1 ' + sym + ' = ' + firstPrice(r, v, t) + '\n\nCadenas jusqu’au ' + dayOf(until) + '.\nÀ partir de maintenant, cette liquidité est bloquée ' +
+        'jusqu’à cette date : personne ne peut la retirer, pas même toi.', KINDS.CONTRACT_CALL, to, r, concat(unhex(POOL_OPEN), be(v, 32)), POOL_OPEN_GAS);
+      if (!res) return;
+      if (!res.rec.success) return say(box, 'Le pool n’a pas été ouvert. ' + whyNot(res.rec) + ' Tes RGC te restent, seuls les frais sont payés.', false);
+      keepDraft(null);
+      root.replaceChildren(title, el('div', {class: 'msg ok', id: 'create-done'}, 'Ton pool est ouvert : ' + tokenAmount(v, t.decimals) + ' ' + sym +
+        ' et ' + amount(r) + ' RGC sous cadenas jusqu’au ' + dayOf(until) + '.'),
+        el('p', {}, el('a', {href: '/pools#/' + s.address, id: 'create-sheet'}, 'Voir la fiche de mon pool')),
+        el('p', {class: 'muted'}, 'Son adresse, à donner aux acheteurs :'), el('p', {class: 'mono'}, s.address));
+    } catch (e) { say(box, e.message, false); }
+  });
+  quit.addEventListener('click', async () => {
+    const res = await contractTx(box, quit, 'Renoncer au pool ' + shortOf(s.address) + ' ?\n\nLes jetons et les RGC qu’il contient te reviennent. ' +
+      'Ce contrat est alors fermé pour toujours : pour un nouveau pool, il faudra en créer un autre.', KINDS.CONTRACT_CALL, to, 0n, unhex(POOL_CANCEL), POOL_CANCEL_GAS);
+    if (!res) return;
+    if (!res.rec.success) return say(box, 'Refusé par le contrat. ' + whyNot(res.rec), false);
+    keepDraft(null);
+    restart();
+  });
+  tokens.addEventListener('input', draw); rgc.addEventListener('input', draw);
+  root.replaceChildren(title,
+    el('div', {class: 'msg ok', id: 'create-made'}, 'Le contrat de ton pool est créé. Il n’est pas encore ouvert : rien n’est bloqué.'),
+    el('p', {id: 'create-token-said'}, el('b', {}, sym), ' ', el('span', {class: 'muted'}, cleanName(t.name, 60)),
+       t.open ? el('span', {class: 'muted'}, ' · émission ouverte : la fiche le signalera') : ''),
+    el('p', {class: 'muted', id: 'create-lock'}, 'Cadenas jusqu’au ' + dayOf(until) + ' (' + left + ' jours). ' + lockSaid(left).text),
+    el('p', {class: 'mono'}, s.address),
+    el('label', {for: 'create-tokens'}, 'Jetons déposés dans le pool (tu détiens ' + tokenAmount(own, t.decimals) + ' ' + sym +
+       (held > 0n ? ', le pool en détient déjà ' + tokenAmount(held, t.decimals) : '') + ')'), tokens,
+    el('label', {for: 'create-rgc'}, 'RGC déposés dans le pool'), rgc, said, box, send, open,
+    el('p', {class: 'muted', style: 'margin-top:14px'}, 'Le premier prix est le rapport entre les RGC et les jetons déposés. ' +
+       'Plus le pool est petit, plus un achat fait bouger le prix.'), quit);
+  draw();
+}
+
 function keyView() {
   const pw = el('input', {type: 'password', autocomplete: 'current-password'});
   const out = el('div'), box = el('div');
@@ -1190,4 +1479,10 @@ def wallet_page(chain_id: int = 7342) -> str:
         return (_PAGE.replace("__LOGO__", LOGO_DATA_URI)
                 .replace("__CHAIN_ID__", str(int(chain_id)))
                 .replace("__POOL_BUY__", POOL_BUY).replace("__POOL_SELL__", POOL_SELL)
+                .replace("__POOL_OPEN__", POOL_OPEN).replace("__POOL_CANCEL__", POOL_CANCEL)
+                .replace("__POOL_INIT__", POOL_INIT.hex()).replace("__POOL_RUNTIME__", POOL_RUNTIME.hex())
+                .replace("__SHARE_WARN_BP__", str(pools.CREATOR_SHARE_WARN_BP))
+                .replace("__SHARE_DANGER_BP__", str(pools.CREATOR_SHARE_DANGER_BP))
+                .replace("__LOCK_SHORT_DAYS__", str(pools.LOCK_SHORT_MS // pools.DAY_MS))
+                .replace("__LOCK_VERY_SHORT_DAYS__", str(pools.LOCK_VERY_SHORT_MS // pools.DAY_MS))
                 .replace("__PQ__", f.read()))

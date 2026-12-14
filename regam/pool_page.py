@@ -597,14 +597,23 @@ function listLine(p) {
     el('span', {class: 'chk'}, said ? el('span', {class: 'mark', 'aria-hidden': 'true'}, MARKS[level]) : '', said)));
 }
 async function home() {
-  let contracts = true;
-  try { contracts = !!(await api('/status')).contracts; } catch (e) { /* said when a sheet is asked */ }
+  let contracts = true, creating = false;
+  try { const s = await api('/status'); contracts = !!s.contracts; creating = contracts && !!s.call_tokens; }
+  catch (e) { /* said when a sheet is asked */ }
   if (shown) return;
   const pools = el('section', {id: 'pools'}), list = el('ul', {class: 'list'});
+  // The door of the creators. The wallet signs, not this page: the link only leads there,
+  // and a wallet only opens on a secure address (https).
+  const makers = el('section', {id: 'makers', hidden: ''}, el('h2', {}, 'Tu as un jeton, ou tu veux en créer un ?'),
+    el('p', {}, 'Dépose ta liquidité dans un pool et mets-la sous cadenas. Les acheteurs verront la durée du cadenas avant d’acheter.'),
+    window.isSecureContext
+      ? el('p', {}, el('a', {class: 'go', id: 'create', href: '/portefeuille#/creer-pool'}, 'Créer un pool'))
+      : el('p', {class: 'note', id: 'create-insecure'}, 'Pour créer un pool, il faut ouvrir cette page par une adresse en https : à cette adresse-ci, le portefeuille ne peut pas s’ouvrir.'));
+  makers.hidden = !creating;
   const v = el('div', {class: 'intro'},
     el('h1', {}, 'Voir le cadenas avant d’acheter'),
     el('p', {}, 'Sur REGAM, le créateur d’un jeton peut déposer sa liquidité dans un pool et la mettre sous cadenas jusqu’à une date. Tant que le cadenas tient, il ne peut pas la retirer.'),
-    pools,
+    pools, makers,
     el('section', {}, el('h2', {}, 'Ce que montre la fiche d’un pool'),
       el('ul', {},
         el('li', {}, 'si le contrat est bien le pool officiel, et pas une imitation ;'),
