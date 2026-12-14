@@ -9,6 +9,38 @@ use crate::crypto::{self, Address, Hash};
 use crate::exec::{Refused, Rule};
 use std::collections::{BTreeMap, HashMap};
 
+/// The proposer of a round: weighted by voting power, deterministic, and unknown
+/// until the previous block is final. None for an empty committee.
+pub fn select_proposer(validators: &BTreeMap<Address, u32>, tip_hash: &Hash, height: u64, round: u32) -> Option<Address> {
+    let total: u128 = validators.values().map(|n| *n as u128).sum();
+    if total == 0 {
+        return None;
+    }
+    let seed = crypto::h(b"regam/proposer", &[tip_hash, &height.to_be_bytes(), &round.to_be_bytes()]);
+    // the 256-bit seed, read as a number, modulo the total of the votes
+    let mut point = seed.iter().fold(0u128, |acc, byte| (acc * 256 + *byte as u128) % total) as i128;
+    for (address, votes) in validators {
+        point -= *votes as i128;
+        if point < 0 {
+            return Some(*address);
+        }
+    }
+    unreachable!("the point is below the total")
+}
+
+/// A vote signed with `kp`.
+pub fn make_vote(kp: &crypto::KeyPair, chain_id: u32, shard_id: u32, height: u64, round: u32, kind: u8, block_hash: &Hash) -> Vote {
+    let signature = kp.sign(&crate::block::vote_hash(chain_id, shard_id, height, round, kind, block_hash));
+    Vote { chain_id, shard_id, height, round, kind, block_hash: *block_hash, validator: kp.address, signature }
+}
+
+/// Two different votes of one validator for the same height, round and step?
+pub fn is_equivocation(ev: &crate::block::Evidence) -> bool {
+    let (a, b) = (&ev.vote_a, &ev.vote_b);
+    (a.chain_id, a.shard_id, a.height, a.round, a.kind, a.validator) == (b.chain_id, b.shard_id, b.height, b.round, b.kind, b.validator)
+        && a.block_hash != b.block_hash
+}
+
 /// Smallest voting weight strictly greater than 2/3 of the total.
 pub fn quorum(total: u64) -> u64 {
     total * 2 / 3 + 1

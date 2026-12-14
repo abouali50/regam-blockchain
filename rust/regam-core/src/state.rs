@@ -133,6 +133,7 @@ fn bucket_hash(entries: Option<&BTreeMap<[u8; 32], Hash>>) -> Hash {
 }
 
 /// Complete binary tree over the bucket hashes, stored as a flat array.
+#[derive(Clone)]
 struct StateTree {
     nodes: Vec<Hash>,
 }
@@ -182,6 +183,7 @@ impl StateTree {
     }
 }
 
+#[derive(Clone)]
 pub struct State {
     pub shard_id: u32,
     pub accounts: HashMap<Address, Account>,
