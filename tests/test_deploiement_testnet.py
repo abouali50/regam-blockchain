@@ -107,3 +107,26 @@ def test_the_tap_script_keeps_away_from_the_mainnet():
     # après une remise à zéro, la mise à jour dit de rouvrir le robinet
     update = text("testnet-rsvm.sh")
     assert "TAP_LOST=1" in update and "Pour le rouvrir : bash deploy/testnet-robinet.sh" in update
+
+
+def test_a_test_chain_never_keeps_the_number_of_the_mainnet():
+    """Ce qui est signé sur un réseau vaut sur tout réseau du même numéro : une chaîne
+    d'essai qui porte celui du mainnet doit repartir avec le sien, et n'a pas de robinet."""
+    update, tap = text("testnet-rsvm.sh"), text("testnet-robinet.sh")
+    # la mise à jour : refusée avant que quoi que ce soit ne soit relancé, avec la marche à suivre
+    refuse = update.index('own_number "$DATA_DIR/genesis.json" || die')
+    assert refuse < update.index('compatible "$DATA_DIR/genesis.json" || die') < update.index('step "4/6')
+    said = update[refuse:update.index("\n", refuse)]
+    assert "porte le numero de reseau du mainnet" in said and "RSVM_RESET=1" in said
+    assert "Rien n'a ete modifie." in said
+    assert "from regam.upgrades import reserved_number" in update
+    # une nouvelle chaîne d'essai laisse la commande tirer son numéro : elle n'en impose aucun
+    init = update[update.index("python3 -m regam init"):]
+    assert "--chain-id" not in init[:init.index("\n", init.index("\n") + 1)]
+    assert "Numero du reseau : %s" in update
+    # le robinet : jamais sur un tel réseau, et le script dit quoi faire
+    assert "Faucet.allowed_on(chain.genesis_hash, chain.params.chain_id)" in tap
+    case = tap[tap.index('case "$KIND" in'):tap.index('step "1/5')]
+    assert "4) die" in case and "porte le numero de reseau du mainnet" in case
+    assert "RSVM_RESET=1 bash deploy/testnet-rsvm.sh" in case and "*) die" in case
+    assert case.count("Rien n'a ete modifie.") == 2

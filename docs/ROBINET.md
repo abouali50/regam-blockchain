@@ -21,6 +21,11 @@ Le robinet y est refusé à trois endroits, chacun suffisant à lui seul :
 | `Faucet.give` (chaque don) | même un robinet fabriqué autrement ne donne rien sur un réseau listé (refus `real`) |
 | `deploy/testnet-robinet.sh` | le script lit la genèse avant d'écrire quoi que ce soit, et refuse aussi le code et les dossiers du mainnet |
 
+Il est refusé de la même façon, aux trois mêmes endroits, sur un réseau d'essai qui
+**porterait le numéro d'un réseau réel** : ce qu'un visiteur y signe vaudrait aussi sur le
+réseau réel, et le robinet est ce qui invite les visiteurs. Un tel réseau repart d'abord
+avec son propre numéro (`docs/NUMERO-DE-RESEAU.md`).
+
 Sans robinet, un nœud n'a ni la page (`GET /robinet` : 404), ni la route (`/faucet` : 404),
 et son `/status` est exactement celui d'avant le robinet (aucune ligne `faucet`) : le
 portefeuille et la page des pools ne montrent alors ni bouton ni lien. Le site du mainnet

@@ -65,6 +65,15 @@ for db in glob.glob(os.path.join(sys.argv[2], "node*", "chain.db")):
 PY
 ) >/dev/null 2>&1; }
 
+# Le numero de reseau de la chaine d'essai (il est dans chaque signature). Une chaine
+# d'essai qui porte le numero du mainnet est dangereuse : ce qui y est signe vaut aussi
+# sur le mainnet. number_of rend ce numero ; own_number dit s'il est bien le sien seul.
+number_of()   { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['params']['chain_id'])" "$1" 2>/dev/null || true; }
+own_number()  { (cd "$CODE_DIR" && python3 -c "
+import json, sys
+from regam.upgrades import reserved_number
+sys.exit(1 if reserved_number(json.load(open(sys.argv[1]))['params']['chain_id']) else 0)" "$1"); }
+
 [ "$(id -u)" = 0 ] || die "lance ce script en root"
 command -v systemctl >/dev/null || die "systemd est requis"
 command -v python3 >/dev/null || die "python3 est absent"
@@ -138,6 +147,7 @@ PY
     || die "le reseau n'a pas ete cree (voir la ligne ci-dessus). Rien n'a ete installe."
   NEW=1
 else
+  own_number "$DATA_DIR/genesis.json" || die "cette chaine d'essai porte le numero de reseau du mainnet ($(number_of "$DATA_DIR/genesis.json")) : ce qui est signe ici vaudrait aussi sur le mainnet. Relance avec RSVM_RESET=1 devant 'bash' : la nouvelle chaine d'essai aura son propre numero (ses pools et ses RGC d'essai repartent de zero). Rien n'a ete modifie."
   compatible "$DATA_DIR/genesis.json" || die "cette version change les regles de la chaine d'essai : relance avec RSVM_RESET=1 devant 'bash' pour repartir d'une nouvelle genese. Rien n'a ete modifie."
   echo "chaine d'essai existante conservee ($DATA_DIR)"
   NEW=0
@@ -262,6 +272,7 @@ IP="$( (ip -4 route get 1.1.1.1 2>/dev/null || true) | sed -n 's/.* src \([0-9.]
 printf '\n==================================================================\n'
 printf ' TESTNET RSVM EN MARCHE : hauteur %s -> %s en 8 secondes, contrats actifs\n' "$H1" "$H2"
 printf ' Page en direct : http://%s:%s/\n' "${IP:-IP_DU_SERVEUR}" "${STATUS_PORT:-$TX_PORT}"
+printf ' Numero du reseau : %s (propre a ce testnet : ce qui est signe ici ne vaut pas sur le mainnet)\n' "$(number_of "$DATA_DIR/genesis.json")"
 printf ' Compteur       : %s\n' "${COMPTEUR:-(voir $NOTE)}"
 printf ' Coffre         : %s\n' "${COFFRE:-(voir $NOTE)}"
 printf ' Essayer        : rsvm contract --address %s --call ""\n' "${COMPTEUR:-RG...}"

@@ -149,7 +149,9 @@ def test_wallet_in_the_browser(tmp_path, procs):
         assert twice == [False, True, True]
 
         # what is signed was shown: network and maximum fee (second review, point 14)
-        assert any("Réseau REGAM 7342" in m and "frais maximum" in m for m in dialogs)
+        number = json.loads(get(rpc, "/status")[2])["chain_id"]      # le numéro propre à ce réseau d'essai
+        assert number != 7342
+        assert any(f"Réseau REGAM {number}" in m and "frais maximum" in m for m in dialogs)
 
         # left unused past the limit, the next touch locks instead of renewing (point 15)
         page.evaluate("lastUse = Date.now() - 6 * 60 * 1000")

@@ -9,6 +9,9 @@ visitor, and must never exist on a real network:
 - it exists only when the configuration of the node names a key for it, and never on a
   network listed in upgrades.ACTIVATIONS: a listed network is a running, real one
   (the mainnet), and a tap configured there by mistake stays closed;
+- nor on a network that carries the number of a listed one (upgrades.NETWORK_NUMBERS):
+  what a visitor signs there would be valid on the real network too, and a tap is what
+  invites visitors. Such a test network starts again with a number of its own first;
 - one gift per address and per day, a few per client address and per day, a total per
   day, and nothing to an address that already holds as much as a gift;
 - its wallet holds little: what it can lose is what was put into it.
@@ -27,7 +30,7 @@ import time
 from .crypto import KeyPair, format_address
 from .mempool import MempoolError
 from .transaction import transfer
-from .upgrades import ACTIVATIONS
+from .upgrades import ACTIVATIONS, reserved_number
 
 UNIT = 10 ** 9
 DAY_MS = 86_400_000
@@ -77,20 +80,28 @@ class Faucet:
         self._gifts: list[int] = []                    # times of all the gifts of the day
 
     @staticmethod
-    def allowed_on(genesis_hash: bytes) -> bool:
-        """Never on a listed network: a running, real one (upgrades.ACTIVATIONS)."""
-        return genesis_hash.hex() not in ACTIVATIONS
+    def allowed_on(genesis_hash: bytes, chain_id: int) -> bool:
+        """Never on a listed network: a running, real one (upgrades.ACTIVATIONS). Nor on
+        a network that carries the number of one: what is signed there is valid on the
+        real network too (upgrades.NETWORK_NUMBERS)."""
+        return genesis_hash.hex() not in ACTIVATIONS and not reserved_number(chain_id)
 
     @classmethod
-    def from_config(cls, cfg, genesis_hash: bytes, log=None) -> "Faucet | None":
+    def from_config(cls, cfg, genesis_hash: bytes, chain_id: int, log=None) -> "Faucet | None":
         """The tap the configuration of a node asks for ({"key": path, "amount": coins,
-        "per_client": n, "per_day": n}), or None: not asked for, a real network, or a
-        configuration that cannot be read. A node always starts, with or without it."""
+        "per_client": n, "per_day": n}), or None: not asked for, a real network, a network
+        that shares the number of one, or a configuration that cannot be read. A node
+        always starts, with or without it."""
         say = log or (lambda _msg: None)
         if not cfg:
             return None
-        if not cls.allowed_on(genesis_hash):
+        if genesis_hash.hex() in ACTIVATIONS:
             say("robinet : refusé, ce réseau est un réseau réel (aucune pièce n'est donnée)")
+            return None
+        if not cls.allowed_on(genesis_hash, chain_id):
+            say(f"robinet : refusé, ce réseau porte le numéro d'un réseau réel ({chain_id}) : ce qui "
+                "est signé ici vaudrait aussi là-bas. Il lui faut d'abord son propre numéro (une "
+                "nouvelle chaîne d'essai)")
             return None
         try:
             with open(cfg["key"], encoding="utf-8") as f:
@@ -137,8 +148,9 @@ class Faucet:
         self._forget(now)
         chain = service.node.chain
         who = client_key(client)
-        if not self.allowed_on(chain.genesis_hash):
-            raise FaucetRefused("real")       # however this tap was made: never real coins
+        if not self.allowed_on(chain.genesis_hash, chain.params.chain_id):
+            # however this tap was made: never real coins, nor signatures a real network takes
+            raise FaucetRefused("real")
         if to == self.address:
             raise FaucetRefused("self")
         if to in self._by_address:

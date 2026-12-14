@@ -12,6 +12,7 @@ import asyncio
 import http.client
 import json
 import os
+from dataclasses import replace
 
 import pytest
 
@@ -28,13 +29,15 @@ from regam.network import LocalNetwork
 from regam.rpc import RpcServer
 from regam.service import NodeService
 from regam.transaction import TRANSFER
-from regam.upgrades import ACTIVATIONS
+from regam.upgrades import ACTIVATIONS, NETWORK_NUMBERS
 from regam.wallet_page import wallet_page
 
 from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
-from test_network import FAST, make_genesis, wait_until
+from test_network import FAST, P as NETWORK_P, make_genesis, wait_until
 
-P = Params(epoch_blocks=5, committee_min=4, max_block_txs=100, puzzle_log_n=4, puzzle_r=1,
+# Un réseau d'essai a son propre numéro : jamais celui du mainnet (un robinet y serait refusé).
+NUMBER = 734_200_001
+P = Params(chain_id=NUMBER, epoch_blocks=5, committee_min=4, max_block_txs=100, puzzle_log_n=4, puzzle_r=1,
            puzzle_bits=2, unbonding_blocks=7)
 FEE = P.base_fee * P.max_fee_multiplier
 GIFT = 20 * UNIT
@@ -229,16 +232,17 @@ def test_des_reglages_insenses_sont_refuses():
 def test_le_mainnet_est_un_reseau_reel_et_n_a_jamais_de_robinet(tmp_path, monkeypatch):
     assert MAINNET in ACTIVATIONS
     for listed in ACTIVATIONS:                                   # tout réseau listé est un réseau réel
-        assert Faucet.allowed_on(bytes.fromhex(listed)) is False
-    assert Faucet.allowed_on(bytes(32)) is True                  # un réseau d'essai n'est pas listé
+        assert Faucet.allowed_on(bytes.fromhex(listed), NETWORK_NUMBERS[listed]) is False
+        assert Faucet.allowed_on(bytes.fromhex(listed), NUMBER) is False
+    assert Faucet.allowed_on(bytes(32), NUMBER) is True          # un réseau d'essai n'est pas listé
     path = str(tmp_path / "robinet.json")
     key = KeyPair.generate()
     with open(path, "w") as f:
         json.dump({"private_key": key._seed.hex()}, f)
     said = []
-    assert Faucet.from_config({"key": path}, bytes.fromhex(MAINNET), said.append) is None
-    assert len(said) == 1 and "réseau réel" in said[0]
-    assert isinstance(Faucet.from_config({"key": path}, bytes(32), said.append), Faucet)
+    assert Faucet.from_config({"key": path}, bytes.fromhex(MAINNET), 7342, said.append) is None
+    assert len(said) == 1 and "ce réseau est un réseau réel" in said[0]
+    assert isinstance(Faucet.from_config({"key": path}, bytes(32), NUMBER, said.append), Faucet)
     # même un robinet fabriqué à la main ne donne rien sur un réseau listé
     n = Net()
     monkeypatch.setattr(faucet_module, "ACTIVATIONS", {n.chain.genesis_hash.hex(): {}})
@@ -252,24 +256,67 @@ def test_la_configuration_d_un_noeud(tmp_path):
     with open(path, "w") as f:
         json.dump({"address": format_address(key.address), "private_key": key._seed.hex()}, f)
     said = []
-    assert Faucet.from_config(None, bytes(32), said.append) is None and not said     # pas demandé
-    assert Faucet.from_config({}, bytes(32), said.append) is None and not said
-    tap = Faucet.from_config({"key": path}, bytes(32), said.append)
+    assert Faucet.from_config(None, bytes(32), NUMBER, said.append) is None and not said     # pas demandé
+    assert Faucet.from_config({}, bytes(32), NUMBER, said.append) is None and not said
+    tap = Faucet.from_config({"key": path}, bytes(32), NUMBER, said.append)
     assert (tap.address, tap.amount, tap.per_client, tap.per_day) == (key.address, AMOUNT, 3, 100)
     assert "robinet d'essai ouvert" in said[-1] and format_address(key.address) in said[-1]
     assert key._seed.hex() not in " ".join(said)                 # la clé ne va pas dans le journal
-    tap = Faucet.from_config({"key": path, "amount": 0.5, "per_client": 1, "per_day": 7}, bytes(32))
+    tap = Faucet.from_config({"key": path, "amount": 0.5, "per_client": 1, "per_day": 7}, bytes(32), NUMBER)
     assert (tap.amount, tap.per_client, tap.per_day) == (UNIT // 2, 1, 7)
     # une configuration illisible : le nœud démarre quand même, sans robinet
     for bad in ({"key": str(tmp_path / "absente.json")}, {"key": path, "amount": 0},
                 {"key": path, "amount": 5_000}, {"key": path, "amount": "beaucoup"},
                 {"key": path, "per_day": 0}, {"amount": 20}, "robinet.json"):
         said.clear()
-        assert Faucet.from_config(bad, bytes(32), said.append) is None
+        assert Faucet.from_config(bad, bytes(32), NUMBER, said.append) is None
         assert len(said) == 1 and "non démarré" in said[0]
     with open(path, "w") as f:
         f.write("{ pas du json")
-    assert Faucet.from_config({"key": path}, bytes(32), said.append) is None
+    assert Faucet.from_config({"key": path}, bytes(32), NUMBER, said.append) is None
+
+
+def test_pas_de_robinet_sur_un_reseau_qui_porte_le_numero_du_mainnet(tmp_path):
+    """Un réseau d'essai qui porterait le numéro du mainnet : ce qu'un visiteur y signe
+    vaudrait aussi sur le mainnet. Le robinet, qui invite les visiteurs, y reste fermé."""
+    assert NETWORK_NUMBERS[MAINNET] == 7342 == Params().chain_id
+    assert Faucet.allowed_on(bytes(32), 7342) is False and Faucet.allowed_on(bytes(32), 7343) is True
+    path = str(tmp_path / "robinet.json")
+    key = KeyPair.generate()
+    with open(path, "w") as f:
+        json.dump({"private_key": key._seed.hex()}, f)
+    said = []
+    assert Faucet.from_config({"key": path}, bytes(32), 7342, said.append) is None
+    assert len(said) == 1 and "porte le numéro d'un réseau réel (7342)" in said[0]
+    assert "son propre numéro" in said[0]
+    # même fabriqué à la main, il ne donne rien
+    shared = Params(epoch_blocks=5, committee_min=4, max_block_txs=100, puzzle_log_n=4, puzzle_r=1,
+                    puzzle_bits=2, unbonding_blocks=7)                 # le numéro par défaut : 7342
+    net, _, _ = LocalNetwork.create([10 * shared.min_deposit] * 4, {key.address: 1_000 * UNIT}, shared,
+                                    timestamp_ms=T0, liquid=10 * UNIT)
+
+    class Service:
+        node = net.nodes[0]
+        submit_tx = staticmethod(net.nodes[0].submit_tx)
+    with pytest.raises(FaucetRefused) as e:
+        Faucet(key).give(Service(), KeyPair.generate().address, "203.0.113.5")
+    assert e.value.reason == "real" and len(net.nodes[0].mempool) == 0
+    # et un nœud d'un tel réseau le dit en démarrant, avec ou sans robinet demandé
+
+    async def scenario():
+        genesis, _, _ = make_genesis()                             # numéro par défaut : 7342
+        logs = []
+        svc = NodeService(genesis, None, timing=FAST, log=logs.append, faucet={"key": path})
+        assert svc.faucet is None
+        assert sum("attention : ce réseau porte le numéro d'un réseau réel (7342)" in line for line in logs) == 1
+        assert sum("robinet : refusé, ce réseau porte le numéro d'un réseau réel" in line for line in logs) == 1
+        svc.node.chain.store.close()
+        own, _, _ = make_genesis(params=replace(NETWORK_P, chain_id=NUMBER))
+        logs.clear()
+        svc = NodeService(own, None, timing=FAST, log=logs.append, faucet={"key": path})
+        assert isinstance(svc.faucet, Faucet) and not any("attention" in line for line in logs)
+        svc.node.chain.store.close()
+    asyncio.run(scenario())
 
 
 # ============================================================== les routes du nœud
@@ -390,7 +437,7 @@ def test_un_noeud_avec_robinet_de_bout_en_bout(tmp_path, monkeypatch):
     monkeypatch.setattr(rpc_module, "PUBLIC_TX_BURST", 2)
 
     async def scenario():
-        genesis, vkeys, (alice, _) = make_genesis()
+        genesis, vkeys, (alice, _) = make_genesis(params=replace(NETWORK_P, chain_id=NUMBER))
         tap_key = KeyPair.generate()
         path = str(tmp_path / "robinet.json")
         with open(path, "w") as f:

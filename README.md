@@ -95,6 +95,10 @@ python -m regam send --key testnet/faucet.json --to RG… --amount 250,5
 python -m regam balance RG…
 ```
 
+Chaque réseau créé par `init` reçoit **son propre numéro**, tiré au hasard : il est dans
+chaque signature, si bien que ce qui est signé sur un testnet ne vaut ni sur le mainnet ni
+sur un autre testnet ([docs/NUMERO-DE-RESEAU.md](docs/NUMERO-DE-RESEAU.md)).
+
 `init` écrit `genesis.json`, la clé du fonds communauté (`faucet.json`), celles des autres
 fonds (`fonds/`) et un dossier par nœud : `key.json` (identité du validateur), `node_key.json`
 (identité réseau), `config.json`. Chaque nœud y ajoute `chain.db` (blocs),
