@@ -17,7 +17,8 @@ def text(name: str) -> str:
         return f.read()
 
 
-@pytest.mark.parametrize("name", ["testnet-rsvm.sh", "testnet-rsvm-https.sh", "https.sh", "passerelle.sh"])
+@pytest.mark.parametrize("name", ["testnet-rsvm.sh", "testnet-rsvm-https.sh", "https.sh", "passerelle.sh",
+                                  "testnet-robinet.sh"])
 def test_the_script_parses(name):
     done = subprocess.run(["bash", "-n", os.path.join(DEPLOY, name)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -55,3 +56,54 @@ def test_a_reset_takes_the_gateway_with_it():
     assert reset.index('rm -rf "$PUBLIC_DIR"') < reset.index('rm -rf "$DATA_DIR"')
     after = update[update.index('if [ -f "$PUBLIC_UNIT" ]; then\n  if [ ! -e "$PUBLIC_DIR/config.json" ]'):]
     assert "python3 -m regam passerelle" in after[:400] and "systemctl restart rsvm-public" in after[:900]
+
+
+def site(post_plus: str = "") -> str:
+    """Le fichier du site que deploy/https.sh écrit, par la même substitution que lui."""
+    https = text("https.sh")
+    assert '-e "s#@POST_PLUS@#${POST_PLUS:+ $POST_PLUS}#g"' in https
+    done = subprocess.run(
+        ["bash", "-c", 'POST_PLUS="$1"; sed -e "s#@DOMAIN@#nom.exemple.com#g" -e "s#@PORT@#27621#g" '
+                       '-e "s#@POST_PLUS@#${POST_PLUS:+ $POST_PLUS}#g" "$2"', "-", post_plus,
+         os.path.join(DEPLOY, "caddy", "regam.caddy.in")], capture_output=True, text=True, check=True)
+    return done.stdout
+
+
+def test_only_the_site_of_the_test_network_lets_the_tap_through():
+    """La demande au robinet d'essai (POST /faucet) ne passe que par le site du testnet.
+    Le site du mainnet reste, à l'octet près, celui d'avant le robinet."""
+    mainnet, testnet = site(), site("/faucet")
+    assert "@" not in mainnet.replace("@transaction", "").replace("@ecriture", "")
+    assert re.findall(r"^\s*path (.+)$", mainnet, re.M) == ["/tx /contract/call"]
+    assert re.findall(r"^\s*path (.+)$", testnet, re.M) == ["/tx /contract/call /faucet"]
+    assert "faucet" not in mainnet and testnet.replace(" /faucet", "") == mainnet
+    assert 'respond "lecture seule" 403' in testnet          # toute autre écriture reste refusée
+    https, rsvm, tap = text("https.sh"), text("testnet-rsvm-https.sh"), text("testnet-robinet.sh")
+    assert 'POST_PLUS="${REGAM_HTTPS_POST_PLUS:-}"' in https           # rien par défaut
+    # le fichier du site du mainnet ne reçoit jamais d'écriture en plus, même demandée
+    assert '[ "$EXTRAIT" != /etc/caddy/regam.caddy ] \\\n    || die' in https
+    assert "grep -Eq '^/[a-z0-9_-]+( /[a-z0-9_-]+)*$' || die" in https  # rien d'autre qu'un chemin simple
+    for script in (rsvm, tap):
+        assert "REGAM_HTTPS_POST_PLUS=/faucet" in script and "EXTRAIT=/etc/caddy/regam-rsvm.caddy" in script
+    assert "REGAM_HTTPS_POST_PLUS" not in text("passerelle.sh")            # le mainnet ne le demande pas
+
+
+def test_the_tap_script_keeps_away_from_the_mainnet():
+    tap = text("testnet-robinet.sh")
+    assert '[ "$CODE_DIR" != /opt/regam ] || die' in tap
+    assert tap.count("/var/lib/regam-public|/var/lib/regam|/var/lib/regam-validator) die") == 2   # ses deux dossiers
+    assert "systemctl restart rsvm-public" in tap and "restart regam-" not in tap
+    assert "/etc/caddy/regam.caddy" not in tap and "/var/lib/regam-public/" not in tap
+    # une clé à part : jamais la clé de la monnaie d'essai du réseau dans la configuration du nœud
+    assert 'KEY="$DATA_DIR/robinet.json"' in tap and 'chmod 600 "$KEY"' in tap
+    config = tap[tap.index('step "3/5'):tap.index('step "4/5')]
+    assert '"$KEY"' in config and "faucet.json" not in config
+    # un réseau réel : refusé avant que quoi que ce soit ne soit écrit
+    real = tap.index("Faucet.allowed_on(")
+    assert real < tap.index('step "1/5') and "il n'aura jamais de robinet. Rien n'a ete modifie." in tap
+    # les nombres donnés sur la ligne de commande : des entiers, rien d'autre
+    assert "grep -Eq '^[1-9][0-9]{0,6}$'" in tap
+    assert tap.index('whole "$n" || die') < tap.index('step "1/5')
+    # après une remise à zéro, la mise à jour dit de rouvrir le robinet
+    update = text("testnet-rsvm.sh")
+    assert "TAP_LOST=1" in update and "Pour le rouvrir : bash deploy/testnet-robinet.sh" in update

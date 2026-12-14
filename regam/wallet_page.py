@@ -13,6 +13,7 @@ import functools
 import os
 
 from . import pools
+from .faucet_page import TAP_JS
 from .logo import LOGO_DATA_URI
 from .pool_code import POOL_INIT, POOL_RUNTIME
 from .rsvm.script import selector_of
@@ -174,6 +175,9 @@ function el(tag, attrs, ...kids) {
   return e;
 }
 function say(box, text, ok) { box.className = 'msg ' + (ok ? 'ok' : 'bad'); box.textContent = text; }
+// The tap of a test network (regam/faucet_page.py): what it answers, in words. The
+// same text as on its own page. A real network has no tap: nothing is shown there.
+__TAP_JS__
 async function api(path, body) {
   const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'},
                                       body: JSON.stringify(body)} : {cache: 'no-store'});
@@ -397,12 +401,34 @@ function home() {
   }}}, 'Copier mon adresse');
   const bal = el('div', {class: 'big'}, '…');
   const facts = el('div', {class: 'grid'});
+  // Test coins for this address, asked from here: only the address leaves the page.
+  // Shown once the network says it has a tap (a test network, never a real one).
+  const tapBox = el('div', {id: 'tap-said', 'aria-live': 'polite'});
+  let tapGift = '';
+  const tapGo = el('button', {class: 'light', id: 'tap-go', on: {click: async () => {
+    const who = wallet.address;
+    tapGo.disabled = true;
+    tapBox.className = 'msg warn'; tapBox.textContent = 'Le robinet prépare ton envoi…';
+    const a = await tapAsk(who);
+    tapGo.disabled = false;
+    if (!wallet || wallet.address !== who || !tapBox.isConnected) return;
+    if (a.status === 200) say(tapBox, 'C’est parti : ' + amount(a.data.amount, 4) + ' RGC d’essai arrivent sur ton adresse en quelques secondes.', true);
+    else say(tapBox, tapSaid(a.status, a.data, tapGift), false);
+  }}}, 'Recevoir des RGC d’essai');
+  const tap = el('div', {id: 'tap', hidden: ''},
+    el('div', {class: 'muted', style: 'margin-top:14px'}, 'Réseau d’essai : ces RGC ne valent rien, ils servent à essayer.'),
+    el('div', {class: 'row'}, tapGo), tapBox);
   const panel = el('div');
   const tabs = el('div', {class: 'tabs'});
   const views = {'Envoyer': sendView, 'Historique': historyView, 'Dépôt': stakeView, 'Miner': mineView, 'Ma clé': keyView};
   const want = poolLink();               // arrived from the sheet of a pool (/pools)
   // Native tokens and unique pieces: the tab appears once the network has them.
   api('/status').then(s => {
+    if (s.faucet) api('/faucet').then(t => {
+      tapGift = amount(t.amount, 4);
+      tapGo.textContent = 'Recevoir ' + tapGift + ' RGC d’essai';
+      tap.hidden = false;
+    }).catch(() => { /* no tap after all: nothing is shown */ });
     if (s.tokens && !views['Jetons']) {
       views['Jetons'] = assetsView;
       const b = el('button', {on: {click: () => show('Jetons')}}, 'Jetons');
@@ -444,7 +470,8 @@ function home() {
       el('div', {class: 'muted', style: 'margin-top:14px'}, 'Mon adresse (pour recevoir des REGAM)'), addr,
       el('div', {class: 'row'}, copy,
          el('button', {class: 'light', on: {click: lockNow}},
-            'Verrouiller'))),
+            'Verrouiller')),
+      tap),
     tabs, el('div', {class: 'card'}, panel));
   show('Envoyer');
   const refresh = async () => {
@@ -1613,4 +1640,5 @@ def wallet_page(chain_id: int = 7342) -> str:
                 .replace("__SHARE_DANGER_BP__", str(pools.CREATOR_SHARE_DANGER_BP))
                 .replace("__LOCK_SHORT_DAYS__", str(pools.LOCK_SHORT_MS // pools.DAY_MS))
                 .replace("__LOCK_VERY_SHORT_DAYS__", str(pools.LOCK_VERY_SHORT_MS // pools.DAY_MS))
+                .replace("__TAP_JS__", TAP_JS.strip())
                 .replace("__PQ__", f.read()))

@@ -24,6 +24,10 @@
   GET  /pool/<address>/buy/<amount>     tokens the pool gives now for that much RGC
   GET  /pool/<address>/sell/<amount>    RGC the pool gives now for that many token units
                                         (both with the weight of the trade in the pool)
+  GET  /robinet                the page of the tap of a test network (HTML; faucet.py)
+  GET  /faucet                 the tap: what it gives, what is left today
+  POST /faucet {"to": "RG…"}   a few test coins for that address, within the limits of the tap
+                               (both only on a test network whose node holds a tap)
   POST /tx  {"tx": "<hex>"}    submit a signed transaction
   POST /contract/call {"to": "RG…", "data": "<hex>", "from": "RG…", "amount": "0", "gas": 2000000}
                                run a contract without a transaction (nothing is written);
@@ -53,6 +57,8 @@ import os
 from .block import Block, Commit
 from .config import block_reward, epoch_of
 from .crypto import ZERO_ADDR, format_address, h, parse_address
+from .faucet import LIMITS as FAUCET_LIMITS, FaucetRefused
+from .faucet_page import FAUCET_HEADERS, FAUCET_PAGE
 from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
@@ -80,6 +86,9 @@ READ_RATE, READ_BURST = 20, 60      # requests per second and per client
 TX_RATE, TX_BURST = 10, 50          # transactions per second and per client
 # A public gateway: one transaction per second and per client, small bodies only.
 PUBLIC_TX_RATE, PUBLIC_TX_BURST = 1, 5
+# The tap of a test network (faucet.py): a few requests per minute and per client are
+# enough for a person, whatever the answer.
+FAUCET_RATE, FAUCET_BURST = 0.2, 6
 HISTORY_PAGE = 50
 # Gas of a read-only contract call (POST /contract/call): it runs in the node's own
 # loop, so it stays short; a public gateway allows less. Counted at the transaction rate.
@@ -143,8 +152,9 @@ class _Limited(Exception):
 
 class RpcServer:
     def __init__(self, service, host: str, port: int, allow_tx: bool = True,
-                 guard: Guard | None = None, public: bool = False) -> None:
+                 guard: Guard | None = None, public: bool = False, faucet=None) -> None:
         self.service = service
+        self.faucet = faucet                     # the tap of a test network, or None
         self.guard = guard or Guard()
         self.host = host
         self.port = port
@@ -195,7 +205,9 @@ class RpcServer:
             client = self._client(writer, lines, self.public)
             if self.guard.is_banned(client):
                 raise _Limited()
-            if method == "POST":
+            if method == "POST" and path == "/faucet":
+                kind, rate, burst = "faucet", FAUCET_RATE, FAUCET_BURST
+            elif method == "POST":
                 kind, rate, burst = (("tx", PUBLIC_TX_RATE, PUBLIC_TX_BURST) if self.public
                                      else ("tx", TX_RATE, TX_BURST))
             else:
@@ -213,6 +225,10 @@ class RpcServer:
                 extra = WALLET_HEADERS
             elif method == "GET" and path.rstrip("/") == "/pools":
                 status, result, ctype, extra = 200, POOL_PAGE, "text/html; charset=utf-8", POOL_HEADERS
+            elif method == "GET" and path.rstrip("/") == "/robinet" and self.faucet is not None:
+                status, result, ctype, extra = 200, FAUCET_PAGE, "text/html; charset=utf-8", FAUCET_HEADERS
+            elif method in ("GET", "POST") and path == "/faucet":
+                status, result = self._faucet(method, lines, client, body)
             else:
                 status, result = self._route(method, path, body)
         except (ValueError, KeyError, IndexError, TxError, asyncio.IncompleteReadError,
@@ -234,6 +250,44 @@ class RpcServer:
             pass
         finally:
             writer.close()
+
+    @staticmethod
+    def _same_site(lines) -> bool:
+        """Was the request made by a page of this very site, or by no page at all? A
+        browser names the page that asks (Origin) on every request to another site:
+        a page elsewhere cannot make its visitors ask the tap for its own address."""
+        origin = host = None
+        for line in lines[1:]:
+            name, _, value = line.partition(":")
+            name = name.strip().lower()
+            if name == "origin":
+                origin = value.strip().lower()
+            elif name == "host":
+                host = value.strip().lower()
+        if origin is None:
+            return True                       # not a browser page: its address is counted
+        return bool(host) and origin in ("https://" + host, "http://" + host)
+
+    def _faucet(self, method: str, lines, client: str, body: bytes):
+        """The tap of a test network (faucet.py). It does not exist on a node that was
+        not given one, and a node of a real network is never given one."""
+        tap = self.faucet
+        if tap is None:
+            return 404, {"error": "no faucet on this node"}
+        if method == "GET":
+            return 200, tap.status(self.service)
+        if not self._same_site(lines):
+            return 403, {"error": "the faucet only answers its own page", "reason": "origin", "retry_ms": 0}
+        try:
+            to = parse_address(str(json.loads(body)["to"]).strip())
+        except (ValueError, KeyError, TypeError):
+            return 400, {"error": "not a REGAM address", "reason": "format", "retry_ms": 0}
+        try:
+            tx = tap.give(self.service, to, client)
+        except FaucetRefused as e:
+            return (429 if e.reason in FAUCET_LIMITS else 403), {
+                "error": "the faucet gives nothing: " + e.reason, "reason": e.reason, "retry_ms": e.retry_ms}
+        return 200, {"hash": tx.hash.hex(), "to": format_address(to), "amount": str(tap.amount)}
 
     def _pool_sheet(self, chain, addr: bytes, where: tuple[int, int, int]):
         """A sheet costs a dozen read-only runs of the contract: one per pool and per
@@ -333,6 +387,10 @@ class RpcServer:
                 "tickets": len(scalars["tickets"]),
                 "candidates": len(scalars["candidates"]),
                 "block_time_ms": p.block_time_ms,
+                # A node that gives test coins (POST /faucet) says so, with one more line:
+                # "faucet": true. A node without a tap answers exactly as before the tap
+                # existed, so nothing changes on a real network, which never has one.
+                **({"faucet": True} if self.faucet is not None else {}),
             }
         if method == "GET" and len(parts) == 2 and parts[0] == "account":
             addr = parse_address(parts[1])

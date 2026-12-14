@@ -16,6 +16,9 @@ CADDYFILE=/etc/caddy/Caddyfile
 # Le site du mainnet. Un autre reseau du meme serveur (le testnet RSVM,
 # deploy/testnet-rsvm-https.sh) donne son propre fichier pour ne pas remplacer celui-ci.
 EXTRAIT="${REGAM_CADDY_EXTRAIT:-/etc/caddy/regam.caddy}"
+# Ecritures laissees passer vers le noeud en plus de POST /tx et /contract/call. Rien pour le
+# mainnet. Le testnet RSVM y met /faucet : son robinet d'essai (deploy/testnet-robinet.sh).
+POST_PLUS="${REGAM_HTTPS_POST_PLUS:-}"
 
 step() { printf '\n== %s\n' "$*"; }
 die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }
@@ -28,6 +31,12 @@ esac
 DOMAIN="$(printf '%s' "$DOMAIN" | tr 'A-Z' 'a-z' | sed 's#^https\?://##; s#/.*##')"
 printf '%s' "$DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
   || die "nom invalide : $DOMAIN"
+
+if [ -n "$POST_PLUS" ]; then
+  printf '%s' "$POST_PLUS" | grep -Eq '^/[a-z0-9_-]+( /[a-z0-9_-]+)*$' || die "chemins refuses : $POST_PLUS"
+  [ "$EXTRAIT" != /etc/caddy/regam.caddy ] \
+    || die "le site du mainnet ne laisse passer que les transactions signees : aucune autre ecriture n'y est ajoutee"
+fi
 
 step "1/4 Page en direct de ce serveur"
 # The public gateway when this server has one (deploy/passerelle.sh), else the node
@@ -63,7 +72,8 @@ esac
 step "3/4 Caddy"
 command -v caddy >/dev/null && [ -f "$CADDYFILE" ] \
   || die "Caddy n'est pas installe sur ce serveur (il sert pourtant wallet.pay212.online sur le serveur de Paris) : verifie que tu es sur le bon serveur. Rien n'a ete modifie."
-sed -e "s#@DOMAIN@#$DOMAIN#g" -e "s#@PORT@#$PORT#g" "$CODE_DIR/deploy/caddy/regam.caddy.in" > "$EXTRAIT.nouveau"
+sed -e "s#@DOMAIN@#$DOMAIN#g" -e "s#@PORT@#$PORT#g" -e "s#@POST_PLUS@#${POST_PLUS:+ $POST_PLUS}#g" \
+    "$CODE_DIR/deploy/caddy/regam.caddy.in" > "$EXTRAIT.nouveau"
 [ -f "$EXTRAIT" ] && cp "$EXTRAIT" "$EXTRAIT.avant" || rm -f "$EXTRAIT.avant"
 mv "$EXTRAIT.nouveau" "$EXTRAIT"
 ADDED=""

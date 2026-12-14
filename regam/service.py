@@ -13,6 +13,7 @@ from .consensus import ConsensusError
 from .crypto import KeyPair, h, verify
 from . import noise, polw
 from .driver import ConsensusDriver, Timing
+from .faucet import Faucet
 from .mempool import MempoolError
 from .node import Node
 from .p2p import (MSG_BLOCKS, MSG_GET_BLOCKS, MSG_PROPOSAL, MSG_STATUS, MSG_TX, MSG_VOTE,
@@ -46,7 +47,8 @@ class NodeService:
                  allowed_peers=None, max_peers: int = 64, rpc_allow_tx: bool = True,
                  mine: bool = True, public_addr: tuple[str, int] | None = None,
                  target_peers: int = 8, discover: bool = True,
-                 discover_every: float = 5.0, guard=None, public_gateway: bool = False) -> None:
+                 discover_every: float = 5.0, guard=None, public_gateway: bool = False,
+                 faucet=None) -> None:
         if genesis.params.shard_count != 1:
             # Receipts between shards are not carried by the network protocol yet:
             # coins sent to another shard would never arrive.
@@ -74,8 +76,11 @@ class NodeService:
         self.p2p = P2P(self, host, p2p_port, node_key, prologue, allowed_peers, max_peers,
                        public_addr=public_addr, book_path=book, target_peers=target_peers,
                        discover=discover, discover_every=discover_every, guard=guard)
+        # The tap of a test network (faucet.py), when the configuration asks for one:
+        # never on a real network, whatever the configuration says.
+        self.faucet = Faucet.from_config(faucet, self.node.chain.genesis_hash, log)
         self.rpc = RpcServer(self, rpc_host, rpc_port, rpc_allow_tx, guard=self.p2p.guard,
-                             public=public_gateway)
+                             public=public_gateway, faucet=self.faucet)
         self.driver = ConsensusDriver(self.node, self.broadcast, self.timing, self._committed)
         self.initial_peers = list(peers)
         self.log = log
