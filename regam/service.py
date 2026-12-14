@@ -129,6 +129,7 @@ class NodeService:
             await asyncio.sleep(t.gossip)
             self.p2p.broadcast(MSG_STATUS, self._status())
             now = self._loop.time()
+            self.driver.retry()          # a vote the disk refused to record: ask for it again
             if now - self.driver.last_commit > t.block_interval + t.gossip:
                 self.driver.regossip()   # no block for a while: heal lost messages
             self._sync_if_behind()

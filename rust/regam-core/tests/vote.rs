@@ -447,3 +447,40 @@ fn rien_n_est_signe_qui_ne_soit_d_abord_sur_le_disque() {
     assert_eq!(again.sign_nil(&chain, 0, PREVOTE).map(|v| v.encode()), Some(vote.encode()));
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// When its disk refused the write, the validator decided a vote that did not
+/// leave. Asked what it owes, it gives that vote once the write succeeds, and
+/// never decides anything by being asked (the node asks at every period).
+#[test]
+fn ce_qu_un_validateur_doit_est_ce_qu_il_a_decide_et_rien_d_autre() {
+    use regam_core::block::{NIL, PRECOMMIT, PREVOTE};
+    let v = vectors();
+    let json = &list(&v["chains"])[0];
+    let chain = start(json);
+    let folder = std::env::temp_dir().join(format!("regam-vote-du-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let path = folder.join("signature.json").to_str().unwrap().to_string();
+    let mut me = Validator::new(Some(KeyPair::from_seed(&hash32(&json["seed"]))), Some(path.clone()), &chain).unwrap();
+    // it decided nothing: asking decides nothing
+    assert!(me.owed(&chain, 0, PREVOTE).is_none() && me.owed(&chain, 0, PRECOMMIT).is_none());
+    assert!(me.signed().is_empty() && me.storage_error.is_none());
+    // it decides while the disk refuses (the folder of its file is not there)
+    assert!(me.sign_nil(&chain, 0, PREVOTE).is_none());
+    assert_eq!(me.signed(), vec![(1, 0, PREVOTE, NIL)]);
+    assert!(me.owed(&chain, 0, PREVOTE).is_none() && me.storage_error.is_some(), "the disk still refuses");
+    assert!(me.owed(&chain, 0, PRECOMMIT).is_none() && me.owed(&chain, 1, PREVOTE).is_none());
+    assert_eq!(me.signed(), vec![(1, 0, PREVOTE, NIL)], "asking for another step decided something");
+    assert!(!std::path::Path::new(&path).exists());
+    // the disk is back: what it had decided is written, then given
+    std::fs::create_dir_all(&folder).unwrap();
+    let vote = me.owed(&chain, 0, PREVOTE).expect("the vote it owed, once it is on disk");
+    assert_eq!((vote.height, vote.round, vote.kind, vote.block_hash), (1, 0, PREVOTE, NIL));
+    assert!(me.storage_error.is_none());
+    let text = std::fs::read_to_string(&path).expect("the signing file");
+    assert_eq!(text, format!("{{\"height\": 1, \"locked_hash\": null, \"locked_round\": -1, \"signed\": [[1, 0, 1, \"{}\"]]}}", "0".repeat(64)));
+    // asked again: the very same vote, and still nothing for the steps it did not decide
+    assert_eq!(me.owed(&chain, 0, PREVOTE).map(|v| v.encode()), Some(vote.encode()));
+    assert!(me.owed(&chain, 0, PRECOMMIT).is_none() && me.owed(&chain, 1, PREVOTE).is_none());
+    assert_eq!(me.signed(), vec![(1, 0, PREVOTE, NIL)]);
+    let _ = std::fs::remove_dir_all(&folder);
+}

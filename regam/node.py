@@ -250,6 +250,15 @@ class Node:
     def sign_nil(self, round_: int, kind: int) -> Vote | None:
         return self._sign(self.chain.height + 1, round_, kind, NIL)
 
+    def owed(self, round_: int, kind: int) -> Vote | None:
+        """The vote this validator already decided for this step of the block in progress.
+        It may still owe it: when its disk refused the write, the vote was decided and did
+        not leave. Asked here, the write is tried again first. None when it decided nothing
+        for this step, and while the disk still refuses. Never a new decision."""
+        key = (self.chain.height + 1, round_, kind)
+        first = self.signed.get(key)
+        return None if first is None else self._sign(*key, first)
+
     def _has_quorum(self, votes, round_: int, kind: int, block_hash: bytes) -> bool:
         c = self.chain
         stake = tally(votes, c.params.chain_id, c.shard_id, c.height + 1, round_, kind,
