@@ -624,7 +624,11 @@ ni proposition, tant que l'écriture échoue, autant de fois qu'on le lui demand
 reste relié aux autres, et suit la chaîne tant que sa base de blocs, elle, peut s'écrire.
 Son journal le dit une fois : « ALERTE : l'état de signature ne s'écrit pas sur le
 disque », puis une fois quand l'écriture reprend. Il suffit de libérer de la place : le
-validateur revote de lui-même.
+validateur revote de lui-même, sans redémarrage. À chaque période (celle de ses messages
+d'état), le nœud lui redemande le vote qu'il avait décidé pour le tour en cours et n'avait
+pas pu donner : dès que le disque reprend, ce vote part, dans le même tour. Seul ce qui
+avait été décidé est redemandé, jamais un autre vote. Une limite reste : un bloc neuf qu'il
+devait proposer pendant la panne est perdu pour ce tour, qui passe au suivant par son délai.
 
 Reprise rapide (`checkpoint.py`, `docs/REPRISE.md`, décembre 2026) : toutes les 300 blocs et à l'arrêt propre,
 le nœud écrit `reprise.ckpt`, une image de l'état final (comptes, file de sortie des dépôts,

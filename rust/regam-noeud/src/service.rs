@@ -636,6 +636,8 @@ impl Service {
         let t = self.timing;
         self.next_tick = now + t.gossip;
         self.broadcast_status(ledger);
+        self.driver.retry(node!(self, ledger, now)); // a vote the disk refused to record: ask for it again
+        self.flush(ledger, true);
         if now - self.driver.last_commit > t.block_interval + t.gossip {
             self.driver.regossip(); // no block for a while: heal lost messages
             self.flush(ledger, false);

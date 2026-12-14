@@ -72,6 +72,8 @@ class ConsensusDriver:
         self._timers: list = []
         self._scheduled: set = set()
         self._running = False
+        # (block, its prevotes) of a lock of this round the validator could not record: see retry
+        self._polka: tuple | None = None
 
     # ----------------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -121,6 +123,7 @@ class ConsensusDriver:
     def _start_round(self, round_: int) -> None:
         chain = self.node.chain
         self.round, self.step = round_, S_PROPOSE
+        self._polka = None
         if not chain.validators:
             return
         delay = 0.0
@@ -245,6 +248,31 @@ class ConsensusDriver:
         if vote.validator not in votes:
             votes[vote.validator] = vote
             self._check_votes(vote.round)
+
+    def retry(self) -> None:
+        """Ask the validator again for the votes of the round in progress that it decided
+        and could not give: its disk refused to record them, and nothing leaves that is not
+        written first. The step is already counted as done, so nothing else would ask again,
+        and a round that needs this vote would wait for it forever. Called at every period;
+        nothing happens when nothing is owed. Only what was decided is asked again, in the
+        round where it was decided: never a new vote."""
+        if not self._running or self.step == S_PROPOSE:
+            return
+        me = self.node.address
+        if me not in self.prevotes.get(self.round, ()):
+            vote = self.node.owed(self.round, PREVOTE)
+            if vote is not None:
+                self._emit(vote)        # may bring the quorum, the lock, even the final block
+        if self.step != S_PRECOMMIT or me in self.precommits.get(self.round, ()):
+            return
+        vote = self.node.owed(self.round, PRECOMMIT)
+        if vote is None and self._polka is not None:
+            # the lock itself could not be written: ask for it again, the same way
+            with self.block_execution():
+                vote = self.node.on_polka(self._polka[0], self.round, self._polka[1])
+        if vote is not None:
+            self._polka = None
+            self._emit(vote)
 
     def regossip(self) -> None:
         """Re-send what we hold for the current height (heals lost messages and
@@ -425,12 +453,14 @@ class ConsensusDriver:
             if winner == NIL:
                 self._precommit_nil()
             elif winner is not None and proposal is not None and proposal.block.hash == winner:
+                polka = [v for v in prevotes.values() if v.block_hash == winner]
                 with self.block_execution():
-                    vote = self.node.on_polka(proposal.block, round_,
-                                              [v for v in prevotes.values() if v.block_hash == winner])
+                    vote = self.node.on_polka(proposal.block, round_, polka)
                 self.step = S_PRECOMMIT
                 if vote is not None:
                     self._emit(vote)
+                elif self.node.storage_error is not None:
+                    self._polka = (proposal.block, polka)   # its disk refused: asked again by retry
             elif sum(pv_stakes.values()) >= need:
                 self._once(("prevote", round_), self.t.prevote, self._timeout_prevote)
             if not self._is_current(height, round_):

@@ -257,16 +257,17 @@ impl Witness {
             c.pending_raw().map(digest).unwrap_or_default(),
             text,
             kept,
+            d.owes_lock(),
         ])
     }
 }
 
-const STATE: [&str; 31] = [
+const STATE: [&str; 32] = [
     "bloc en cours", "tour", "étape", "en marche", "tours avec une proposition", "votes par tour", "engagements par tour",
     "blocs gardés, par identifiant", "blocs gardés, par arrivée", "octets gardés", "blocs refusés", "délais armés", "heure du dernier bloc final",
     "bloc", "pointe", "tour de la pointe", "votes de la pointe", "comité", "siège", "bloc tenu", "tour du bloc tenu",
     "bloc gardé", "tour du bloc gardé", "votes du bloc gardé", "signé", "preuves", "votes notés", "file",
-    "bloc en attente", "fichier de signature", "fichier du bloc",
+    "bloc en attente", "fichier de signature", "fichier du bloc", "verrou à redemander",
 ];
 
 #[test]
@@ -364,6 +365,20 @@ fn les_tours_se_deroulent_comme_ceux_de_python() {
                     count("rattrapage : blocs pris");
                 }
                 "regossip" => w.driver.regossip(),
+                // asked again at every period: a vote the disk refused to record
+                "retry" => w.driver.retry(node!()),
+                "disk" => {
+                    // the disk takes or refuses the signing state, and the block the witness attaches
+                    // to: a folder sits where the file is written before it takes its place
+                    for (takes, tmp) in [(&e[3][0], format!("{path}.tmp")), (&e[3][1], format!("{path}.block.tmp"))] {
+                        let there = std::path::Path::new(&tmp).is_dir();
+                        match (takes.as_bool().unwrap(), there) {
+                            (true, true) => std::fs::remove_dir(&tmp).unwrap(),
+                            (false, false) => std::fs::create_dir(&tmp).unwrap(),
+                            _ => {}
+                        }
+                    }
+                }
                 other => panic!("événement inconnu : {other}"),
             }
             // what left the driver, in order, byte for byte
@@ -407,7 +422,7 @@ fn les_tours_se_deroulent_comme_ceux_de_python() {
     let _ = std::fs::remove_dir_all(&folder);
     // the set is not hollow
     for (what, least) in [
-        ("plafond changé", 5), ("start", 5), ("restart", 4), ("timer", 12), ("vote", 80), ("proposal", 30), ("blocks", 3), ("regossip", 12), ("tx", 20),
+        ("plafond changé", 5), ("start", 5), ("restart", 4), ("timer", 12), ("vote", 80), ("proposal", 30), ("blocks", 3), ("regossip", 12), ("tx", 20), ("retry", 60), ("disk", 12),
         ("sortie : un vote", 90), ("sortie : un bloc neuf", 6), ("sortie : un bloc déjà voté", 1), ("sortie : un bloc final", 8),
         ("vote : pris", 70), ("vote : laissé", 3), ("proposition : prise", 20), ("proposition : laissée", 6),
     ] {

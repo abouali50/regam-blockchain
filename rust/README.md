@@ -635,7 +635,7 @@ la clé en mémoire n'étant qu'une façon de signer parmi d'autres ; et le vali
 `rust/vecteurs_tours.py` fait tourner de vrais pilotes Python sur une horloge simulée,
 reliés par un réseau simulé qui retarde, perd et mélange les messages. Tout ce qui arrive
 au pilote d'un des nœuds, le témoin, est noté avec l'heure exacte, et tout ce qui en sort ;
-après chaque ligne, son état. Cinq chaînes :
+après chaque ligne, son état. Six chaînes :
 
 - **« égal »** : quatre validateurs de même poids, toutes les règles, un ennui par bloc :
   le proposeur coupé du réseau, tous les messages lents et dans le désordre, les
@@ -661,15 +661,21 @@ après chaque ligne, son état. Cinq chaînes :
 - **« spectateur »** : le témoin n'a pas de siège (poids des autres : 5, 12, 12 et 6, soit
   35 voix). Il suit les tours, rend les blocs finals, et ne signe jamais rien. Une voix de
   plus qu'un tiers le fait changer de tour ; le dernier délai d'un tour qu'il a quitté ne
-  le fait pas reculer.
+  le fait pas reculer ;
+- **« disque »** (ajoutée avec la correction du vote redemandé, à la fin de cette page) :
+  le témoin seul parmi quatre validateurs de même poids. Son disque refuse ce qu'il signe,
+  puis le reprend : le vote qu'il avait décidé pendant la panne part au retour du disque,
+  redemandé à chaque période, et jamais un autre.
 
 Rust reçoit les mêmes choses aux mêmes heures (`tests/tours.rs`). Dans le jeu du dépôt :
-761 lignes, 491 votes, 176 transactions, 61 blocs, 51 délais qui sonnent, 6 redémarrages. À chaque ligne, ce qui sort du pilote doit être identique,
-dans l'ordre, octet pour octet ; puis trente et un éléments sont comparés : hauteur, tour,
+977 lignes, 499 votes, 163 transactions, 62 blocs, 68 délais qui sonnent, 7 redémarrages,
+166 redemandes, 14 changements d'état du disque. À chaque ligne, ce qui sort du pilote doit être identique,
+dans l'ordre, octet pour octet ; puis trente-deux éléments sont comparés : hauteur, tour,
 étape, tours qui ont une proposition, votes et engagements de chaque tour dans leur ordre
 d'arrivée, blocs gardés et leur tour, octets gardés, blocs refusés, délais armés avec leur
 heure au bit près, la pointe, le comité, le bloc tenu, tout ce qui est signé, les preuves,
-la file, et le contenu des deux fichiers de signature. Deux contrôles s'ajoutent : un
+la file, le contenu des deux fichiers de signature, et s'il reste un verrou à redemander.
+Deux contrôles s'ajoutent : un
 délai ne sonne pas un instant avant son heure (essayé au plus petit pas d'horloge avant),
 et entre deux lignes rien n'est échu que Python n'ait sonné.
 
@@ -680,15 +686,16 @@ temps.
 
 À cause de cet aléa, une même graine ne redonne pas deux fois le même réseau. Le
 générateur vérifie donc que le jeu qu'il écrit pour le dépôt contient bien chacun des
-cinquante et un cas attendus, et refuse de l'écrire sinon. `tests/test_rust.py` refait un
+soixante et un cas attendus, et refuse de l'écrire sinon. `tests/test_rust.py` refait un
 jeu neuf à chaque lancement et le donne à Rust. Soixante-dix autres graines ont été
 essayées à la main au fil de l'écriture, les trente dernières sur la version du dépôt,
-sans un écart.
+sans un écart. Soixante de plus après l'ajout de la chaîne « disque », sans un écart non
+plus.
 
-**Les essais sont-ils assez durs ?** 96 règles de `driver.rs` ont été changées une par
-une (une borne décalée, un contrôle retiré, un délai armé deux fois, un ordre inversé).
-84 font échouer l'essai sur le jeu du dépôt. Les 12 autres ne changent rien de visible, et
-voici pourquoi :
+**Les essais sont-ils assez durs ?** 106 règles de `driver.rs` ont été changées une par
+une (une borne décalée, un contrôle retiré, un délai armé deux fois, un ordre inversé) ;
+les dix dernières sont celles du vote redemandé. 93 font échouer l'essai sur le jeu du
+dépôt. Les 13 autres ne changent rien de visible, et voici pourquoi :
 
 | Changement | Pourquoi rien ne change |
 | --- | --- |
@@ -702,14 +709,16 @@ voici pourquoi :
 | un quorum d'engagements pour aucun bloc traité comme un bloc | aucun bloc ne porte cet identifiant |
 | le pilote continue sur un tour qui n'est plus le sien après s'être engagé | les tables de votes sont vides après un nouveau bloc |
 | un certificat refusé condamne le bloc | impossible par les entrées du pilote : chaque vote compté a été vérifié à son arrivée |
+| le budget des blocs gardés n'est pas contrôlé après un verrou redemandé | la première demande a déjà exécuté le bloc et pris le verrou en mémoire : la seconde ne change rien à ce qui doit rester |
 
 Les passages d'avant en avaient laissé passer vingt-neuf autres. Vingt-sept montraient un
 cas que le jeu ne contenait pas ; deux, un cas que le hasard du réseau n'amenait pas à
 chaque fois. Tous ont été ajoutés aux chaînes écrites à la main : « plafond », « poids » et
 « spectateur » viennent de là.
 
-Ce que le hasard décide encore : sur les 84 changements attrapés, 83 le sont par ces trois
-chaînes seules, dont le déroulement est écrit d'avance. Le dernier (l'heure du dernier
+Ce que le hasard décide encore : sur les 93 changements attrapés, 92 le sont par les
+quatre chaînes écrites à la main seules (ces trois-là et « disque »), dont le déroulement
+est écrit d'avance. Le dernier (l'heure du dernier
 bloc non notée après un rattrapage) a besoin d'un rattrapage en plein réseau ; le
 générateur exige qu'il y en ait un dans le jeu du dépôt.
 
@@ -789,7 +798,8 @@ qui se sépare en un côté qui écoute et un côté qui envoie (`Link::split`).
 ### Ce qui le prouve
 
 `tests/test_rust_validateur.py` lance de vrais nœuds Python (`NodeService`) et le
-programme Rust sur la machine, reliés par le réseau chiffré. Onze essais :
+programme Rust sur la machine, reliés par le réseau chiffré. Douze essais, le dernier
+ajouté avec la correction du vote redemandé (à la fin de cette page), en deux variantes :
 
 | Essai | Ce qu'il montre |
 | --- | --- |
@@ -804,6 +814,7 @@ programme Rust sur la machine, reliés par le réseau chiffré. Onze essais :
 | un pair qui forge un vote | des votes inutiles mais honnêtes ne lui valent rien ; un vote au nom d'un validateur sous la signature d'une autre clé le fait écarter |
 | un bloc sans son certificat | refusé, le pair écarté ; les mêmes blocs avec leurs certificats sont pris |
 | le disque refuse d'écrire | Rust le dit, ne signe rien, les trois Python continuent sans lui ; le disque revient, il signe de nouveau au bloc suivant |
+| le disque refuse, et sa voix est nécessaire | quatre sièges, deux Python et Rust : la chaîne attend tant que le disque de Rust refuse (son état de signature, ou seulement le bloc auquel il s'attache) ; le disque revient, elle repart seule, sans qu'on redémarre rien, et chaque certificat porte de nouveau la voix de Rust |
 
 Dans chaque essai, à la fin : aucun nœud Python ne tient deux votes différents du
 validateur Rust pour une même étape, aucun bloc ne porte de preuve de double vote, son
@@ -814,7 +825,8 @@ par une (voter sur un réseau au numéro du mainnet, parler à une autre machine
 d'avoir rattrapé, voter sans lire son fichier, voter alors que le fichier va plus loin,
 signer dès le départ, garder un pair qui forge un vote, garder un pair qui donne un bloc
 sans certificat, ne rien faire suivre, ne donner aucun bloc, ne pas miner, envoyer un vote
-à la signature abîmée) : chaque fois un essai échoue.
+à la signature abîmée) : chaque fois un essai échoue. Une treizième depuis la correction du
+vote redemandé (ne jamais redemander) : les deux variantes du dernier essai échouent.
 
 **Une course de trois minutes** (à la main, hors de la suite) : deux validateurs Rust et
 deux Python, un bloc toutes les 50 ms, des transferts en continu. 2 462 blocs, proposés
@@ -824,23 +836,24 @@ Rust finissent sur le même bloc que les Python. Aucun pair écarté, aucune fau
 par les nœuds Python dans ce que Rust leur envoie, aucun double vote. La suite, elle, a été
 lancée douze fois de rang : un seul échec, dû à un seuil de l'essai trop serré, corrigé.
 
-### Un second défaut du nœud Python, trouvé ici, pas encore corrigé
+### Un second défaut du nœud Python, trouvé ici, corrigé depuis
 
 Quand le disque refuse d'écrire, le validateur ne donne pas son vote (c'est la correction du
-14 décembre). Mais le pilote des tours ne le lui redemande pas dans le même tour : il a
-déjà noté l'étape comme faite. Si les autres validateurs ont le quorum sans lui, rien ne se
-voit, il revote au bloc suivant. Si sa voix est nécessaire, **la chaîne attend, et continue
-d'attendre après le retour du disque**, jusqu'à ce qu'on redémarre ce nœud.
+14 décembre). Mais le pilote des tours ne le lui redemandait pas dans le même tour : il
+avait déjà noté l'étape comme faite. Si les autres validateurs avaient le quorum sans lui,
+rien ne se voyait, il revotait au bloc suivant. Si sa voix était nécessaire, **la chaîne
+attendait, et continuait d'attendre après le retour du disque**, jusqu'à ce qu'on redémarre
+ce nœud.
 
 Vérifié sur des nœuds Python seuls : quatre sièges, trois validateurs éveillés, le disque
-de l'un refusé pendant une seconde et demie puis rendu. Six secondes après, la chaîne est
-au même bloc, le nœud au tour 0, son vote jamais parti. Le pilote Rust fait de même,
+de l'un refusé pendant une seconde et demie puis rendu. Six secondes après, la chaîne était
+au même bloc, le nœud au tour 0, son vote jamais parti. Le pilote Rust faisait de même,
 puisqu'il suit Python ligne à ligne.
 
-Ce n'est pas un danger pour ce qui est signé : aucun vote ne part sans être écrit. C'est
-un arrêt possible, que le redémarrage du nœud lève. Il faut deux pannes à la fois pour le
-voir sur un réseau qui supporte un absent. La correction touche le pilote de référence
-(Python) et son double Rust : elle se fera dans une branche à part, pas ici.
+Ce n'était pas un danger pour ce qui est signé : aucun vote ne partait sans être écrit.
+C'était un arrêt possible, que le redémarrage du nœud levait. Corrigé le 14 décembre 2026
+dans les deux programmes, dans une branche à part : voir « Le vote redemandé quand le
+disque revient », à la fin de cette page.
 
 ### Ce que cette partie ne dit pas
 
@@ -859,3 +872,109 @@ voir sur un réseau qui supporte un absent. La correction touche le pilote de r�
   ce qu'il a signé est déjà sur disque dans les deux cas.
 - Le refus du mainnet par son empreinte ne peut pas être essayé sans son fichier genesis,
   qui n'est pas dans le dépôt ; le refus par son numéro, qui le couvre aussi, l'est.
+
+## Le vote redemandé quand le disque revient
+
+14 décembre 2026. C'est la correction du second défaut décrit plus haut : un validateur
+dont le disque avait refusé d'écrire ne redonnait son vote qu'au bloc suivant, ou jamais
+si le bloc en cours avait besoin de sa voix. **Aucun serveur n'a été touché.**
+
+### Ce qui est écrit
+
+Le nœud Python d'abord, puisque c'est lui la référence ; Rust ensuite, ligne à ligne.
+
+| Python | Rust | Ce que cela fait |
+| --- | --- | --- |
+| `Node.owed` (`regam/node.py`) | `Validator::owed` (`validator.rs`) | rend le vote que le validateur a déjà décidé pour cette étape du bloc en cours, après l'avoir écrit sur le disque. Rien s'il n'a rien décidé ; rien tant que le disque refuse. Jamais une décision nouvelle |
+| `ConsensusDriver.retry` (`regam/driver.py`) | `Driver::retry` (`driver.rs`) | pour le tour en cours seulement : redemande le vote, puis l'engagement, s'ils manquent dans ses tables. Si c'est le bloc auquel il s'attache qui n'a pas pu être gardé, redemande le verrou lui-même, avec le même bloc et les mêmes votes |
+| `NodeService._tick` (`regam/service.py`) | `Service::tick` (`regam-noeud/src/service.rs`) | appelle `retry` à chaque période, celle des messages d'état |
+
+Le vote dû part donc au plus une période après le retour du disque, dans le tour même où
+il avait été décidé. Quand rien n'est dû, il ne se passe rien.
+
+Ce que la correction ne fait pas, exprès :
+
+- **rien pour un tour quitté.** Ce qui était dû à ce tour ne sert plus. Le validateur reste
+  attaché au bloc qu'il avait retenu ;
+- **pas de proposition redemandée.** Un bloc neuf qu'il devait proposer pendant la panne
+  est perdu pour ce tour, qui passe au suivant par son délai (limite déjà notée au premier
+  temps) ;
+- **rien avant l'étape.** Un validateur redémarré qui avait déjà voté redonne son vote à
+  son étape, comme avant, pas plus tôt.
+
+Aucune règle de la chaîne ne change : ni ce qu'est un vote, ni ce qui rend un bloc final.
+Un nœud corrigé et un nœud qui ne l'est pas travaillent ensemble.
+
+### Ce qui le prouve
+
+**Avant et après, sur des nœuds Python seuls** (quatre sièges, trois validateurs éveillés,
+le disque de l'un refusé une seconde et demie puis rendu). Avant : six secondes après, la
+chaîne est au même bloc, le dixième. Après, sur trois lancements : elle est entre le 23e
+et le 33e bloc, six secondes après le retour du disque.
+
+**`tests/test_signature_sur_disque.py`** : dix essais de plus, dix-sept en tout. Les dix
+échouent sur le nœud d'avant la correction ; les sept anciens y passent toujours.
+
+| Essai | Ce qu'il montre |
+| --- | --- |
+| ce qu'un validateur doit | ce qu'il a décidé, et rien d'autre : rien pour une étape où il n'a rien décidé, rien tant que le disque refuse, le même vote autant de fois qu'on le demande |
+| le vote pour un bloc, le vote pour aucun bloc, l'engagement pour aucun bloc | décidés pendant que le disque refuse, ils partent quand il revient, une seule fois |
+| l'engagement pour un bloc | seul le bloc ne pouvait pas être gardé : le verrou est redemandé, l'engagement part |
+| ce qui était dû à un tour | n'est pas donné au tour suivant ; un verrou dû n'y est pas redemandé |
+| redemander ne fait jamais un vote | un pilote à qui rien n'est dû ne sort rien, à aucune étape |
+| un vote donné avant un redémarrage | n'est pas envoyé avant son étape |
+| quatre vrais nœuds sur le réseau local, trois éveillés | la chaîne attend tant que le disque de l'un refuse (tout, puis seulement le bloc auquel il s'attache), et repart seule quand il revient. Sur le nœud d'avant, cet essai s'arrête sur « le réseau n'avance plus » : c'est le défaut lui-même |
+
+Onze changements faits à la main dans la correction Python (redemander avant l'étape,
+décider au lieu de redonner, ne plus redemander le vote, l'engagement ou le verrou, noter
+un verrou dû sans refus du disque, le garder après l'avoir donné ou d'un tour à l'autre,
+redonner à chaque période, ne jamais appeler `retry` depuis le service) : tous attrapés.
+
+**Rust contre Python, ligne à ligne.** Une sixième chaîne, « disque », dans
+`rust/vecteurs_tours.py` : le témoin seul, une main qui lui écrit chaque proposition et
+chaque vote, et son disque qu'on lui retire et qu'on lui rend. Huit scènes :
+
+| Scène | Ce que le témoin fait |
+| --- | --- |
+| le vote pour un bloc | décidé pendant la panne, rien ne part aux deux premières redemandes ; le disque revient, il part, une fois |
+| le vote dû apporte le quorum | son vote pour aucun bloc fait le quorum : son engagement part dans le même souffle |
+| l'engagement pour aucun bloc | le quorum arrive pendant la panne ; l'engagement part au retour du disque |
+| le verrou dû | seul le bloc est refusé : son vote est parti, pas son engagement ; le verrou est redemandé |
+| l'engagement décidé | le bloc est gardé, l'état de signature refusé : l'engagement est décidé, et dû |
+| un tour quitté | un vote et un verrou étaient dus ; les autres passent au tour suivant : rien n'est redemandé, il reste attaché au bloc |
+| sa propre proposition | perdue pour le tour, qui continue sans bloc ; elle n'est pas redemandée |
+| un vote donné avant un redémarrage | n'est pas « dû » : rien avant son étape |
+
+Rust rejoue ces lignes (`tests/tours.rs`) : une ligne « retry » à chaque période dans les
+six chaînes (166 en tout, dont la plupart ne doivent rien faire sortir), une ligne « disk »
+quand le disque change d'état (un dossier posé à la place du fichier que le nœud écrit
+avant de le renommer, dans les deux programmes). L'état comparé après chaque ligne a un
+élément de plus : un verrou reste-t-il à redemander. `tests/vote.rs` ajoute
+`ce_qu_un_validateur_doit_est_ce_qu_il_a_decide_et_rien_d_autre` ; un validateur Rust qui
+déciderait « aucun bloc » quand on lui redemande une étape où il n'a rien décidé le fait
+échouer.
+
+Dix règles de plus changées une par une dans `driver.rs` (elles sont dans les 106 de la
+première partie) : neuf font échouer l'essai. La dixième, le budget des blocs gardés non
+contrôlé après un verrou redemandé, ne change rien de visible : la première demande a déjà
+exécuté le bloc et pris le verrou en mémoire, la seconde ne change rien à ce qui doit
+rester.
+
+**Sur un vrai réseau local** (`tests/test_rust_validateur.py`) : quatre sièges, deux
+validateurs Python et le validateur Rust, donc aucun bloc sans sa voix. Son disque refuse
+(son état de signature dans une variante, seulement le bloc auquel il s'attache dans
+l'autre) : la chaîne attend. On retire l'obstacle : la chaîne repart d'elle-même, le
+programme Rust n'a pas été relancé, et chaque certificat qui suit porte sa voix. Aucun
+nœud Python ne tient deux votes différents de ce validateur pour une même étape. Si le
+service Rust n'appelle plus `retry`, les deux variantes échouent : la chaîne ne repart pas.
+
+### Ce que cette correction ne dit pas
+
+- **Aucun serveur.** Les cinq validateurs du mainnet tournent avec le nœud Python d'avant.
+  Ils auront la correction à leur prochaine mise à jour, et rien ne presse : il faut que le
+  disque d'un validateur refuse d'écrire et, au même moment, que sa voix soit nécessaire.
+- **La période est un réglage** (`gossip`), pas une règle : c'est le temps le plus long
+  entre le retour du disque et le départ du vote.
+- **La proposition perdue reste perdue** pour son tour.
+- Si la base de blocs elle-même ne peut plus s'écrire, le nœud ne suit plus la chaîne :
+  ce n'est pas ce défaut, et ce n'est pas corrigé ici.
