@@ -79,6 +79,7 @@ class NodeService:
         self.driver = ConsensusDriver(self.node, self.broadcast, self.timing, self._committed)
         self.initial_peers = list(peers)
         self.log = log
+        self._signing_blocked = False              # told to whoever runs the node, once
         self._seen: set[bytes] = set()
         self._sync_until = 0.0
         self._ticker: asyncio.Task | None = None
@@ -120,6 +121,22 @@ class NodeService:
                 self.driver.regossip()   # no block for a while: heal lost messages
             self._sync_if_behind()
             self._maybe_mine()
+            self._watch_signing_state()
+
+    def _watch_signing_state(self) -> None:
+        """Say it once when the signing state cannot be written to disk (the validator
+        signs nothing meanwhile), and once when the disk takes it again."""
+        error = self.node.storage_error
+        if (error is not None) == self._signing_blocked:
+            return
+        self._signing_blocked = error is not None
+        if self.log is None:
+            return
+        if error is not None:
+            self.log(f"ALERTE : l'état de signature ne s'écrit pas sur le disque ({error}) ; "
+                     "ce validateur ne signe plus rien tant que l'écriture échoue")
+        else:
+            self.log("l'état de signature s'écrit de nouveau sur le disque : ce validateur signe à nouveau")
 
     # --------------------------------------------------------------- light mining
     def _maybe_mine(self) -> None:
