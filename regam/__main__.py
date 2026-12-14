@@ -1079,7 +1079,8 @@ def run_node(home: str, genesis_path: str | None) -> None:
                           mine=cfg.get("mine", True), public_addr=public_addr,
                           target_peers=int(cfg.get("target_peers", 8)),
                           discover=cfg.get("discover", True),
-                          public_gateway=cfg.get("public_gateway", False))
+                          public_gateway=cfg.get("public_gateway", False),
+                          faucet=cfg.get("faucet"))
         chain = svc.node.chain
         if chain.resumed_at:
             log(f"reprise rapide : état repris au bloc {chain.resumed_at}, "

@@ -597,9 +597,11 @@ function listLine(p) {
     el('span', {class: 'chk'}, said ? el('span', {class: 'mark', 'aria-hidden': 'true'}, MARKS[level]) : '', said)));
 }
 async function home() {
-  let contracts = true, creating = false;
-  try { const s = await api('/status'); contracts = !!s.contracts; creating = contracts && !!s.call_tokens; }
+  let contracts = true, creating = false, tap = false;
+  try { const s = await api('/status'); contracts = !!s.contracts; creating = contracts && !!s.call_tokens; tap = !!s.faucet; }
   catch (e) { /* said when a sheet is asked */ }
+  // A test network that gives test coins says so, and leads to its tap. A real network has none.
+  if (tap && !$('tap-nav')) document.querySelector('.top nav').append(el('a', {href: '/robinet', id: 'tap-nav'}, 'Robinet d’essai'));
   if (shown) return;
   const pools = el('section', {id: 'pools'}), list = el('ul', {class: 'list'});
   // The door of the creators. The wallet signs, not this page: the link only leads there,
@@ -614,6 +616,8 @@ async function home() {
   const v = el('div', {class: 'intro'},
     el('h1', {}, 'Voir le cadenas avant d’acheter'),
     el('p', {}, 'Sur REGAM, le créateur d’un jeton peut déposer sa liquidité dans un pool et la mettre sous cadenas jusqu’à une date. Tant que le cadenas tient, il ne peut pas la retirer.'),
+    tap ? el('p', {class: 'note', id: 'tap-link', style: 'margin-top:18px'}, 'Ce réseau est un réseau d’essai : ses RGC ne valent rien. Pour essayer, ',
+               el('a', {href: '/robinet'}, 'reçois des RGC d’essai au robinet'), '.') : '',
     pools, makers,
     el('section', {}, el('h2', {}, 'Ce que montre la fiche d’un pool'),
       el('ul', {},

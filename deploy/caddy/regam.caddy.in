@@ -20,7 +20,7 @@
 	# écrit, aucuns frais, gas borné par le nœud), pour le portefeuille web.
 	@transaction {
 		method POST
-		path /tx /contract/call
+		path /tx /contract/call@POST_PLUS@
 	}
 	handle @transaction {
 		request_body {

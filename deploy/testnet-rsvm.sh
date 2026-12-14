@@ -108,6 +108,8 @@ if [ "${RSVM_RESET:-0}" = 1 ] && [ -d "$DATA_DIR" ]; then
     systemctl stop rsvm-public 2>/dev/null || true
     PORTS="$(python3 -c "import json; c = json.load(open('$PUBLIC_DIR/config.json')); print(c['p2p_port'], c['rpc_port'])" 2>/dev/null || true)"
     [ -z "$PORTS" ] || { PUBLIC_P2P="${PORTS% *}"; PUBLIC_RPC="${PORTS#* }"; }
+    # The tap of the old chain (deploy/testnet-robinet.sh) goes with it: said at the end.
+    if grep -q '"faucet"' "$PUBLIC_DIR/config.json" 2>/dev/null; then TAP_LOST=1; fi
     rm -rf "$PUBLIC_DIR"
   fi
   rm -rf "$DATA_DIR"
@@ -266,5 +268,8 @@ printf ' Essayer        : rsvm contract --address %s --call ""\n' "${COMPTEUR:-R
 printf '                  rsvm contract-call --key %s --to %s --gas 100000\n' "$FAUCET" "${COMPTEUR:-RG...}"
 printf '                  rsvm status\n'
 printf '                  journalctl -u rsvm-node@1 -f\n'
+if [ "${TAP_LOST:-0}" = 1 ]; then
+  printf ' Le robinet d essai est parti avec l ancienne chaine. Pour le rouvrir : bash deploy/testnet-robinet.sh\n'
+fi
 printf ' Le mainnet (/opt/regam, regam-node@N, ports 26600+) n a pas ete touche.\n'
 printf '==================================================================\n'

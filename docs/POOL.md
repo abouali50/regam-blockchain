@@ -254,6 +254,9 @@ décide.
 
 ## L'essayer sur le testnet RSVM
 
+**Depuis le site.** Un visiteur n'a besoin d'aucune commande : il crée son portefeuille,
+reçoit des RGC d'essai au robinet (`docs/ROBINET.md`), puis achète, vend ou crée son pool.
+
 **En une commande.** Elle crée un jeton, déploie un pool avec un cadenas de 30 jours, achète,
 revend, et tente tout ce que le cadenas doit refuser (18 vérifications pour le pool, après
 celles des autres contrats d'exemple) :

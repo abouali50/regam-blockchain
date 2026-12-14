@@ -106,12 +106,15 @@ print('passerelle du testnet en marche, hauteur', s['height'], '- contrats actif
   || die "la passerelle repond mais ce n'est pas le testnet RSVM attendu"
 
 step "3/3 HTTPS (Caddy)"
-REGAM_HTTPS_PORT="$PORT" REGAM_CADDY_EXTRAIT="$EXTRAIT" bash "$CODE_DIR/deploy/https.sh" "$DOMAIN"
+# Le site du testnet laisse aussi passer POST /faucet : la demande au robinet d'essai
+# (deploy/testnet-robinet.sh). Tant qu'aucun robinet n'est ouvert, le noeud repond 404.
+REGAM_HTTPS_PORT="$PORT" REGAM_HTTPS_POST_PLUS=/faucet REGAM_CADDY_EXTRAIT="$EXTRAIT" bash "$CODE_DIR/deploy/https.sh" "$DOMAIN"
 
 printf '\n==================================================================\n'
 printf ' TESTNET RSVM EN HTTPS : https://%s/\n' "$DOMAIN"
 printf ' Les pools      : https://%s/pools\n' "$DOMAIN"
 printf ' Le portefeuille : https://%s/portefeuille\n' "$DOMAIN"
 printf ' Monnaie d essai : rsvm send --key %s/faucet.json --to RG... --amount 50\n' "$SOURCE_DIR"
+printf ' Robinet d essai : bash deploy/testnet-robinet.sh   (une page ou chacun recoit quelques RGC d essai)\n'
 printf ' Le mainnet et son site n ont pas ete touches.\n'
 printf '==================================================================\n'
