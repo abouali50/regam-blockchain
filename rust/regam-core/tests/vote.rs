@@ -14,7 +14,7 @@
 //!
 //! `REGAM_VECTEURS_VOTE=<file>` reads another (fresh) set.
 
-use regam_core::block::{proposal_hash, Block, Commit, Evidence, Header, Proposal, Vote};
+use regam_core::block::{proposal_hash, Block, Commit, Evidence, Header, Proposal, Vote, PRECOMMIT};
 use regam_core::chain::{Chain, CommitError};
 use regam_core::codec::{Reader, Writer};
 use regam_core::consensus::select_proposer;
@@ -228,6 +228,7 @@ fn le_validateur_repond_comme_celui_de_python() {
     std::fs::create_dir_all(&folder).expect("a folder for the signing files");
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut count = |what: &str| *seen.entry(what.to_string()).or_default() += 1;
+    let mut blocked_once = false;
     for json in list(&v["chains"]) {
         let name = json["name"].as_str().unwrap();
         let t = Tables::read(json);
@@ -289,6 +290,24 @@ fn le_validateur_repond_comme_celui_de_python() {
                     });
                 }
                 "polka" => {
+                    if !e[4].is_null() && !blocked_once {
+                        // Once: a folder sits where the block must be kept. The signing state can
+                        // be written, the block cannot: no commitment leaves. Then the way is clear.
+                        blocked_once = true;
+                        count("polka: le bloc ne peut pas être gardé");
+                        let kept = format!("{path}.block");
+                        let before = std::fs::read(&kept).ok();
+                        let _ = std::fs::remove_file(&kept);
+                        std::fs::create_dir_all(format!("{kept}/plein")).unwrap();
+                        let refused = w.me.on_polka(&mut w.chain, t.block(&e[1]), e[2].as_u64().unwrap() as u32, &t.votes(&e[3]));
+                        assert!(refused.is_none() && w.me.storage_error.is_some(), "{at} : engagé sans avoir gardé le bloc");
+                        let step = (w.chain.height() + 1, e[2].as_u64().unwrap() as u32, PRECOMMIT);
+                        assert!(!w.me.signed().iter().any(|(h, r, k, _)| (*h, *r, *k) == step), "{at}");
+                        std::fs::remove_dir_all(&kept).unwrap();
+                        if let Some(old) = before {
+                            std::fs::write(&kept, old).unwrap();
+                        }
+                    }
                     let vote = w.me.on_polka(&mut w.chain, t.block(&e[1]), e[2].as_u64().unwrap() as u32, &t.votes(&e[3]));
                     let said = w.said(vote);
                     assert_eq!(said, e[4], "{at}");
@@ -372,7 +391,7 @@ fn le_validateur_repond_comme_celui_de_python() {
         ("commit: pris", 40), ("commit: certificat refusé", 4), ("commit: bloc refusé", 2), ("restart", 10), ("damage", 6),
         ("propose: un bloc neuf", 4), ("propose: un bloc déjà voté", 4), ("propose: rien", 2), ("proposal: vote pour le bloc", 30),
         ("proposal: vote blanc", 8), ("proposal: pas de vote", 6), ("proposal: vote pour un autre bloc", 2), ("polka: engagement", 30),
-        ("polka: rien", 6), ("vote", 300), ("nil", 8), ("tipvote", 10), ("build", 4), ("who", 30), ("check", 10), ("tx", 60),
+        ("polka: rien", 6), ("polka: le bloc ne peut pas être gardé", 1), ("vote", 300), ("nil", 8), ("tipvote", 10), ("build", 4), ("who", 30), ("check", 10), ("tx", 60),
     ] {
         assert!(seen.get(what).copied().unwrap_or(0) >= least, "{what} : {:?}", seen.get(what));
     }
@@ -418,6 +437,7 @@ fn rien_n_est_signe_qui_ne_soit_d_abord_sur_le_disque() {
     // the disk is back: asked again, the vote is written, then given
     std::fs::create_dir_all(&folder).unwrap();
     let vote = me.sign_nil(&chain, 0, PREVOTE).expect("the vote, once it is on disk");
+    assert!(me.storage_error.is_none(), "the disk took the write: nothing to report any more");
     assert_eq!((vote.height, vote.round, vote.kind, vote.block_hash, vote.validator), (1, 0, PREVOTE, NIL, key.address));
     let text = std::fs::read_to_string(&path).expect("the signing file");
     assert_eq!(text, format!("{{\"height\": 1, \"locked_hash\": null, \"locked_round\": -1, \"signed\": [[1, 0, 1, \"{}\"]]}}", "0".repeat(64)));

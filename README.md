@@ -613,6 +613,13 @@ muet : il répète ce qu'il avait signé, ce qui laisse le tour se terminer mêm
 validateurs redémarrent en même temps. Sans ces fichiers (disque perdu), un validateur
 risquerait un double vote : ils se sauvegardent avec la clé.
 
+Si le disque refuse l'écriture (plein, en lecture seule), rien ne quitte le nœud : ni vote,
+ni proposition, tant que l'écriture échoue, autant de fois qu'on le lui demande. Le nœud
+reste relié aux autres, et suit la chaîne tant que sa base de blocs, elle, peut s'écrire.
+Son journal le dit une fois : « ALERTE : l'état de signature ne s'écrit pas sur le
+disque », puis une fois quand l'écriture reprend. Il suffit de libérer de la place : le
+validateur revote de lui-même.
+
 Reprise rapide (`checkpoint.py`, `docs/REPRISE.md`, décembre 2026) : toutes les 300 blocs et à l'arrêt propre,
 le nœud écrit `reprise.ckpt`, une image de l'état final (comptes, file de sortie des dépôts,
 jetons, pièces, contrats, compteurs) avec la hauteur et le hash du bloc où elle a été prise.

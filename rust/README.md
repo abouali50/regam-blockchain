@@ -532,15 +532,35 @@ premiers passages en avaient laissé passer dix ; chacun a montré un cas que le
 contenait pas (par exemple un quorum pour un autre bloc dans le tour même du verrou, ou un
 compte déjà puni qui garde une part de son dépôt), et le cas a été ajouté.
 
-### Une différence voulue avec Python
+### Le disque refuse d'écrire : un défaut du nœud Python, corrigé
 
-Une seule, et elle ne se voit que si le disque refuse d'écrire. Le nœud Python lève alors
-une erreur ; redemandé pour la même étape, il donne le vote alors que rien n'est sur le
-disque (vérifié : le second appel renvoie un vote, le fichier n'existe pas). S'il
-redémarrait à ce moment, il aurait oublié ce vote. Le code Rust ne donne rien tant que
-l'écriture n'a pas réussi, et réessaie à chaque demande (`tests/vote.rs`,
-`rien_n_est_signe_qui_ne_soit_d_abord_sur_le_disque`). Le nœud Python n'a pas été touché :
-la correction est à décider à part.
+En écrivant cette partie, un défaut est apparu dans le nœud Python. Si le disque refusait
+d'écrire, la première demande levait une erreur ; redemandé pour la même étape, le nœud
+donnait le vote alors que rien n'était sur le disque (vérifié : le second appel renvoyait
+un vote, le fichier n'existait pas). S'il redémarrait à ce moment, il avait oublié ce vote
+et pouvait en signer un autre. Il en allait de même pour un bloc proposé une seconde fois.
+
+Corrigé le 14 décembre 2026 dans `regam/node.py`, et le code Rust suit la même règle : tant
+que l'écriture échoue, le validateur ne donne ni vote ni proposition, autant de fois qu'on
+le lui demande ; quand le disque revient, il écrit d'abord, puis donne. Si seul le bloc
+auquel il s'attache ne peut pas être gardé, il ne s'engage pas. Le nœud ne lève plus
+d'erreur : il reste relié aux autres, suit la chaîne tant que sa base de blocs peut
+s'écrire, et le dit une fois dans son journal (« ALERTE : l'état de signature ne s'écrit
+pas sur le disque »), puis une fois quand l'écriture reprend.
+
+`tests/test_signature_sur_disque.py` : sept essais, qui échouent tous sur le nœud d'avant
+la correction. Un vote, une proposition, un bloc proposé de nouveau, un engagement, le
+bloc seul impossible à garder, un réseau de quatre validateurs qui continue sans celui
+dont le disque refuse puis le reprend, et quatre vrais nœuds sur le réseau local. Côté
+Rust : `rien_n_est_signe_qui_ne_soit_d_abord_sur_le_disque` et, dans le rejeu, un quorum
+montré alors qu'un dossier occupe la place du fichier du bloc. Onze changements faits à la
+main dans la correction (neuf en Python, deux en Rust) sont tous attrapés.
+
+Une limite : après un échec d'écriture, un bloc neuf que le validateur voulait proposer
+est perdu pour ce tour (le tour passe au suivant par son délai). C'est sans danger, et
+pareil dans les deux programmes.
+
+Cette correction ne change rien sur les serveurs tant qu'ils ne sont pas mis à jour.
 
 ### Ce que ce premier temps ne dit pas
 
