@@ -15,6 +15,7 @@ import os
 from . import pools
 from .faucet_page import TAP_JS
 from .logo import LOGO_DATA_URI
+from .page_text import KEEP_JS
 from .pool_code import POOL_INIT, POOL_RUNTIME
 from .rsvm.script import selector_of
 
@@ -165,16 +166,24 @@ function parseAmount(text) {
   if (v <= 0n) throw new Error('le montant doit être positif');
   return v;
 }
+// What a browser's automatic translation must never rewrite, nor send away: the key, the
+// names and symbols of tokens, the addresses, the identifiers, the amounts. keep() marks
+// them where a text is composed; every text enters the page through put() or write()
+// (regam/page_text.py, docs/TRADUCTION.md).
+__KEEP_JS__
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (k === 'on') for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
-    else if (k === 'class') e.className = v; else e.setAttribute(k, v);
+    else if (k === 'class') e.className = v; else e.setAttribute(k, typeof v === 'string' ? plain(v) : v);
   }
-  for (const k of kids) e.append(k);
+  put(e, ...kids);
   return e;
 }
-function say(box, text, ok) { box.className = 'msg ' + (ok ? 'ok' : 'bad'); box.textContent = text; }
+function say(box, text, ok) { box.className = 'msg ' + (ok ? 'ok' : 'bad'); write(box, text); }
+// An amount with its unit, as one piece a translator leaves alone.
+function rgcText(v, decimals) { return keep(amount(v, decimals) + ' RGC'); }
+function tokenText(v, t) { return keep(tokenAmount(v, t.decimals) + ' ' + t.symbol); }
 // The tap of a test network (regam/faucet_page.py): what it answers, in words. The
 // same text as on its own page. A real network has no tap: nothing is shown there.
 __TAP_JS__
@@ -254,7 +263,7 @@ async function prepareTx(kind, to, value, payload, fee) {
   if (!wallet || expired()) { lockNow(); throw new Error('portefeuille verrouillé, rien n’est signé'); }
   const opened = session;
   const info = await api('/mining/' + wallet.address);
-  if (info.chain_id !== CHAIN_ID) throw new Error('la passerelle répond pour un autre réseau (' + info.chain_id + '), rien n’est signé');
+  if (info.chain_id !== CHAIN_ID) throw new Error('la passerelle répond pour un autre réseau (' + keep(info.chain_id) + '), rien n’est signé');
   // A contract transaction carries its own fee: the block fee plus the gas it allows.
   const paid = fee === undefined ? BigInt(info.fee) : BigInt(fee);
   const signing = concat(be(CHAIN_ID, 4), be(kind, 1), wallet.pub, be(info.pending_nonce, 8),
@@ -282,11 +291,11 @@ async function sendTx(prepared) {
     // A refusal by the network is certain; a lost answer is not: the transaction
     // may have left. Its id is given so its fate can be checked.
     if (e.refused) throw e;
-    const err = new Error('réponse perdue : statut inconnu. Transaction ' + local + ' — vérifie l’historique avant de renvoyer.');
+    const err = new Error('réponse perdue : statut inconnu. Transaction ' + keep(local) + ' — vérifie l’historique avant de renvoyer.');
     err.unknown = true; throw err;
   }
   if (r.hash !== local) {
-    const err = new Error('la passerelle annonce une autre empreinte : statut inconnu. Ta transaction est ' + local + ' — vérifie l’historique avant de renvoyer.');
+    const err = new Error('la passerelle annonce une autre empreinte : statut inconnu. Ta transaction est ' + keep(local) + ' — vérifie l’historique avant de renvoyer.');
     err.unknown = true; throw err;
   }
   return {hash: r.hash, fee: prepared.fee};
@@ -315,10 +324,10 @@ async function createStep(w) {
     el('h2', {}, '1. Recopie ta clé sur papier'),
     el('p', {class: 'muted'}, 'Ces 16 groupes sont ta clé. Qui les a peut prendre tes REGAM : ' +
        'pas de photo, pas de capture, ne les envoie à personne.'),
-    el('div', {class: 'seed'}, ...groups.map(g => el('span', {}, g))),
-    el('p', {}, 'Code de contrôle : ', el('b', {class: 'mono'}, code)),
+    el('div', {class: 'seed notranslate', translate: 'no'}, ...groups.map(g => el('span', {}, g))),
+    el('p', {}, 'Code de contrôle : ', el('b', {class: 'mono'}, keep(code))),
     el('p', {class: 'muted'}, 'Ton adresse (publique, pour recevoir) : '),
-    el('p', {class: 'mono'}, w.address),
+    el('p', {class: 'mono'}, keep(w.address)),
     el('label', {class: 'check'}, ok, el('span', {}, 'J’ai recopié les 16 groupes et le code de contrôle, et je les ai relus.')),
     next));
 }
@@ -337,8 +346,8 @@ function importStep() {
           const s = input.value.toLowerCase().replace(/\s/g, '');
           if (s.length !== 64) throw new Error('une clé fait 64 caractères (16 groupes de 4)');
           const w = openSeed(unhex(s));
-          say(box, 'Code de contrôle : ' + await controlCode(s) + ' — compare-le à ton papier.', true);
-          passwordStep(w, 'Adresse retrouvée : ' + w.address);
+          say(box, 'Code de contrôle : ' + keep(await controlCode(s)) + ' — compare-le à ton papier.', true);
+          passwordStep(w, 'Adresse retrouvée : ' + keep(w.address));
         } catch (e) { say(box, e.message, false); }
       }}}, 'Ouvrir'))));
 }
@@ -377,7 +386,7 @@ function lockScreen() {
     poolLink() ? el('p', {class: 'muted', id: 'pool-next'}, 'Ouvre ton portefeuille pour continuer vers le pool.') : '',
     createLink() ? el('p', {class: 'muted', id: 'create-next'}, 'Ouvre ton portefeuille pour créer ton pool.') : '',
     mineLink() ? el('p', {class: 'muted', id: 'mine-next'}, 'Ouvre ton portefeuille pour voir tes pools.') : '',
-    el('p', {class: 'mono'}, s.address),
+    el('p', {class: 'mono'}, keep(s.address)),
     el('label', {}, 'Mot de passe'), pw, box,
     el('button', {on: {click: go}}, 'Ouvrir'),
     el('p', {class: 'muted', style: 'margin-top:18px'}, 'Mot de passe oublié ? Retire le portefeuille de ce ' +
@@ -394,10 +403,10 @@ function forget() {
 function home() {
   clearInterval(timer);
   mineBox = mineBox || el('div');
-  const addr = el('p', {class: 'mono'}, wallet.address);
+  const addr = el('p', {class: 'mono'}, keep(wallet.address));
   const copy = el('button', {class: 'light', on: {click: async () => {
-    try { await navigator.clipboard.writeText(wallet.address); copy.textContent = 'Adresse copiée'; }
-    catch (e) { copy.textContent = 'Sélectionne l’adresse à la main'; }
+    try { await navigator.clipboard.writeText(wallet.address); write(copy, 'Adresse copiée'); }
+    catch (e) { write(copy, 'Sélectionne l’adresse à la main'); }
   }}}, 'Copier mon adresse');
   const bal = el('div', {class: 'big'}, '…');
   const facts = el('div', {class: 'grid'});
@@ -408,11 +417,11 @@ function home() {
   const tapGo = el('button', {class: 'light', id: 'tap-go', on: {click: async () => {
     const who = wallet.address;
     tapGo.disabled = true;
-    tapBox.className = 'msg warn'; tapBox.textContent = 'Le robinet prépare ton envoi…';
+    tapBox.className = 'msg warn'; write(tapBox, 'Le robinet prépare ton envoi…');
     const a = await tapAsk(who);
     tapGo.disabled = false;
     if (!wallet || wallet.address !== who || !tapBox.isConnected) return;
-    if (a.status === 200) say(tapBox, 'C’est parti : ' + amount(a.data.amount, 4) + ' RGC d’essai arrivent sur ton adresse en quelques secondes.', true);
+    if (a.status === 200) say(tapBox, 'C’est parti : ' + rgcText(a.data.amount, 4) + ' d’essai arrivent sur ton adresse en quelques secondes.', true);
     else say(tapBox, tapSaid(a.status, a.data, tapGift), false);
   }}}, 'Recevoir des RGC d’essai');
   const tap = el('div', {id: 'tap', hidden: ''},
@@ -420,29 +429,31 @@ function home() {
     el('div', {class: 'row'}, tapGo), tapBox);
   const panel = el('div');
   const tabs = el('div', {class: 'tabs'});
+  // A tab is known by its own mark, not by its text: a translated page changes the text.
+  const tab = name => el('button', {'data-tab': name, on: {click: () => show(name)}}, name);
   const views = {'Envoyer': sendView, 'Historique': historyView, 'Dépôt': stakeView, 'Miner': mineView, 'Ma clé': keyView};
   const want = poolLink();               // arrived from the sheet of a pool (/pools)
   // Native tokens and unique pieces: the tab appears once the network has them.
   api('/status').then(s => {
     if (s.faucet) api('/faucet').then(t => {
       tapGift = amount(t.amount, 4);
-      tapGo.textContent = 'Recevoir ' + tapGift + ' RGC d’essai';
+      write(tapGo, 'Recevoir ' + keep(tapGift + ' RGC') + ' d’essai');
       tap.hidden = false;
     }).catch(() => { /* no tap after all: nothing is shown */ });
     if (s.tokens && !views['Jetons']) {
       views['Jetons'] = assetsView;
-      const b = el('button', {on: {click: () => show('Jetons')}}, 'Jetons');
+      const b = tab('Jetons');
       tabs.insertBefore(b, tabs.children[2]);
     }
     // Smart contracts: only on a network that has them (a test network, not the mainnet).
     if (s.contracts && !views['Contrats']) {
       views['Contrats'] = contractsView;
-      const b = el('button', {on: {click: () => show('Contrats')}}, 'Contrats');
+      const b = tab('Contrats');
       tabs.insertBefore(b, tabs.children[3] || null);
     }
     if (want && s.contracts && !views['Pool']) {
       views['Pool'] = () => poolView(want);
-      tabs.append(el('button', {on: {click: () => show('Pool')}}, 'Pool'));
+      tabs.append(tab('Pool'));
       show('Pool');
     }
     // "Mes pools": the pools this wallet created, and the creation of one. Asked by a
@@ -452,7 +463,7 @@ function home() {
       const add = () => {
         if (views['Mes pools'] || !wallet || wallet.address !== who || !tabs.isConnected) return false;
         views['Mes pools'] = minePoolsView;
-        tabs.append(el('button', {on: {click: () => show('Mes pools')}}, 'Mes pools'));
+        tabs.append(tab('Mes pools'));
         return true;
       };
       if (createLink() || mineLink()) { if (add()) show('Mes pools'); }
@@ -460,10 +471,10 @@ function home() {
     }
   }).catch(() => {});
   const show = name => {
-    for (const b of tabs.children) b.className = b.textContent === name ? 'on' : '';
+    for (const b of tabs.children) b.className = b.getAttribute('data-tab') === name ? 'on' : '';
     panel.textContent = ''; panel.append(views[name]());
   };
-  for (const name of Object.keys(views)) tabs.append(el('button', {on: {click: () => show(name)}}, name));
+  for (const name of Object.keys(views)) tabs.append(tab(name));
   screen(
     el('div', {class: 'card'},
       el('div', {class: 'muted'}, 'Solde'), bal, facts,
@@ -477,13 +488,13 @@ function home() {
   const refresh = async () => {
     try {
       const a = await api('/account/' + wallet.address);
-      bal.textContent = amount(a.balance, 4) + ' RGC';
+      write(bal, rgcText(a.balance, 4));
       facts.textContent = '';
-      for (const [k, v] of [['Disponible', amount(a.spendable, 4)], ['Dépôt', amount(a.deposit, 4)],
+      for (const [k, v] of [['Disponible', keep(amount(a.spendable, 4))], ['Dépôt', keep(amount(a.deposit, 4))],
                             ['Minage cette époque', a.has_ticket ? 'ticket envoyé' : 'pas de ticket'],
                             ['Comité', a.in_committee ? a.votes + ' voix' : 'non']])
         facts.append(el('div', {}, el('span', {class: 'muted'}, k), el('b', {}, v)));
-    } catch (e) { bal.textContent = 'réseau injoignable'; }
+    } catch (e) { write(bal, 'réseau injoignable'); }
   };
   refresh(); timer = setInterval(refresh, 5000);
   armAutoLock();
@@ -533,12 +544,12 @@ async function confirmAndSend(box, button, text, kind, to, value, payload) {
   try {
     // Everything that is signed is shown first: network, operation, maximum fee.
     const tx = await prepareTx(kind, to, value, payload);
-    if (!confirm(text + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee) +
+    if (!confirm(plain(text) + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee) +
                  ' RGC (le réseau prélève le tarif du bloc, souvent moins).')) return;
     say(box, 'signature et envoi…', true);
     const r = await sendTx(tx);
     say(box, (r.known ? 'Déjà connue du réseau (envoyée plus tôt), en attente. Transaction ' : 'Transmise au réseau. Transaction ') +
-        r.hash + ' — visible dans l’historique une fois incluse dans un bloc (quelques secondes).', true);
+        keep(r.hash) + ' — visible dans l’historique une fois incluse dans un bloc (quelques secondes).', true);
   } catch (e) { say(box, (e.unknown ? 'Attention : ' : 'Refusé : ') + e.message, false); }
   finally { button.disabled = false; }
 }
@@ -587,17 +598,17 @@ function historyView() {
         : (t.kind === 16 || t.kind === 17) && t.outgoing ? t.to : null;
       list.append(el('div', {style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
         el('div', {class: 'row', style: 'justify-content:space-between'},
-          el('b', {}, label), el('b', {}, t.kind === 4 || asset ? '' : sign + ' ' + amount(t.amount, 4) + ' RGC')),
-        el('div', {class: 'muted'}, new Date(t.timestamp_ms).toLocaleString('fr-FR') + ' · bloc ' +
-           t.height.toLocaleString('fr-FR')),
-        other ? el('div', {class: 'mono muted'}, (incoming ? 'de ' : 'à ') + other.slice(0, 14) + '…' + other.slice(-6)) : ''));
+          el('b', {}, label), el('b', {}, t.kind === 4 || asset ? '' : keep(sign + ' ' + amount(t.amount, 4) + ' RGC'))),
+        el('div', {class: 'muted'}, keep(new Date(t.timestamp_ms).toLocaleString('fr-FR')) + ' · bloc ' +
+           keep(t.height.toLocaleString('fr-FR'))),
+        other ? el('div', {class: 'mono muted'}, (incoming ? 'de ' : 'à ') + keep(other.slice(0, 14) + '…' + other.slice(-6))) : ''));
     }
     if (r.next) {
       const more = el('button', {class: 'light', on: {click: () => { more.remove(); load(r.next); }}}, 'Plus ancien');
       list.append(more);
     }
   };
-  load().catch(e => { list.textContent = 'Historique indisponible : ' + e.message; });
+  load().catch(e => { write(list, 'Historique indisponible : ' + e.message); });
   return el('div', {}, el('h2', {}, 'Historique'), list,
     el('p', {class: 'muted'}, 'Les parts de minage et les récompenses de bloc arrivent directement sur le solde, sans transaction.'));
 }
@@ -630,7 +641,7 @@ function assetsView() {
       const slot = el('div');
       const open = el('button', {class: 'light', on: {click: () => {
         slot.textContent = '';
-        slot.append(form('Envoyer ' + t.symbol, true, (dest, text, raw, box, btn) => {
+        slot.append(form('Envoyer ' + keep(t.symbol), true, (dest, text, raw, box, btn) => {
           const v = parseTokenAmount(raw, t.decimals);
           if (v > BigInt(t.balance)) throw new Error('quantité supérieure à ce que tu détiens');
           confirmAndSend(box, btn, 'Envoyer ' + tokenAmount(v, t.decimals) + ' ' + t.symbol + ' (jeton ' + short(t.id) + ') à\n' +
@@ -639,15 +650,15 @@ function assetsView() {
       }}}, 'Envoyer');
       list.append(el('div', {class: 'asset', style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
         el('div', {class: 'row', style: 'justify-content:space-between'},
-          el('b', {}, t.symbol + ' — ' + t.name), el('b', {}, tokenAmount(t.balance, t.decimals) + ' ' + t.symbol)),
-        el('div', {class: 'mono muted'}, 'jeton ' + short(t.id) + (t.open ? ' · émission ouverte' : ' · quantité fixe')),
+          el('b', {}, keep(t.symbol) + ' — ' + keep(t.name)), el('b', {}, tokenText(t.balance, t))),
+        el('div', {class: 'mono muted'}, 'jeton ' + keep(short(t.id)) + (t.open ? ' · émission ouverte' : ' · quantité fixe')),
         open, slot));
     }
     list.append(el('h3', {style: 'margin-top:18px'}, 'Pièces uniques (NFT)'));
     if (!r.pieces.length) list.append(el('p', {class: 'muted'}, 'Aucune pièce pour l’instant.'));
     for (const q of r.pieces) {
       const slot = el('div');
-      const title = q.symbol + ' n° ' + q.number;
+      const title = keep(q.symbol + ' n° ' + q.number);
       const open = el('button', {class: 'light', on: {click: () => {
         slot.textContent = '';
         slot.append(form('Donner ' + title, false, (dest, text, raw, box, btn) => {
@@ -657,15 +668,15 @@ function assetsView() {
         }));
       }}}, 'Donner');
       list.append(el('div', {class: 'asset', style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
-        el('b', {}, title + (q.label ? ' — ' + q.label : '')),
-        el('div', {class: 'muted'}, q.name),
-        el('div', {class: 'mono muted'}, 'collection ' + short(q.collection) +
-           (/^0+$/.test(q.digest) ? '' : ' · empreinte ' + short(q.digest))),
+        el('b', {}, title + (q.label ? ' — ' + keep(q.label) : '')),
+        el('div', {class: 'muted'}, keep(q.name)),
+        el('div', {class: 'mono muted'}, 'collection ' + keep(short(q.collection)) +
+           (/^0+$/.test(q.digest) ? '' : ' · empreinte ' + keep(short(q.digest)))),
         open, slot));
     }
     if (r.more) list.append(el('p', {class: 'muted'}, 'Liste limitée aux cent premiers.'));
   };
-  load().catch(e => { list.textContent = 'Jetons indisponibles : ' + e.message; });
+  load().catch(e => { write(list, 'Jetons indisponibles : ' + e.message); });
   return el('div', {}, el('h2', {}, 'Jetons et pièces'), list,
     el('button', {class: 'light', on: {click: () => load().catch(() => {})}}, 'Actualiser'),
     el('p', {class: 'muted'}, 'N’importe qui peut créer un jeton et lui donner le nom qu’il veut. ' +
@@ -686,7 +697,7 @@ function stakeView() {
                      KINDS.UNSTAKE, zero, v);
     } catch (e) { say(box, e.message, false); } }}}, 'Retirer');
   return el('div', {}, el('h2', {}, 'Dépôt (mise en jeu)'),
-    el('p', {class: 'muted'}, 'Un dépôt d’au moins 1 000 RGC permet de miner (logiciel « regam mineur ») ' +
+    el('p', {class: 'muted'}, 'Un dépôt d’au moins ' + keep('1 000 RGC') + ' permet de miner (logiciel « regam mineur ») ' +
        'et, pour un validateur, de siéger au comité. Les REGAM restent à toi.'),
     el('label', {}, 'Montant (RGC)'), val, box, el('div', {class: 'row'}, lock, free));
 }
@@ -696,7 +707,7 @@ function stakeView() {
 // (regam/polw.py), one ticket per identity and per epoch. A phone can do it: the
 // puzzle is fixed and small, a faster machine earns nothing more.
 const MINE_WHY = {
-  'a deposit of at least the minimum is required': 'il faut d’abord bloquer 1 000 RGC (onglet « Dépôt »)',
+  'a deposit of at least the minimum is required': 'il faut d’abord bloquer ' + keep('1 000 RGC') + ' (onglet « Dépôt »)',
   'this identity already has its ticket for the epoch': 'le ticket de cette heure est déjà envoyé',
   'identity barred after a double vote': 'cette identité est écartée',
 };
@@ -811,7 +822,7 @@ async function mineOnce(box) {
   try {
     if (!wallet || expired()) { lockNow(); throw new Error('portefeuille verrouillé, rien n’est signé'); }
     let info = await api('/mining/' + wallet.address);
-    if (info.chain_id !== CHAIN_ID) throw new Error('la passerelle répond pour un autre réseau (' + info.chain_id + ')');
+    if (info.chain_id !== CHAIN_ID) throw new Error('la passerelle répond pour un autre réseau (' + keep(info.chain_id) + ')');
     if (!info.can_mine) { say(box, MINE_WHY[info.reason] || info.reason, info.reason.indexOf('already') >= 0); return false; }
     const epoch = info.epoch, t0 = Date.now();
     const nonce = await solvePuzzle(info, n => say(box, 'Puzzle de l’époque ' + epoch + ' : essai ' + n + '…', true));
@@ -828,7 +839,7 @@ async function mineOnce(box) {
     const r = await sendTx({signing, fee: info.fee, nonce: info.pending_nonce, session: opened});
     say(box, 'Ticket envoyé pour l’époque ' + epoch + ' (puzzle résolu en ' +
         Math.round((Date.now() - t0) / 1000) + ' s). La part du pool arrive à la fin de l’heure. Transaction ' +
-        r.hash.slice(0, 16) + '…', true);
+        keep(r.hash.slice(0, 16) + '…'), true);
     return true;
   } catch (e) { say(box, e.message, false); return false; }
   finally { mining = false; }
@@ -843,15 +854,15 @@ function mineView() {
     try {
       const i = await api('/mining/' + wallet.address);
       const left = Math.max(0, i.epoch_ends_at - i.height);
-      state.textContent = 'Époque ' + i.epoch + ' · encore ' + left + ' blocs (environ ' +
-        Math.round(left * 2 / 60) + ' min) · ' + (i.can_mine ? 'ticket à miner' : (MINE_WHY[i.reason] || i.reason));
-    } catch (e) { state.textContent = 'réseau injoignable'; }
+      write(state, 'Époque ' + i.epoch + ' · encore ' + left + ' blocs (environ ' +
+        Math.round(left * 2 / 60) + ' min) · ' + (i.can_mine ? 'ticket à miner' : (MINE_WHY[i.reason] || i.reason)));
+    } catch (e) { write(state, 'réseau injoignable'); }
   };
   auto.addEventListener('change', () => { setAuto(auto.checked); });
   show();
   return el('div', {}, el('h2', {}, 'Miner'),
     el('p', {class: 'muted'}, 'Un ticket par heure et par identité : le puzzle prend quelques secondes à une minute, ' +
-       'sur un téléphone comme sur un ordinateur. Il faut un dépôt de 1 000 RGC (onglet « Dépôt »). ' +
+       'sur un téléphone comme sur un ordinateur. Il faut un dépôt de ' + keep('1 000 RGC') + ' (onglet « Dépôt »). ' +
        'Le pool de l’heure est partagé à parts égales entre tous les tickets.'),
     state, box, el('div', {class: 'row'}, go),
     el('label', {}, auto, ' Miner tout seul à chaque heure tant que cette page reste ouverte. ' +
@@ -895,14 +906,14 @@ function argInputs(params) {
 }
 function argWords(fields) {
   return fields.map(f => { try { return wordOf(f.type, f.input.value); }
-                           catch (e) { throw new Error(f.name + ' : ' + e.message); } });
+                           catch (e) { throw new Error(keep(f.name) + ' : ' + e.message); } });
 }
 function shownValue(type, out) {
-  if (out.length !== 32) return out.length ? '0x' + hex(out) : '(rien)';
-  if (type === 'address') return formatAddress(out);
+  if (out.length !== 32) return out.length ? keep('0x' + hex(out)) : '(rien)';
+  if (type === 'address') return keep(formatAddress(out));
   const v = BigInt('0x' + hex(out));
-  if (type === 'bool') return v ? 'true' : 'false';
-  return v.toLocaleString('fr-FR') + (v >= UNIT ? '  (soit ' + amount(v) + ' RGC si c’est un montant)' : '');
+  if (type === 'bool') return keep(v ? 'true' : 'false');
+  return keep(v.toLocaleString('fr-FR')) + (v >= UNIT ? '  (soit ' + rgcText(v) + ' si c’est un montant)' : '');
 }
 function refusal(rec) {
   let why = rec.error || 'refusé';
@@ -915,7 +926,7 @@ async function receiptOf(hash) {       // the receipt of a contract transaction,
     catch (e) { if (!e.refused) throw e; }
     await new Promise(r => setTimeout(r, 2000));
   }
-  throw new Error('pas encore de reçu pour ' + hash + ' : regarde l’historique dans un moment');
+  throw new Error('pas encore de reçu pour ' + keep(hash) + ' : regarde l’historique dans un moment');
 }
 async function contractTx(box, button, text, kind, to, value, payload, gas) {
   button.disabled = true;
@@ -926,11 +937,11 @@ async function contractTx(box, button, text, kind, to, value, payload, gas) {
       throw new Error('ce réseau ne permet pas de joindre des jetons à un appel, rien n’est signé');
     const g = Math.min(gas, MAX_GAS), fee = BigInt(status.base_fee) + BigInt(g);
     const tx = await prepareTx(kind, to, value, payload, fee);
-    if (!confirm(text + '\n\nGas autorisé ' + g.toLocaleString('fr-FR') + ' · frais maximum ' + amount(tx.fee) +
+    if (!confirm(plain(text) + '\n\nGas autorisé ' + g.toLocaleString('fr-FR') + ' · frais maximum ' + amount(tx.fee) +
                  ' RGC (seul le gas utilisé est payé).\nRéseau REGAM ' + CHAIN_ID)) return null;
     say(box, 'signature et envoi…', true);
     const sent = await sendTx(tx);
-    say(box, 'Transmise. En attente du reçu (quelques secondes)… Transaction ' + sent.hash, true);
+    say(box, 'Transmise. En attente du reçu (quelques secondes)… Transaction ' + keep(sent.hash), true);
     const rec = await receiptOf(sent.hash);
     return {rec, nonce: tx.nonce};
   } catch (e) { say(box, (e.unknown ? 'Attention : ' : 'Refusé : ') + e.message, false); return null; }
@@ -945,7 +956,7 @@ function contractsView() {
     out.textContent = '';
     if (!contractPkg) return;
     const abi = contractPkg.abi;
-    out.append(el('p', {}, 'Contrat ', el('b', {}, abi.contract || '?'), ' — ', abi.language || ''));
+    out.append(el('p', {}, 'Contrat ', el('b', {}, keep(abi.contract || '?')), ' — ', keep(abi.language || '')));
     if (contractPkg.runtime) out.append(deployPart());
     out.append(usePart());
   };
@@ -975,11 +986,11 @@ function contractsView() {
         if (!r.rec.success) { say(res, 'Déploiement refusé par le contrat : ' + refusal(r.rec), false); return; }
         contractAt = r.rec.contract;
         draw();                              // the address goes into "Utiliser un contrat déployé"
-        say(box, 'Contrat déployé à l’adresse ' + contractAt + ' (gas utilisé ' + r.rec.gas_used.toLocaleString('fr-FR') + ').', true);
+        say(box, 'Contrat déployé à l’adresse ' + keep(contractAt) + ' (gas utilisé ' + r.rec.gas_used.toLocaleString('fr-FR') + ').', true);
       } catch (e) { say(res, e.message, false); }
     }}}, 'Déployer');
     return el('div', {class: 'fn'}, el('h2', {}, 'Déployer ce contrat'),
-      ...fields.flatMap(f => [el('label', {}, f.name + ' (' + f.type + ')'), f.input]),
+      ...fields.flatMap(f => [el('label', {}, keep(f.name + ' (' + f.type + ')')), f.input]),
       el('label', {}, 'REGAM confiés au contrat (RGC)'), endow, el('label', {}, 'Gas autorisé'), gas, res, btn);
   };
   const usePart = () => {
@@ -1000,7 +1011,7 @@ function contractsView() {
           const to = parseAddress(at.value);
           if (f.view) {                      // a read: nothing is signed, nothing is paid
             const r = await api('/contract/call', {to: at.value.trim(), data: hex(calldata()), from: wallet.address});
-            if (r.success) say(res, f.returns ? name + ' = ' + shownValue(f.returns, unhex(r.output)) : 'Exécuté sans erreur.', true);
+            if (r.success) say(res, f.returns ? keep(name) + ' = ' + shownValue(f.returns, unhex(r.output)) : 'Exécuté sans erreur.', true);
             else say(res, 'Refusé : ' + refusal(r), false);
             return;
           }
@@ -1028,9 +1039,9 @@ function contractsView() {
       }}}, f.view ? 'Lire' : 'Envoyer');
       const tags = [f.view ? 'lecture seule, gratuit' : '', f.payable ? 'accepte des REGAM' : '',
                     f.token_payable ? 'accepte des jetons joints à l’appel' : ''].filter(Boolean).join(', ');
-      return el('div', {class: 'fn fnc'}, el('b', {class: 'mono'}, f.signature + (f.returns ? ' → ' + f.returns : '')),
+      return el('div', {class: 'fn fnc'}, el('b', {class: 'mono'}, keep(f.signature + (f.returns ? ' → ' + f.returns : ''))),
         tags ? el('div', {class: 'muted'}, tags) : '',
-        ...fields.flatMap(x => [el('label', {}, x.name + ' (' + x.type + ')'), x.input]),
+        ...fields.flatMap(x => [el('label', {}, keep(x.name + ' (' + x.type + ')')), x.input]),
         ...(val ? [el('label', {}, 'REGAM envoyés (RGC)'), val] : []),
         ...(tok ? [el('label', {}, 'Jeton joint à l’appel'), tok, el('label', {}, 'Quantité jointe'), qty] : []),
         ...(gas ? [el('label', {}, 'Gas autorisé'), gas] : []), res, btn);
@@ -1117,7 +1128,7 @@ function poolForm(root, title, want, s) {
   const weight = el('div', {id: 'pool-weight', hidden: ''});
   const weigh = q => {                   // said under the quote, orange then red
     const w = q ? weightOf(side, q) : null;
-    weight.hidden = !w; weight.textContent = w ? w.text : ''; weight.className = w ? 'msg ' + (w.level === 'danger' ? 'bad' : 'warn') : '';
+    weight.hidden = !w; write(weight, w ? w.text : ''); weight.className = w ? 'msg ' + (w.level === 'danger' ? 'bad' : 'warn') : '';
   };
   const tol = el('select', {id: 'pool-tol'}, ...[[50, '0,5 %'], [100, '1 %'], [300, '3 %'], [500, '5 %']].map(
     ([bp, text]) => { const o = el('option', {value: String(bp)}, text); if (bp === 100) o.selected = true; return o; }));
@@ -1125,29 +1136,29 @@ function poolForm(root, title, want, s) {
   const tabSell = el('button', {id: 'pool-sell', on: {click: () => mode('sell')}}, 'Je vends');
   const least = q => { const v = q * BigInt(10000 - parseInt(tol.value, 10)) / 10000n; return v > 0n ? v : 1n; };
   const read = () => side === 'buy' ? parseAmount(field.value) : parseTokenAmount(field.value, t.decimals);
-  const shown = (v, s2) => s2 === 'buy' ? tokenAmount(v, t.decimals) + ' ' + sym : amount(v) + ' RGC';
+  const shown = (v, s2) => s2 === 'buy' ? tokenText(v, t) : rgcText(v);
   async function price() {               // what the pool would give now, shown as it is typed
     const mine = ++turn;
     quote.textContent = ''; weigh(null);
     if (!field.value.trim()) return;
-    let v; try { v = read(); } catch (e) { quote.textContent = e.message; return; }
+    let v; try { v = read(); } catch (e) { write(quote, e.message); return; }
     try {
       const said = await api('/pool/' + want.address + '/' + side + '/' + v), q = BigInt(said.out);
       if (mine !== turn) return;
       if (q > 0n) weigh(said);
-      quote.textContent = q > 0n ? 'Tu reçois environ ' + shown(q, side) + ', au moins ' + shown(least(q), side) + '.'
-        : (side === 'buy' ? 'Ce pool ne vend pas en ce moment, ou le montant est trop petit.' : 'Ce pool ne rachète pas en ce moment, ou le montant est trop petit.');
-    } catch (e) { if (mine === turn) quote.textContent = 'Devis indisponible : ' + e.message; }
+      write(quote, q > 0n ? 'Tu reçois environ ' + shown(q, side) + ', au moins ' + shown(least(q), side) + '.'
+        : (side === 'buy' ? 'Ce pool ne vend pas en ce moment, ou le montant est trop petit.' : 'Ce pool ne rachète pas en ce moment, ou le montant est trop petit.'));
+    } catch (e) { if (mine === turn) write(quote, 'Devis indisponible : ' + e.message); }
   }
   async function holding() {
-    try { held.textContent = 'Tu détiens ' + tokenAmount((await api('/token/' + t.id + '/' + wallet.address)).balance, t.decimals) + ' ' + sym + '.'; }
+    try { write(held, 'Tu détiens ' + tokenText((await api('/token/' + t.id + '/' + wallet.address)).balance, t) + '.'); }
     catch (e) { held.textContent = ''; }
   }
   function mode(next) {
     side = next;
     tabBuy.className = side === 'buy' ? '' : 'light'; tabSell.className = side === 'sell' ? '' : 'light';
-    label.textContent = side === 'buy' ? 'Je paie, en RGC' : 'Je vends, en ' + sym;
-    go.textContent = side === 'buy' ? 'Acheter' : 'Vendre';
+    write(label, side === 'buy' ? 'Je paie, en RGC' : 'Je vends, en ' + keep(sym));
+    write(go, side === 'buy' ? 'Acheter' : 'Vendre');
     box.textContent = ''; box.className = '';
     price(); holding();
   }
@@ -1166,10 +1177,10 @@ function poolForm(root, title, want, s) {
       weigh(said);                       // the line under the quote says what the question will say
       if (side === 'buy') {
         const acc = await api('/account/' + wallet.address);
-        if (BigInt(acc.spendable) < v) throw new Error('solde insuffisant : ' + amount(acc.spendable, 4) + ' RGC disponibles, rien n’est signé');
+        if (BigInt(acc.spendable) < v) throw new Error('solde insuffisant : ' + rgcText(acc.spendable, 4) + ' disponibles, rien n’est signé');
       } else {
         const mine = BigInt((await api('/token/' + t.id + '/' + wallet.address)).balance);
-        if (mine < v) throw new Error('tu ne détiens que ' + tokenAmount(mine, t.decimals) + ' ' + sym + ', rien n’est signé');
+        if (mine < v) throw new Error('tu ne détiens que ' + tokenText(mine, t) + ', rien n’est signé');
       }
       const text = (side === 'buy' ? 'Acheter au pool ' : 'Vendre au pool ') + where + '\n\n' +
         (side === 'buy' ? 'Je paie ' + amount(v) + ' RGC' : 'Je vends ' + tokenAmount(v, t.decimals) + ' ' + sym) +
@@ -1188,8 +1199,8 @@ function poolForm(root, title, want, s) {
             (side === 'buy' ? 'Tes RGC te restent' : 'Tes jetons te restent') + ', seuls les frais sont payés.', false);
       } else {
         const got = r.rec.output ? BigInt('0x' + r.rec.output) : 0n;
-        say(box, side === 'buy' ? 'Acheté : ' + shown(got, 'buy') + ' reçus pour ' + amount(v) + ' RGC.'
-                                : 'Vendu : ' + tokenAmount(v, t.decimals) + ' ' + sym + ' contre ' + amount(got) + ' RGC.', true);
+        say(box, side === 'buy' ? 'Acheté : ' + shown(got, 'buy') + ' reçus pour ' + rgcText(v) + '.'
+                                : 'Vendu : ' + tokenText(v, t) + ' contre ' + rgcText(got) + '.', true);
       }
       price(); holding();
     } catch (e) { say(box, e.message, false); }
@@ -1201,8 +1212,8 @@ function poolForm(root, title, want, s) {
     try { field.value = want.side === 'buy' ? amount(want.amount) : tokenAmount(want.amount, t.decimals); } catch (e) { /* the form stays empty */ }
   }
   root.replaceChildren(title,
-    el('p', {id: 'pool-token'}, el('b', {}, sym), ' ', el('span', {class: 'muted'}, cleanName(t.name, 60))),
-    el('p', {class: 'muted'}, 'Contrat reconnu : ' + s.version + '. ' + lock),
+    el('p', {id: 'pool-token'}, el('b', {}, keep(sym)), ' ', el('span', {class: 'muted'}, keep(cleanName(t.name, 60)))),
+    el('p', {class: 'muted'}, 'Contrat reconnu : ' + keep(s.version) + '. ' + lock),
     alerts ? el('div', {class: 'msg bad', id: 'pool-alerts'}, 'La fiche de ce pool signale ' + (alerts > 1 ? alerts + ' alertes' : 'une alerte') + '. Relis-la avant d’acheter.') : '',
     el('p', {}, el('a', {href: '/pools#/' + want.address}, 'Voir la fiche du pool')),
     el('div', {class: 'row'}, tabBuy, tabSell),
@@ -1250,11 +1261,11 @@ async function stepTx(box, button, text, kind, to, value, payload, seen) {
   button.disabled = true;
   try {
     const tx = await prepareTx(kind, to, value, payload);
-    if (!confirm(text + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee) +
+    if (!confirm(plain(text) + '\n\nRéseau REGAM ' + CHAIN_ID + ' · frais maximum ' + amount(tx.fee) +
                  ' RGC (le réseau prélève le tarif du bloc, souvent moins).')) return false;
     say(box, 'signature et envoi…', true);
     const sent = await sendTx(tx);
-    say(box, 'Transmise. En attente d’un bloc (quelques secondes)… Transaction ' + sent.hash, true);
+    say(box, 'Transmise. En attente d’un bloc (quelques secondes)… Transaction ' + keep(sent.hash), true);
     for (let i = 0; i < 45; i++) {
       if (await seen(tx.nonce)) return true;
       await new Promise(f => setTimeout(f, 2000));
@@ -1288,7 +1299,7 @@ function lockSaid(days) {
 }
 function firstPrice(rgc, tokens, t) {  // both ways, cut: RGC for one token, whole tokens for one RGC
   const one = 10n ** BigInt(t.decimals);
-  return amount(rgc * one / tokens) + ' RGC (' + (tokens * UNIT / rgc / one).toLocaleString('fr-FR') + ' ' + t.symbol + ' pour 1 RGC)';
+  return rgcText(rgc * one / tokens) + ' (' + keep((tokens * UNIT / rgc / one).toLocaleString('fr-FR') + ' ' + t.symbol) + ' pour ' + keep('1 RGC') + ')';
 }
 
 function createView() {
@@ -1312,7 +1323,7 @@ async function createForm(root, title, status, restart) {
   const mine = (await api('/assets/' + wallet.address)).tokens.filter(t => BigInt(t.balance) > 0n);
   const d = draft();
   const pick = el('select', {id: 'create-token'},
-    ...mine.map(t => el('option', {value: t.id}, t.symbol + ' — ' + cleanName(t.name, 30) + ' (' + tokenAmount(t.balance, t.decimals) + ')')),
+    ...mine.map(t => el('option', {value: t.id}, keep(t.symbol + ' — ' + cleanName(t.name, 30) + ' (' + tokenAmount(t.balance, t.decimals) + ')'))),
     el('option', {value: ''}, 'Créer un nouveau jeton…'));
   const fresh = el('div', {id: 'create-new'}), box = el('div'), said = el('div', {id: 'create-lock-said'});
   const sym = el('input', {id: 'new-symbol', placeholder: 'ex. ATLAS', autocomplete: 'off', spellcheck: 'false', maxlength: '12'});
@@ -1330,7 +1341,7 @@ async function createForm(root, title, status, restart) {
       if (!nb.length || nb.length > 48 || /[\x00-\x1f\x7f]/.test(n)) throw new Error('le nom : 1 à 48 caractères, sans retour à la ligne');
       const units = parseTokenAmount(supply.value, dec);
       if (BigInt((await api('/account/' + wallet.address)).spendable) <= BigInt(status.create_fee))
-        throw new Error('solde insuffisant : créer un jeton coûte ' + amount(BigInt(status.create_fee)) + ' RGC, rien n’est signé');
+        throw new Error('solde insuffisant : créer un jeton coûte ' + rgcText(BigInt(status.create_fee)) + ', rien n’est signé');
       const payload = concat(be(dec, 1), be(0, 1), be(s.length, 1), enc.encode(s), be(nb.length, 1), nb);
       const id = nonce => hex(H('regam/token-id', concat(parseAddress(wallet.address), be(nonce, 8))));
       const done = await stepTx(newBox, make, 'Créer le jeton ' + s + ' (' + n + ')\n\nQuantité totale : ' + tokenAmount(units, dec) + ' ' + s +
@@ -1357,8 +1368,8 @@ async function createForm(root, title, status, restart) {
     try {
       const n = readDays(), v = lockSaid(n);
       said.className = 'msg ' + v.level;
-      said.textContent = 'Fin du cadenas : vers le ' + dayOf(Date.now() + n * DAY_MS) + '. ' + v.text;
-    } catch (e) { said.className = 'msg bad'; said.textContent = e.message; }
+      write(said, 'Fin du cadenas : vers le ' + dayOf(Date.now() + n * DAY_MS) + '. ' + v.text);
+    } catch (e) { said.className = 'msg bad'; write(said, e.message); }
   };
   const go = el('button', {id: 'create-go', on: {click: async () => {
     try {
@@ -1406,9 +1417,9 @@ async function createSteps(root, title, s, restart) {
   const quit = el('button', {class: 'light', id: 'create-quit'}, 'Renoncer et reprendre mes jetons');
   const readTokens = () => {
     const v = parseTokenAmount(tokens.value, t.decimals);
-    if (v < POOL_MIN) throw new Error('il faut déposer au moins ' + tokenAmount(POOL_MIN, t.decimals) + ' ' + sym);
-    if (v < held) throw new Error('le pool détient déjà ' + tokenAmount(held, t.decimals) + ' ' + sym + ' : dépose au moins autant');
-    if (v - held > own) throw new Error('tu ne détiens que ' + tokenAmount(own, t.decimals) + ' ' + sym);
+    if (v < POOL_MIN) throw new Error('il faut déposer au moins ' + tokenText(POOL_MIN, t));
+    if (v < held) throw new Error('le pool détient déjà ' + tokenText(held, t) + ' : dépose au moins autant');
+    if (v - held > own) throw new Error('tu ne détiens que ' + tokenText(own, t));
     return v;
   };
   const readRgc = () => {
@@ -1421,17 +1432,17 @@ async function createSteps(root, title, s, restart) {
     keepDraft({...d, tokens: tokens.value, rgc: rgc.value});
     if (late) {
       send.hidden = open.hidden = true; said.className = 'msg bad';
-      said.textContent = 'La date du cadenas est passée : ce pool ne peut plus être ouvert. Renonce à ce pool pour reprendre ce qu’il contient, puis crées-en un autre.';
+      write(said, 'La date du cadenas est passée : ce pool ne peut plus être ouvert. Renonce à ce pool pour reprendre ce qu’il contient, puis crées-en un autre.');
       return;
     }
     let v = null;
-    try { v = readTokens(); } catch (e) { if (tokens.value.trim()) { said.className = 'msg bad'; said.textContent = e.message; } else { said.className = ''; said.textContent = ''; } }
+    try { v = readTokens(); } catch (e) { if (tokens.value.trim()) { said.className = 'msg bad'; write(said, e.message); } else { said.className = ''; said.textContent = ''; } }
     send.hidden = v === null || v <= held; open.hidden = v === null || v > held;
     if (v === null) return;
     const share = shareSaid(own - (v - held) + other, supply);
     let price = '';
-    try { price = 'Premier prix : 1 ' + sym + ' = ' + firstPrice(readRgc(), v, t) + '. '; } catch (e) { /* no RGC typed yet */ }
-    said.className = 'msg ' + share.level; said.textContent = price + share.text;
+    try { price = 'Premier prix : ' + keep('1 ' + sym) + ' = ' + firstPrice(readRgc(), v, t) + '. '; } catch (e) { /* no RGC typed yet */ }
+    said.className = 'msg ' + share.level; write(said, price + share.text);
   };
   send.addEventListener('click', async () => {
     try {
@@ -1449,7 +1460,7 @@ async function createSteps(root, title, s, restart) {
       if (!now.recognized || now.state !== 'created' || now.creator !== wallet.address) throw new Error('ce pool n’est plus à ouvrir, rien n’est signé');
       if (BigInt(now.held.token) < v) throw new Error('le pool ne détient pas encore ces jetons, rien n’est signé');
       const acc = await api('/account/' + wallet.address);
-      if (BigInt(acc.spendable) <= r) throw new Error('solde insuffisant : ' + amount(acc.spendable, 4) + ' RGC disponibles, rien n’est signé');
+      if (BigInt(acc.spendable) <= r) throw new Error('solde insuffisant : ' + rgcText(acc.spendable, 4) + ' disponibles, rien n’est signé');
       const res = await contractTx(box, open, 'Ouvrir le pool ' + shortOf(s.address) + '\n\nJe dépose ' + tokenAmount(v, t.decimals) + ' ' + sym + ' et ' + amount(r) + ' RGC' +
         '\nPremier prix : 1 ' + sym + ' = ' + firstPrice(r, v, t) + '\n\nCadenas jusqu’au ' + dayOf(until) + '.\nÀ partir de maintenant, cette liquidité est bloquée ' +
         'jusqu’à cette date : personne ne peut la retirer, pas même toi.', KINDS.CONTRACT_CALL, to, r, concat(unhex(POOL_OPEN), be(v, 32)), POOL_OPEN_GAS);
@@ -1457,10 +1468,10 @@ async function createSteps(root, title, s, restart) {
       if (!res.rec.success) return say(box, 'Le pool n’a pas été ouvert. ' + whyNot(res.rec) + ' Tes RGC te restent, seuls les frais sont payés.', false);
       keepDraft(null);
       if (mineRefresh) mineRefresh();
-      root.replaceChildren(title, el('div', {class: 'msg ok', id: 'create-done'}, 'Ton pool est ouvert : ' + tokenAmount(v, t.decimals) + ' ' + sym +
-        ' et ' + amount(r) + ' RGC sous cadenas jusqu’au ' + dayOf(until) + '.'),
+      root.replaceChildren(title, el('div', {class: 'msg ok', id: 'create-done'}, 'Ton pool est ouvert : ' + tokenText(v, t) +
+        ' et ' + rgcText(r) + ' sous cadenas jusqu’au ' + dayOf(until) + '.'),
         el('p', {}, el('a', {href: '/pools#/' + s.address, id: 'create-sheet'}, 'Voir la fiche de mon pool')),
-        el('p', {class: 'muted'}, 'Son adresse, à donner aux acheteurs :'), el('p', {class: 'mono'}, s.address));
+        el('p', {class: 'muted'}, 'Son adresse, à donner aux acheteurs :'), el('p', {class: 'mono'}, keep(s.address)));
     } catch (e) { say(box, e.message, false); }
   });
   quit.addEventListener('click', async () => {
@@ -1474,12 +1485,12 @@ async function createSteps(root, title, s, restart) {
   tokens.addEventListener('input', draw); rgc.addEventListener('input', draw);
   root.replaceChildren(title,
     el('div', {class: 'msg ok', id: 'create-made'}, 'Le contrat de ton pool est créé. Il n’est pas encore ouvert : rien n’est bloqué.'),
-    el('p', {id: 'create-token-said'}, el('b', {}, sym), ' ', el('span', {class: 'muted'}, cleanName(t.name, 60)),
+    el('p', {id: 'create-token-said'}, el('b', {}, keep(sym)), ' ', el('span', {class: 'muted'}, keep(cleanName(t.name, 60))),
        t.open ? el('span', {class: 'muted'}, ' · émission ouverte : la fiche le signalera') : ''),
     el('p', {class: 'muted', id: 'create-lock'}, 'Cadenas jusqu’au ' + dayOf(until) + ' (' + left + ' jours). ' + lockSaid(left).text),
-    el('p', {class: 'mono'}, s.address),
-    el('label', {for: 'create-tokens'}, 'Jetons déposés dans le pool (tu détiens ' + tokenAmount(own, t.decimals) + ' ' + sym +
-       (held > 0n ? ', le pool en détient déjà ' + tokenAmount(held, t.decimals) : '') + ')'), tokens,
+    el('p', {class: 'mono'}, keep(s.address)),
+    el('label', {for: 'create-tokens'}, 'Jetons déposés dans le pool (tu détiens ' + tokenText(own, t) +
+       (held > 0n ? ', le pool en détient déjà ' + keep(tokenAmount(held, t.decimals)) : '') + ')'), tokens,
     el('label', {for: 'create-rgc'}, 'RGC déposés dans le pool'), rgc, said, box, send, open,
     el('p', {class: 'muted', style: 'margin-top:14px'}, 'Le premier prix est le rapport entre les RGC et les jetons déposés. ' +
        'Plus le pool est petit, plus un achat fait bouger le prix.'), quit);
@@ -1520,16 +1531,16 @@ async function ownPool(address) {
   return now;
 }
 function mineRow(p, redraw) {
-  const t = p.token, sym = t.known ? t.symbol : 'jeton inconnu', to = parseAddress(p.address), until = p.lock.until_ms;
+  const t = p.token, sym = t.known ? keep(t.symbol) : 'jeton inconnu', to = parseAddress(p.address), until = p.lock.until_ms;
   const box = el('div'), acts = el('div', {class: 'row'});
   const said = p.state === 'created' ? 'Pas encore ouvert : rien n’est bloqué.'
     : p.state === 'closed' ? 'Fermé.'
     : p.lock.locked ? 'Ouvert, sous cadenas encore ' + lasting(p.lock.remaining_ms) + ' (jusqu’au ' + dayOf(until) + ').'
     : 'Ouvert. Le cadenas est terminé depuis le ' + dayOf(until) + ' : tu peux retirer la liquidité.';
   const row = el('div', {class: 'mine', 'data-pool': p.address},
-    el('p', {}, el('b', {}, sym), ' ', el('span', {class: 'muted'}, t.known ? cleanName(t.name, 40) : '')),
-    el('p', {class: 'muted mine-state'}, said + (p.state === 'open' ? ' Liquidité : ' + amount(p.rgc, 4) + ' RGC.' : '')),
-    el('p', {}, el('a', {href: '/pools#/' + p.address}, 'Voir la fiche'), ' ', el('span', {class: 'muted'}, shortOf(p.address))));
+    el('p', {}, el('b', {}, sym), ' ', el('span', {class: 'muted'}, t.known ? keep(cleanName(t.name, 40)) : '')),
+    el('p', {class: 'muted mine-state'}, said + (p.state === 'open' ? ' Liquidité : ' + rgcText(p.rgc, 4) + '.' : '')),
+    el('p', {}, el('a', {href: '/pools#/' + p.address}, 'Voir la fiche'), ' ', el('span', {class: 'muted'}, keep(shortOf(p.address)))));
   if (p.state === 'created' && t.known)
     acts.append(el('button', {class: 'light mine-resume', on: {click: () => {
       createResume = p.address;
@@ -1546,8 +1557,8 @@ function mineRow(p, redraw) {
       return n;
     };
     const preview = () => {
-      try { next.textContent = 'Nouvelle fin du cadenas : vers le ' + dayOf(Math.max(until, Date.now()) + read() * DAY_MS) + '.'; }
-      catch (e) { next.textContent = e.message; }
+      try { write(next, 'Nouvelle fin du cadenas : vers le ' + dayOf(Math.max(until, Date.now()) + read() * DAY_MS) + '.'); }
+      catch (e) { write(next, e.message); }
     };
     const go = el('button', {class: 'mine-extend-go'}, 'Repousser');
     go.addEventListener('click', async () => {
@@ -1600,8 +1611,8 @@ function keyView() {
         const w = await unlock(pw.value); pw.value = '';
         const s = hex(w.seed);
         out.textContent = '';
-        out.append(el('div', {class: 'seed'}, ...s.match(/.{4}/g).map(g => el('span', {}, g))),
-                   el('p', {}, 'Code de contrôle : ', el('b', {class: 'mono'}, await controlCode(s))));
+        out.append(el('div', {class: 'seed notranslate', translate: 'no'}, ...s.match(/.{4}/g).map(g => el('span', {}, g))),
+                   el('p', {}, 'Code de contrôle : ', el('b', {class: 'mono'}, keep(await controlCode(s)))));
         setTimeout(() => { out.textContent = ''; }, 60000);
         box.textContent = ''; box.className = '';
       } catch (e) { say(box, e.message, false); }
@@ -1640,5 +1651,6 @@ def wallet_page(chain_id: int = 7342) -> str:
                 .replace("__SHARE_DANGER_BP__", str(pools.CREATOR_SHARE_DANGER_BP))
                 .replace("__LOCK_SHORT_DAYS__", str(pools.LOCK_SHORT_MS // pools.DAY_MS))
                 .replace("__LOCK_VERY_SHORT_DAYS__", str(pools.LOCK_VERY_SHORT_MS // pools.DAY_MS))
+                .replace("__KEEP_JS__", KEEP_JS.strip())
                 .replace("__TAP_JS__", TAP_JS.strip())
                 .replace("__PQ__", f.read()))

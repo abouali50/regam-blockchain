@@ -10,6 +10,7 @@ import pytest
 from regam.crypto import KeyPair, format_address
 
 from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
+from test_traduction import MARKS, garde, laisse, traduit
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -75,19 +76,24 @@ def test_tokens_and_pieces_in_the_browser(tmp_path, procs):
         assert tid[:10] in row.inner_text()              # the id is what tells two tokens apart
         piece = page.locator(".asset", has_text="ACTES n° 1")
         assert "Acte n° 1" in piece.inner_text() and "Actes de test" in piece.inner_text()
+        # ce qu'une traduction automatique a changé le 14 décembre 2026 : le symbole et la quantité
+        kept = garde(page)
+        assert "250,5 TEST" in kept and "TEST" in kept and "Jeton de test" in kept and "ACTES n° 1" in kept
+        assert laisse(page, "TEST", "Jeton de test", "ACTES", "Acte n° 1", "Actes de test") == []
 
         # refusals before anything is signed
         row.locator("button:text-is('Envoyer')").click()
         row.locator("input[placeholder='RG…']").fill(other)
         for bad, why in [("250,51", "supérieure"), ("0", "positif"), ("1,234", "2 décimales"), ("abc", "invalide")]:
             row.locator("input[placeholder='0']").fill(bad)
-            row.locator("button:text-is('Envoyer TEST')").click()
+            row.get_by_role("button", name="Envoyer TEST", exact=True).click()
             row.locator(f".msg.bad:has-text('{why}')").wait_for()
         assert not dialogs                               # nothing was offered for signing
+        assert laisse(page, "TEST", "Jeton de test", "ACTES") == []     # le formulaire ouvert non plus
 
         # a token sent from the browser
         row.locator("input[placeholder='0']").fill("100,25")
-        row.locator("button:text-is('Envoyer TEST')").click()
+        row.get_by_role("button", name="Envoyer TEST", exact=True).click()
         page.wait_for_selector("text=Transmise au réseau")
         assert "100,25 TEST" in dialogs[-1] and other in dialogs[-1] and tid[:10] in dialogs[-1]
         wait_for(lambda: read(f"/token/{tid}/{other}")["balance"] == "10025", timeout=60)
@@ -99,7 +105,7 @@ def test_tokens_and_pieces_in_the_browser(tmp_path, procs):
         piece = page.locator(".asset", has_text="ACTES n° 1")
         piece.locator("button:text-is('Donner')").click()
         piece.locator("input[placeholder='RG…']").fill(other)
-        piece.locator("button:text-is('Donner ACTES n° 1')").click()
+        piece.get_by_role("button", name="Donner ACTES n° 1", exact=True).click()
         piece.locator("text=Transmise au réseau").wait_for()
         assert "ACTES n° 1" in dialogs[-1] and "définitif" in dialogs[-1]
         wait_for(lambda: read(f"/collection/{cid}/1")["owner"] == other, timeout=60)
@@ -116,11 +122,26 @@ def test_tokens_and_pieces_in_the_browser(tmp_path, procs):
         shown = page.inner_text("body").replace("\u202f", " ").replace("\xa0", " ")
         assert "25 050" not in shown and "10 025" not in shown and "− 0 RGC" not in shown
 
+        # un traducteur réécrit toute la page : les jetons se lisent toujours, et les onglets marchent
+        # encore (un onglet se reconnaît à sa marque, pas à son texte)
+        assert laisse(page, "TEST", "Jeton de test", "ACTES") == []
+        assert traduit(page) > 10
+        assert page.locator(".tabs button", has_text="Jetons").count() == 0      # le traducteur est passé
+        page.click(".tabs [data-tab='Jetons']")
+        page.locator(".tabs button.on[data-tab='Jetons']").wait_for()
+        row = page.locator(".asset", has_text="150,25 TEST")
+        row.wait_for()
+        assert "Jeton de test" in row.inner_text() and tid[:10] in row.inner_text()
+        assert laisse(page, "TEST", "Jeton de test") == []
+        assert not any(m in d for d in dialogs for m in MARKS)
+
         # the explorer names the same transactions
         page.goto(url + "/#/adresse/" + other)
         page.wait_for_selector("text=Envoi de jeton")
         page.wait_for_selector("text=Don d’une pièce")
         body = page.inner_text("body").replace("\u202f", " ").replace("\xa0", " ")
         assert "10 025 unités · jeton " + tid[:6] in body and "n° 1" in body
+        assert "10\u202f025" in garde(page) and other in garde(page) and laisse(page) == []
+        assert any(k == tid[:6] + "…" + tid[-6:] for k in garde(page))   # l'identifiant abrégé du jeton
         assert not errors
         browser.close()

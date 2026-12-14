@@ -15,6 +15,7 @@ Author: Aziz Mernissi.
 """
 
 from .logo import LOGO_DATA_URI
+from .page_text import KEEP_JS
 
 # Same care as for the wallet page: scripts and styles of the page itself only, requests
 # to this node only, no framing by another site.
@@ -213,14 +214,19 @@ const $ = id => document.getElementById(id);
 const LIST_REFRESH = 30000, YEAR = 365 * 86400000;
 let shown = '', timer = null, calc = null, last = null;
 
+// What a browser's automatic translation must never rewrite: the names and symbols of
+// tokens, the addresses, the identifiers, the amounts. keep() marks them where a text is
+// composed; every text enters the page through put() or write() (regam/page_text.py,
+// docs/TRADUCTION.md).
+__KEEP_JS__
 // Everything goes into the page as text: `el` never reads HTML.
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (k === 'on') for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
-    else if (k === 'class') e.className = v; else e.setAttribute(k, v);
+    else if (k === 'class') e.className = v; else e.setAttribute(k, typeof v === 'string' ? plain(v) : v);
   }
-  for (const k of kids) if (k !== null && k !== undefined && k !== '') e.append(k);
+  put(e, ...kids);
   return e;
 }
 async function api(path) {
@@ -241,7 +247,7 @@ function fixed(v, decimals) {              // units -> "1 234,5"
   const frac = decimals ? (n % base).toString().padStart(decimals, '0').replace(/0+$/, '') : '';
   return (n / base).toLocaleString('fr-FR') + (frac ? ',' + frac : '');
 }
-const rgc = v => fixed(v, 9) + ' RGC';
+const rgc = v => keep(fixed(v, 9) + ' RGC');   // an amount with its unit: one piece, never translated
 function rgcShort(v) {                     // for a list: two decimals are enough, cut, never rounded up
   const n = BigInt(v), cents = (n % UNIT) / 10000000n;
   return (n / UNIT).toLocaleString('fr-FR') + (cents ? ',' + cents.toString().padStart(2, '0').replace(/0$/, '') : '') + ' RGC';
@@ -250,10 +256,10 @@ function ratio(num, den, digits) {         // num / den as "0,00005", `digits` s
   if (den <= 0n) return null;
   const SCALE = 30, s = (num * 10n ** BigInt(SCALE) / den).toString().padStart(SCALE + 1, '0');
   const int = s.slice(0, -SCALE), frac = s.slice(-SCALE);
-  let keep;
-  if (int !== '0') keep = Math.max(digits - int.length, 0);
-  else { const first = frac.search(/[1-9]/); if (first < 0) return '0'; keep = first + digits; }
-  const f = frac.slice(0, keep).replace(/0+$/, '');
+  let size;
+  if (int !== '0') size = Math.max(digits - int.length, 0);
+  else { const first = frac.search(/[1-9]/); if (first < 0) return '0'; size = first + digits; }
+  const f = frac.slice(0, size).replace(/0+$/, '');
   return BigInt(int).toLocaleString('fr-FR') + (f ? ',' + f : '');
 }
 function parseDec(text, decimals) {        // "1,5" -> units, or null
@@ -283,8 +289,8 @@ async function copyText(text) {         // the clipboard of a page served over p
 }
 function copyButton(text) {
   const b = el('button', {class: 'quiet', type: 'button', on: {click: async () => {
-    try { await copyText(text); b.textContent = 'Copié'; }
-    catch (e) { b.textContent = 'Copie impossible ici'; }
+    try { await copyText(text); write(b, 'Copié'); }
+    catch (e) { write(b, 'Copie impossible ici'); }
   }}}, 'Copier');
   return b;
 }
@@ -297,7 +303,7 @@ function padlock(open) {
   shape('rect', {x: '5', y: '11', width: '14', height: '10', rx: '2.5', fill: 'currentColor'});
   return el('span', {class: 'padlock'}, svg);
 }
-function address(a) { return el('a', {class: 'mono', href: '/#/adresse/' + a, title: a}, short(a)); }
+function address(a) { return el('a', {class: 'mono', href: '/#/adresse/' + a, title: a, translate: 'no'}, short(a)); }
 function rows(pairs) {
   const dl = el('dl');
   for (const [k, v] of pairs) if (v !== null) dl.append(el('dt', {}, k), el('dd', {}, v));
@@ -305,16 +311,18 @@ function rows(pairs) {
 }
 
 // ------------------------------------------------------------------ the sheet
-function symbolOf(s) { return s.token.known ? s.token.symbol : 'jetons'; }
+function symbolOf(s) { return s.token.known ? keep(s.token.symbol) : 'jetons'; }
 function units(s, v) { return s.token.known ? fixed(v, s.token.decimals) : whole(v); }
+// A number of tokens with their symbol, as one piece a translator leaves alone.
+function tokensOf(s, v) { return s.token.known ? keep(units(s, v) + ' ' + s.token.symbol) : keep(units(s, v)) + ' jetons'; }
 
 function whoPart(s) {
   const t = s.token;
   return el('section', {class: 'who'},
-    el('h1', {}, t.known ? t.symbol : 'Jeton inconnu',
-       t.known ? el('span', {class: 'name'}, clean(t.name, 80)) : ''),
-    el('p', {class: 'seal'}, '✓ Contrat reconnu : ' + s.version),
-    el('p', {class: 'addr small'}, 'Pool ', el('span', {class: 'mono', title: s.address}, short(s.address)),
+    el('h1', {}, t.known ? keep(t.symbol) : 'Jeton inconnu',
+       t.known ? el('span', {class: 'name'}, keep(clean(t.name, 80))) : ''),
+    el('p', {class: 'seal'}, '✓ Contrat reconnu : ' + keep(s.version)),
+    el('p', {class: 'addr small'}, 'Pool ', el('span', {class: 'mono', title: s.address, translate: 'no'}, short(s.address)),
        copyButton(s.address)));
 }
 
@@ -385,7 +393,7 @@ function signalText(s, g) {
               : 'Ces jetons ne sont pas sous cadenas. Vendus au pool, ils feraient baisser le prix.'];
     }
     case 'backed': return ['Le pool détient bien ce qu’il annonce',
-                           'Vérifié sur la chaîne : ' + rgc(s.held.rgc) + ' et ' + units(s, s.held.token) + ' ' + sym + '.'];
+                           'Vérifié sur la chaîne : ' + rgc(s.held.rgc) + ' et ' + tokensOf(s, s.held.token) + '.'];
     case 'not_backed': return ['Le pool ne détient pas ce qu’il annonce', 'Ce que dit le contrat ne correspond pas à ce que la chaîne lui connaît. N’achète pas.'];
     default: return [g.code, ''];
   }
@@ -413,9 +421,9 @@ function pricePart(s) {
   const price = s.state === 'open' && T > 0n ? ratio(R * 10n ** BigInt(dec), T * UNIT, 6) : null;
   const one = BigInt(s.quote.tokens);
   return rows([
-    ['Dans le pool', s.state === 'open' ? rgc(R) + ' et ' + units(s, T) + ' ' + sym : 'Rien'],
-    ['Prix du moment', price ? '1 ' + sym + ' = ' + price + ' RGC' : null],
-    ['Un RGC achète', one > 0n ? el('span', {}, el('b', {}, units(s, one) + ' ' + sym), ' (frais de 0,3 % compris)') : null],
+    ['Dans le pool', s.state === 'open' ? rgc(R) + ' et ' + tokensOf(s, T) : 'Rien'],
+    ['Prix du moment', price ? (t.known ? keep('1 ' + t.symbol) : '1 ' + sym) + ' = ' + keep(price + ' RGC') : null],
+    ['Un RGC achète', one > 0n ? el('span', {}, el('b', {}, tokensOf(s, one)), ' (frais de 0,3 % compris)') : null],
   ]);
 }
 
@@ -454,7 +462,7 @@ function makeCalc(addr) {
     note.className = 'weight ' + w.level;
     note.append(el('span', {class: 'mark', 'aria-hidden': 'true'}, MARKS[w.level]), el('span', {}, w.text));
   };
-  const say = (out, text, quiet) => { out.textContent = text; out.className = quiet ? 'muted' : ''; };
+  const say = (out, text, quiet) => { write(out, text); out.className = quiet ? 'muted' : ''; };
   async function ask(side, input, out) {
     const mine = ++turn, s = sheet;
     links[side].hidden = true; weigh(side, null);
@@ -469,7 +477,7 @@ function makeCalc(addr) {
       const q = await api('/pool/' + encodeURIComponent(addr) + '/' + side + '/' + amount);
       if (mine !== turn) return;
       if (q.out === '0') return say(out, 'Montant trop petit pour ce pool.', true);
-      say(out, 'Tu reçois ' + (side === 'buy' ? units(s, q.out) + ' ' + symbolOf(s) : rgc(q.out)));
+      say(out, 'Tu reçois ' + (side === 'buy' ? tokensOf(s, q.out) : rgc(q.out)));
       weigh(side, q);
       if (window.isSecureContext && s.token.known) {
         links[side].href = '/portefeuille#/pool/' + addr + '/' + (side === 'buy' ? 'acheter' : 'vendre') + '/' + amount;
@@ -484,17 +492,17 @@ function makeCalc(addr) {
     el('div', {}, el('label', {for: 'pay'}, 'Je paie, en RGC'), el('div', {class: 'row'}, pay, got, buy), notes.buy),
     el('div', {}, sellLabel, el('div', {class: 'row'}, sell, back, sold), notes.sell),
     el('p', {class: 'small muted'}, 'Le prix bouge à chaque achat et à chaque vente. Le nombre exact est fixé au moment où la transaction passe.'));
-  return {node, update(s) { sheet = s; sellLabel.textContent = 'Je vends, en ' + symbolOf(s); refresh(); }};
+  return {node, update(s) { sheet = s; write(sellLabel, 'Je vends, en ' + symbolOf(s)); refresh(); }};
 }
 
 function tokenPart(s) {
   const t = s.token, box = el('section', {class: 'token'}, el('h2', {}, 'Le jeton'));
   if (!t.known) {
-    box.append(el('p', {}, 'Aucun jeton de ce réseau ne porte cet identifiant.'), el('p', {class: 'mono'}, t.id));
+    box.append(el('p', {}, 'Aucun jeton de ce réseau ne porte cet identifiant.'), el('p', {class: 'mono'}, keep(t.id)));
     return box;
   }
   const makers = s.holders.reduce((a, x) => a + x.share_bp, 0), others = Math.max(10000 - s.pool_share_bp - makers, 0);
-  const share = el('div', {class: 'share', role: 'img', 'aria-label': 'Répartition des ' + t.symbol},
+  const share = el('div', {class: 'share', role: 'img', 'aria-label': 'Répartition des ' + t.symbol, translate: 'no'},
                    el('i', {class: 'pool'}), el('i', {class: 'makers'}));
   share.firstChild.style.width = s.pool_share_bp / 100 + '%';
   share.lastChild.style.width = makers / 100 + '%';
@@ -504,13 +512,13 @@ function tokenPart(s) {
     el('li', {}, el('span', {class: 'dot pool'}), 'Dans le pool, sous cadenas : ' + percent(s.pool_share_bp)),
     ...s.holders.map(x => el('li', {}, el('span', {class: 'dot makers'}),
       ({creator: 'Gardés par le créateur', pool_creator: 'Gardés par le créateur du pool', token_creator: 'Gardés par le créateur du jeton'})[x.role] +
-      ' : ' + percent(x.share_bp) + ' (' + fixed(x.balance, t.decimals) + ' ' + t.symbol + ')')),
+      ' : ' + percent(x.share_bp) + ' (' + keep(fixed(x.balance, t.decimals) + ' ' + t.symbol) + ')')),
     el('li', {}, el('span', {class: 'dot'}), 'Chez les autres détenteurs : ' + percent(others)));
   const maker = x => el('span', {}, address(x.address));
   const one = s.holders.length === 1;
   box.append(share, legend, rows([
-    ['Quantité totale', fixed(t.supply, t.decimals) + ' ' + t.symbol + (t.open ? ' (peut augmenter)' : ' (fixe)')],
-    ['Identifiant du jeton', el('span', {class: 'with'}, el('span', {class: 'mono', title: t.id}, t.id.slice(0, 16) + '…'), copyButton(t.id))],
+    ['Quantité totale', keep(fixed(t.supply, t.decimals) + ' ' + t.symbol) + (t.open ? ' (peut augmenter)' : ' (fixe)')],
+    ['Identifiant du jeton', el('span', {class: 'with'}, el('span', {class: 'mono', title: t.id, translate: 'no'}, t.id.slice(0, 16) + '…'), copyButton(t.id))],
     [one ? 'Créateur du jeton et du pool' : 'Créateur du jeton', maker({address: t.creator})],
     one ? ['', null] : ['Créateur du pool', maker({address: s.creator})],
   ]), el('p', {class: 'small muted', style: 'margin-top:12px'},
@@ -541,7 +549,7 @@ function drawSheet(addr, s) {
       el('h1', {}, 'Ce contrat n’est pas un pool reconnu'),
       el('p', {}, 'N’importe qui peut déployer un contrat qui répond comme un pool et qui ment. Cette page ne montre donc rien de ce qu’il prétend.'),
       el('p', {}, 'N’y envoie ni RGC ni jetons.'),
-      el('p', {class: 'small'}, 'Empreinte de son code : ', el('span', {class: 'mono'}, s.code_hash))));
+      el('p', {class: 'small'}, 'Empreinte de son code : ', el('span', {class: 'mono'}, keep(s.code_hash)))));
     return;
   }
   if (!calc) calc = makeCalc(addr);
@@ -599,10 +607,10 @@ function listLine(p) {
     : p.cautions ? (p.cautions > 1 ? p.cautions + ' points à regarder' : 'Un point à regarder')
     : p.state === 'created' ? '' : 'Aucune alerte';
   return el('li', {}, el('a', {class: 'item ' + level, href: '#/' + p.address, 'data-address': p.address},
-    el('span', {}, el('b', {}, t.known ? t.symbol : 'Jeton inconnu'),
-       el('span', {class: 'sub'}, t.known ? clean(t.name, 60) : short(p.address))),
+    el('span', {}, el('b', {}, t.known ? keep(t.symbol) : 'Jeton inconnu'),
+       el('span', {class: 'sub'}, keep(t.known ? clean(t.name, 60) : short(p.address)))),
     el('span', {}, mini, el('span', {class: 'when' + (bad ? ' bad' : '')}, when)),
-    el('span', {class: 'liq'}, p.state === 'open' ? rgcShort(p.rgc) : '',
+    el('span', {class: 'liq'}, p.state === 'open' ? keep(rgcShort(p.rgc)) : '',
        p.state === 'open' ? el('span', {class: 'sub'}, 'de liquidité') : ''),
     el('span', {class: 'chk'}, said ? el('span', {class: 'mark', 'aria-hidden': 'true'}, MARKS[level]) : '', said),
     el('span', {class: 'see'}, 'Voir la fiche')));
@@ -652,10 +660,10 @@ async function home() {
       if (!cursor) { list.replaceChildren(); pages = 0; }
       for (const p of r.pools) list.append(listLine(p));
       pages++; next = r.next;
-      count.textContent = r.count === 0 ? 'Aucun pool sur ce réseau pour l’instant.'
-        : r.count > 1 ? r.count.toLocaleString('fr-FR') + ' pools, du plus récent au plus ancien.' : 'Un seul pool pour l’instant.';
+      write(count, r.count === 0 ? 'Aucun pool sur ce réseau pour l’instant.'
+        : r.count > 1 ? r.count.toLocaleString('fr-FR') + ' pools, du plus récent au plus ancien.' : 'Un seul pool pour l’instant.');
       more.hidden = !next;
-    } catch (e) { if (!shown && !pages) count.textContent = 'La liste ne répond pas. Réessaie dans un instant. (' + e.message + ')'; }
+    } catch (e) { if (!shown && !pages) write(count, 'La liste ne répond pas. Réessaie dans un instant. (' + e.message + ')'); }
   }
   pools.append(el('h2', {}, 'Les pools'), count, list, more);
   more.hidden = true;
@@ -683,4 +691,4 @@ route();
 </script>
 </body>
 </html>
-""".replace("__LOGO__", LOGO_DATA_URI)
+""".replace("__LOGO__", LOGO_DATA_URI).replace("__KEEP_JS__", KEEP_JS.strip())

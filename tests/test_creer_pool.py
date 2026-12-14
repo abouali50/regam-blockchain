@@ -18,6 +18,7 @@ from regam.rsvm.script import compile_script
 from regam.wallet_page import wallet_page
 
 from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
+from test_traduction import MARKS, laisse
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -146,6 +147,9 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
             "ATLAS", "Atlas Coin", 2, str(1_000_000 * 100), False, me)
         assert held(tid, me) == 1_000_000 * 100
         assert page.input_value("#create-token") == tid and page.locator("#create-new").is_hidden()
+        # le choix du jeton porte son symbole et son nom : un traducteur n'y touche pas
+        assert page.get_attribute(f"#create-token option[value='{tid}']", "translate") == "no"
+        assert laisse(page, "ATLAS", "Atlas Coin") == []
         assert page.locator("#create-days").is_visible()
         page.select_option("#create-token", "")                   # on peut encore préférer un autre jeton
         assert page.locator("#create-new").is_visible() and page.locator("#create-go").is_hidden()
@@ -173,6 +177,7 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         before = read("/status")["height"]
         page.click("#create-go")
         page.locator("#create-made").wait_for(timeout=90_000)
+        assert laisse(page, "ATLAS", "Atlas Coin") == []
         assert len(dialogs) == 2 and "Créer le contrat du pool pour le jeton ATLAS" in dialogs[1]
         assert "(90 jours)" in dialogs[1] and "pas même toi" in dialogs[1] and "rien n’est encore bloqué" in dialogs[1]
         pool = page.locator("#create p.mono").inner_text().strip()
@@ -213,6 +218,7 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         page.fill("#create-rgc", "20")
         liquid("warn", "Tu gardes 40 % des jetons")
         assert "Premier prix : 1 ATLAS = 0,000033333 RGC (30 000 ATLAS pour 1 RGC)." in said("#create-said")
+        assert laisse(page, "ATLAS", "Atlas Coin") == []
         assert page.locator("#create-send").is_visible() and page.locator("#create-open").is_hidden()
 
         # ---- la page est fermée en route : au retour, le pool est retrouvé sur la chaîne
@@ -261,6 +267,7 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         assert len(dialogs) == 3
         page.click("#create-open")
         page.locator("#create-done").wait_for(timeout=90_000)
+        assert laisse(page, "ATLAS", "Atlas Coin") == []
         assert len(dialogs) == 4 and "Je dépose 600 000 ATLAS et 20 RGC" in dialogs[3]
         assert "Premier prix : 1 ATLAS = 0,000033333 RGC (30 000 ATLAS pour 1 RGC)" in dialogs[3] and "pas même toi" in dialogs[3]
         assert "600 000 ATLAS et 20 RGC sous cadenas" in said("#create-done")
@@ -302,6 +309,8 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         row(pool).locator(".mine-days").fill("30")
         row(pool).locator(".mine-extend-go").click()
         page.locator("#mine-said", has_text="Le cadenas de ATLAS est repoussé jusqu’au").wait_for(timeout=90_000)
+        assert laisse(page, "ATLAS", "Atlas Coin") == []
+        assert not any(m in d for d in dialogs for m in MARKS)
         assert len(dialogs) == asked + 1 and "Repousser le cadenas du pool ATLAS" in dialogs[-1]
         assert "au lieu du" in dialogs[-1] and "pas même toi" in dialogs[-1] and "On ne peut pas revenir en arrière" in dialogs[-1]
         assert read(f"/pool/{pool}")["lock"]["until_ms"] == until + 30 * DAY       # trente jours de plus, exactement
@@ -352,6 +361,7 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         page.fill("#create-days", "25")
         page.click("#create-go")
         page.locator("#create-made").wait_for(timeout=90_000)
+        assert laisse(page, "ATLAS", "Atlas Coin") == []
         page.unroute(blocks)
         second = page.locator("#create p.mono").inner_text().strip()
         assert "(25 jours)" in dialogs[-1] and read(f"/pool/{second}")["lock"]["until_ms"] == ahead + 25 * DAY
@@ -363,6 +373,7 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         assert held(tid, second) == 1_000 * 100
         page.fill("#create-tokens", "999")
         page.locator("#create-said.msg.bad", has_text="le pool détient déjà 1 000 ATLAS : dépose au moins autant").wait_for()
+        assert laisse(page, "ATLAS", "Atlas Coin") == []
         assert page.locator("#create-send").is_hidden() and page.locator("#create-open").is_hidden()
         page.fill("#create-tokens", "1500")                       # un complément : seule la différence part
         page.click("#create-send")
@@ -410,6 +421,7 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         page.fill("#create-days", "1")
         page.click("#create-go")
         page.locator("#create-made").wait_for(timeout=90_000)
+        assert laisse(page, "ATLAS", "Atlas Coin") == []
         page.unroute(blocks)
         third = page.locator("#create p.mono").inner_text().strip()
         assert read(f"/pool/{third}")["lock"]["until_ms"] == back + DAY
@@ -419,6 +431,7 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         page.locator("#create-open:not([hidden])").wait_for(timeout=90_000)
         page.click("#create-open")
         page.locator("#create-done").wait_for(timeout=90_000)
+        assert laisse(page, "ATLAS", "Atlas Coin") == []
         assert read(f"/pool/{third}")["state"] == "open" and page.locator(".mine").count() == 3
         assert row(third).locator(".mine-withdraw").count() == 0                   # encore sous cadenas
         wait_for(lambda: read(f"/pool/{third}")["lock"]["locked"] is False, timeout=90)

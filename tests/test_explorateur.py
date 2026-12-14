@@ -9,6 +9,7 @@ import os
 import pytest
 
 from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
+from test_traduction import garde, laisse, ouvert
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -55,6 +56,15 @@ def test_blocks_shown_when_a_filter_empties_some_addresses(gateway, filtered):
         page.wait_for_selector("#blocks tr")
         page.wait_for_selector("#committee tr")
         assert page.locator("#pill").inner_text() == "en marche"
+        # les hauteurs, les heures, les empreintes et les adresses : rien à la merci d'une traduction
+        assert page.locator("#height").inner_text().strip() in garde(page) and laisse(page) == []
+        # les nombres sans unité aussi : chaque case des tableaux et chaque compteur est une donnée entière
+        assert ouvert(page, "#blocks td, #committee td, #height, #peers, #tickets, #reward, #pool, "
+                            "#supply, #minted, #burned") == ""
+        number = str(json.loads(get(gateway, "/status")[2])["chain_id"])
+        assert number in page.inner_text("#net") and number in page.inner_text("#footer")
+        assert number not in ouvert(page, "#net, #footer") and "voix" in ouvert(page, "#validators")
+        assert not any(c.isdigit() for c in ouvert(page, "#validators, #epoch"))
         assert not errors
         browser.close()
 

@@ -13,6 +13,7 @@ import pytest
 from regam.crypto import KeyPair, format_address
 
 from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
+from test_traduction import garde, laisse, ouvert
 from test_creer_pool import plain
 
 playwright = pytest.importorskip("playwright.sync_api")
@@ -97,6 +98,7 @@ def test_the_tap_in_a_real_browser(tmp_path, procs):
         assert said("#reserve") == "Réserve du robinet : 100 RGC d’essai."
         assert said("#rule-client") == "3 dons par jour au plus depuis la même connexion Internet."
         assert said("#rule-enough") == "Rien pour une adresse qui a déjà 20 RGC ou plus."
+        assert ouvert(page, "#gift") == "" and laisse(page) == []     # rien à la merci d'une traduction automatique
         assert page.get_attribute("#tank", "class") == "tank"
         assert page.evaluate("document.querySelector('#tank i').style.width") == "100%"
         assert page.locator("input").count() == 1 and page.locator("input[type=password]").count() == 0
@@ -120,9 +122,11 @@ def test_the_tap_in_a_real_browser(tmp_path, procs):
         page.fill("#to", "  " + good + " ")
         page.click("#go")
         page.locator("#said-text.wait", has_text="C’est parti : 20 RGC d’essai vont vers ton adresse.").wait_for()
+        assert "20 RGC" in garde(page) and laisse(page) == []     # rien à la merci d'une traduction automatique
         assert json.loads(posts[-1]) == {"to": good}                  # l'adresse, et rien d'autre
         page.locator("#said-text.ok").wait_for(timeout=30_000)
         assert said("#said-text") == "Arrivés : ton adresse a maintenant 20 RGC d’essai."
+        assert laisse(page) == []
         assert balance(good) == 20 * UNIT
         assert page.get_attribute("#to-wallet", "href") == "/portefeuille"
         assert page.get_attribute("#to-pools", "href") == "/pools"
@@ -130,6 +134,7 @@ def test_the_tap_in_a_real_browser(tmp_path, procs):
         assert page.evaluate("document.querySelector('#tank i').style.width") == "75%"
         # relue dès l'arrivée du don, sans attendre la relecture de la demi-minute ; en pièces entières
         page.locator("#reserve", has_text="Réserve du robinet : 79 RGC d’essai.").wait_for(timeout=5_000)
+        assert "79 RGC" in garde(page) and laisse(page) == []
         # la même adresse une seconde fois : une fois par jour
         page.click("#go")
         page.locator("#said-text.no", has_text="Cette adresse a déjà reçu ses RGC d’essai aujourd’hui.").wait_for()
@@ -151,6 +156,7 @@ def test_the_tap_in_a_real_browser(tmp_path, procs):
         seen = len(posts)
         page.click("#tap-go")
         page.locator("#tap-said.msg.ok", has_text="C’est parti : 20 RGC d’essai arrivent sur ton adresse").wait_for()
+        assert laisse(page) == []
         assert len(posts) == seen + 1 and json.loads(posts[-1]) == {"to": me}
         page.locator(".big", has_text="20 RGC").wait_for(timeout=30_000)
         assert balance(me) == 20 * UNIT
@@ -166,6 +172,7 @@ def test_the_tap_in_a_real_browser(tmp_path, procs):
             page.click("#tap-go")
             page.locator("#tap-said.msg.bad", has_text=sentence).wait_for()
             assert said("#tap-said") == sentence and page.locator("#tap-go").is_enabled()
+            assert laisse(page) == []
             page.unroute("**/faucet", handler)
         assert balance(me) == 20 * UNIT
         seen = len(posts)
@@ -233,6 +240,7 @@ def test_the_tap_in_a_real_browser(tmp_path, procs):
             page.click("#go")
             page.locator("#said-text.no", has_text=sentence).wait_for()
             assert said("#said-text") == sentence
+            assert laisse(page) == []
             page.unroute("**/faucet", handler)
         cut = lambda route: route.abort() if route.request.method == "POST" else route.fallback()   # noqa: E731
         page.route("**/faucet", cut)                                    # la connexion tombe

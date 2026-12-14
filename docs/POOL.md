@@ -238,6 +238,10 @@ décide.
 - **Tout ce qui vient de la chaîne est écrit comme du texte**, jamais comme du HTML : le nom
   d'un jeton est choisi par celui qui le crée. Les caractères de contrôle et ceux qui
   inversent le sens de lecture en sont retirés, et un nom trop long est coupé.
+- **Un navigateur qui traduit la page n'y réécrit aucune donnée** : le symbole et le nom d'un
+  jeton, les montants, les adresses et les identifiants ne sont jamais offerts à sa
+  traduction automatique. Il en va de même dans le portefeuille, l'explorateur et le robinet
+  ([TRADUCTION.md](TRADUCTION.md)).
 - **En-têtes** : la page ne charge aucun fichier extérieur, n'exécute aucun code qui ne soit
   le sien, ne parle qu'au nœud qui la sert et ne peut pas être affichée dans le cadre d'un
   autre site (mêmes en-têtes que le portefeuille).

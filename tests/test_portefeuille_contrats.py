@@ -9,6 +9,7 @@ import pytest
 from regam.rsvm.script import compile_script
 
 from test_cli import free_base_port, get, procs, regam, start_node, wait_for  # noqa: F401
+from test_traduction import MARKS, garde, laisse, ouvert, traduit
 
 playwright = pytest.importorskip("playwright.sync_api")
 EXAMPLES = os.path.join(os.path.dirname(__file__), "..", "docs", "exemples-rsvm")
@@ -75,6 +76,12 @@ def test_deploy_and_call_a_contract_from_the_browser(tmp_path, procs):
         block = page.locator(".fnc", has_text="stats()")
         block.locator("button:text-is('Lire')").click()
         block.locator("text=stats = 0").wait_for()
+        # le nom du contrat, ses fonctions, son adresse : rien à la merci d'une traduction automatique
+        assert contract in garde(page) and "Coffre" in garde(page) and laisse(page, "Coffre") == []
+        kept = garde(page)
+        assert "stats" in kept and any(k.startswith("withdraw(u256)") for k in kept)
+        assert ouvert(page, ".fnc .msg.ok") == "="                    # « stats = 0 » : le nom et la valeur sont des données
+        assert ouvert(page, ".fnc > b, .fn label:has(+ input[placeholder^='nombre'])") == ""
         assert len(dialogs) == n
 
         # withdraw 1 RGC as the owner: signed, and the contract pays
@@ -95,6 +102,8 @@ def test_deploy_and_call_a_contract_from_the_browser(tmp_path, procs):
         block.locator("button:text-is('Envoyer')").click()
         block.locator("text=amount : nombre entier attendu").wait_for()
         assert len(dialogs) == n
+        assert laisse(page, "Coffre") == [] and not any(m in d for d in dialogs for m in MARKS)
+        assert "amount" not in ouvert(page, ".fnc .msg.bad")
         assert not errors, errors
         browser.close()
 
@@ -237,5 +246,10 @@ def test_buy_from_the_pool_and_sell_back_from_the_browser(tmp_path, procs):
         page.wait_for_selector("text=Appel de contrat avec jetons", timeout=30_000)
         row = page.locator("tr", has_text="Appel de contrat avec jetons").inner_text()
         assert "500 unités · jeton" in row and "type 17" not in row
+        # l'explorateur sous un traducteur qui réécrit tout ce qu'il a le droit de lire
+        assert laisse(page) == []
+        assert traduit(page) > 10
+        row = page.locator("tr", has_text=tid[:6]).inner_text()
+        assert "500" in row and "unités" not in row and pool[:10] in row
         assert not errors, errors
         browser.close()
