@@ -414,8 +414,8 @@ Les deux fonctions sont appelées par leur sélecteur, calculé depuis leur sign
 ## Créer un pool depuis le portefeuille
 
 Un créateur n'a pas besoin de la ligne de commande. Sur la page des pools, « Créer un
-pool » mène au portefeuille du même nœud (`/portefeuille#/creer-pool`), qui s'ouvre sur un
-onglet « Créer un pool ». Comme pour un achat, **la page des pools ne signe rien** : le
+pool » mène au portefeuille du même nœud (`/portefeuille#/creer-pool`), qui s'ouvre sur
+l'onglet « Mes pools », où se trouve la création. Comme pour un achat, **la page des pools ne signe rien** : le
 lien ne porte aucune valeur, tout se décide et se signe dans le portefeuille. La porte
 n'apparaît que sur un réseau qui a les pools, et sur une adresse en https.
 
@@ -443,9 +443,9 @@ Quatre transactions au plus, chacune demandée et signée à part :
   la fiche ; la page n'en crée pas. Elle refuse aussi les symboles `RGC` et `REGAM` (la
   chaîne, elle, les permet : la fiche les signale).
 - **Où en est le créateur se lit sur la chaîne**, pas dans le navigateur : à chaque
-  ouverture, le portefeuille cherche dans son propre historique un pool reconnu, créé par
-  lui et pas encore ouvert, et reprend à la bonne étape. Les montants tapés sont gardés
-  dans le navigateur pour le confort seulement.
+  ouverture, le portefeuille demande au nœud les pools de ce créateur (`/pool/of`), trouve
+  celui qui n'est pas encore ouvert et reprend à la bonne étape. Les montants tapés sont
+  gardés dans le navigateur pour le confort seulement.
 - **Renoncer** : tant que le pool n'est pas ouvert, rien n'est bloqué. « Renoncer et
   reprendre mes jetons » appelle `cancel()` : ce que le contrat détient revient au créateur,
   et ce contrat est fermé pour toujours. C'est aussi la seule issue d'un pool créé puis
@@ -453,9 +453,44 @@ Quatre transactions au plus, chacune demandée et signée à part :
 - **Avant l'ouverture, tout est relu** : le pool est-il toujours à ouvrir, détient-il les
   jetons, le solde suffit-il. Sinon rien n'est signé.
 
-Limites : un seul pool en attente est repris à la fois (le plus récent) ; le jeton se
+Limites : un seul pool en attente est repris à la fois (le plus récent, ou celui choisi
+dans « Mes pools ») ; le jeton se
 divise en millionièmes, en centièmes ou pas du tout ; une quantité tient sur 64 bits, en
 plus petites unités.
+
+## « Mes pools » : retrouver ses pools, repousser le cadenas, retirer à la fin
+
+L'onglet « Mes pools » du portefeuille réunit la liste des pools que ce portefeuille a
+créés et, dessous, la création d'un nouveau. Il s'ouvre par les liens de la page des pools
+(« Créer un pool », « Voir mes pools » : `/portefeuille#/creer-pool`, `#/mes-pools`), et il
+est là de lui-même dès que le portefeuille a créé un pool.
+
+- **La liste vient du nœud**, pas de l'historique du navigateur : `GET /pool/of/<adresse>`
+  donne les pools d'un créateur, du plus récent au plus ancien, vingt à la fois, chaque
+  ligne étant le résumé de sa fiche. Le créateur d'un pool est celui qui l'a déployé, et le
+  contrat ne permet pas d'en changer : l'index du nœud retient donc l'émetteur de la
+  transaction de déploiement. Sur une base remplie avant cet index, chaque pool reçoit son
+  créateur au démarrage, relu dans cette transaction ; une ligne que les blocs ne
+  confirment pas reste sans créateur plutôt que d'en recevoir un deviné. Comme le reste de
+  l'index, cela ne touche ni aux blocs ni à l'état.
+- **Chaque ligne** donne le jeton, l'état (pas encore ouvert, sous cadenas encore *n*
+  jours, cadenas terminé, fermé), la liquidité et le lien vers la fiche. Un pool pas encore
+  ouvert se reprend d'un clic, à l'étape où il en était.
+- **Repousser le cadenas** : on ajoute des jours à la fin actuelle (ou à maintenant, si elle
+  est passée) ; `extend(until)`. La question redit l'ancienne et la nouvelle date, et
+  qu'on ne revient pas en arrière. Le cadenas ne dépasse pas 3 650 jours à partir
+  d'aujourd'hui.
+- **Retirer la liquidité** n'est proposé qu'une fois le cadenas terminé ; `withdraw()`.
+  La question dit ce qui revient au créateur et que le pool ferme pour toujours. Avant la
+  date, la page ne le propose pas, le portefeuille relit le pool avant de signer, et le
+  contrat refuse de toute façon (`still locked`).
+- **Avant chaque signature le pool est relu** : toujours reconnu, toujours à ce
+  portefeuille, toujours ouvert. Sinon rien n'est signé.
+
+**Un onglet resté ouvert pendant une mise à jour du nœud** garde l'ancienne page, qui peut
+ne pas connaître un lien plus récent. Quand un lien inconnu est suivi dans un portefeuille
+déjà ouvert, la page se recharge une fois : la version à jour le reconnaît. (Le portefeuille
+se verrouille alors, comme à tout rechargement.)
 
 ## Depuis l'onglet « Contrats » du portefeuille
 
@@ -511,9 +546,18 @@ nomment ces transactions : « Appel de contrat » et « Appel de contrat avec je
   pool créé, un achat dedans, un second pool auquel on renonce, un pool dont la date est
   passée. Un test vérifie que le code déployé est celui du fichier publié. Trente-sept
   fautes introduites exprès dans la page de création et dans sa porte sont toutes détectées.
+  Le même parcours éprouve « Mes pools » : la liste tenue par le nœud, le pool repris, le
+  cadenas repoussé de trente jours exactement, le retrait refusé sous cadenas (par la page,
+  puis par le contrat), un troisième pool au cadenas très court dont la liquidité est
+  retirée une fois la date passée, l'onglet resté ouvert qui se recharge sur un lien
+  inconnu. Dix-neuf fautes introduites exprès y sont toutes détectées.
 - `tests/test_liste_pools.py` : l'index des pools (16 tests) sur un vrai réseau en mémoire
   et sur une base SQLite : seuls les pools y entrent, les quatre validateurs ont le même,
   lecture par pages, base remplie avant l'index complétée au démarrage, aucun bloc relu
   sur un réseau sans contrats, vingt-trois pools lus en deux pages par la route du nœud.
   Vingt-quatre fautes introduites exprès dans l'index, sa route et la liste de la page sont
-  toutes détectées.
+  toutes détectées. Huit autres tests portent sur les pools par créateur : chaque créateur
+  retrouve les siens et eux seuls, par pages, sur les quatre validateurs et sur disque ; la
+  table des pools garde sa forme ; une base d'avant reçoit ses créateurs au démarrage ; un
+  créateur n'est jamais deviné ; la route `/pool/of`. Vingt et une fautes introduites
+  exprès y sont toutes détectées.

@@ -262,15 +262,20 @@ def test_buy_and_sell_from_the_sheet_through_the_wallet(tmp_path, procs):
         page.fill("input[type=password]", "mot-de-passe-solide")
         page.click("text=Ouvrir")
         page.locator("#pool-refused", has_text="pas un pool reconnu").wait_for()
-        # un lien mal écrit : le portefeuille s'ouvre comme d'habitude, sans onglet « Pool »
+        # un lien mal écrit : cette page ne le connaît pas, elle se recharge d'elle-même une fois
+        # (un onglet resté ouvert pendant une mise à jour) ; le portefeuille s'ouvre ensuite comme
+        # d'habitude, sans onglet « Pool »
         page.goto(url + "/portefeuille#/pool/xyz/acheter/1")
-        page.reload()
+        page.locator("input[type=password]").wait_for()
         page.fill("input[type=password]", "mot-de-passe-solide")
         page.click("text=Ouvrir")
         page.wait_for_selector("text=Mon adresse")
         page.wait_for_selector("button:text-is('Contrats')")       # /status est lu : pas d'onglet Pool
         assert page.locator(".tabs button", has_text="Pool").count() == 0
         assert len(dialogs) == asked_before
+        # un acheteur n'a créé aucun pool : son portefeuille n'a pas d'onglet « Mes pools »
+        assert json.loads(get(rpc, f"/pool/of/{me}")[2])["count"] == 0
+        assert page.locator(".tabs button", has_text="Mes pools").count() == 0
         assert not errors, errors
 
         # ---- sur une adresse sans https, le portefeuille ne peut pas s'ouvrir : la fiche le dit
