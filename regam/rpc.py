@@ -18,6 +18,7 @@
   GET  /pools                           the page of a pool with a lock (HTML, read-only)
   GET  /pool/list[/<h>.<i>]             the pools with a lock deployed on this chain, latest
                                         first, 20 at a time ("next" gives the page after)
+  GET  /pool/of/<address>[/<h>.<i>]     the same, for the pools that address created
   GET  /pool/<address>                  the sheet of a pool: recognised code or not, lock,
                                         liquidity, token, what its creators keep, signals
   GET  /pool/<address>/buy/<amount>     tokens the pool gives now for that much RGC
@@ -389,18 +390,22 @@ class RpcServer:
                 value = chain.state.committed_record(rsvm.storage_key(addr, key)) or bytes(32)
                 return 200, {"address": parts[1], "key": key.hex(), "value": value.hex()}
             return 404, {"error": "unknown route"}
-        if method == "GET" and len(parts) in (2, 3) and parts[:2] == ["pool", "list"]:
-            # The pools deployed on this chain, latest first, one line each. The index
-            # of the store says which contracts they are; what each is worth is read
-            # from the state, like its sheet. "next" is the cursor of the page after.
+        if method == "GET" and ((len(parts) in (2, 3) and parts[:2] == ["pool", "list"])
+                                or (len(parts) in (3, 4) and parts[:2] == ["pool", "of"])):
+            # The pools deployed on this chain, latest first, one line each; with
+            # /pool/of/<address>, only those that address created. The index of the
+            # store says which contracts they are; what each is worth is read from the
+            # state, like its sheet. "next" is the cursor of the page after.
+            owner = parse_address(parts[2]) if parts[1] == "of" else None
+            cursor = parts[3:] if parts[1] == "of" else parts[2:]
             before = None
-            if len(parts) == 3:
-                h_, _, i_ = parts[2].partition(".")
+            if cursor:
+                h_, _, i_ = cursor[0].partition(".")
                 before = (int(h_), int(i_))
             height = chain.height + 1
             where = (height, chain.tip.timestamp_ms + chain.params.block_time_ms,
                      epoch_of(chain.params, height))
-            rows = chain.store.pools(pools.LIST_PAGE + 1, before)
+            rows = chain.store.pools(pools.LIST_PAGE + 1, before, owner)
             lines = []
             for created, _, addr in rows[:pools.LIST_PAGE]:
                 try:
@@ -410,7 +415,7 @@ class RpcServer:
                 if full is not None and full["recognized"]:
                     lines.append(pools.summary(full, created))
             more = len(rows) > pools.LIST_PAGE
-            return 200, {"pools": lines, "count": chain.store.pool_count(),
+            return 200, {"pools": lines, "count": chain.store.pool_count(owner),
                          "next": f"{rows[pools.LIST_PAGE - 1][0]}.{rows[pools.LIST_PAGE - 1][1]}" if more else None,
                          "height": chain.height, "now_ms": where[1]}
         if method == "GET" and len(parts) in (2, 4) and parts[0] == "pool":

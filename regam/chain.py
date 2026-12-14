@@ -262,6 +262,7 @@ class Blockchain:
         finally:
             self._replaying = False
         self._backfill_pools()
+        self._backfill_pool_owners()
 
     # ------------------------------------------------------------- fast restart
     def _resume(self) -> int:
@@ -556,19 +557,20 @@ class Blockchain:
             out += [(to, 1, nfts.piece_id(cid, first + k)) for k, to in enumerate(owners)]
         return out
 
-    def _pools_deployed(self, block: Block) -> list[tuple[int, bytes]]:
-        """(position of the transaction, address) of each pool with a lock deployed by
-        `block`: a deployment whose contract stands in the state with the code of a
-        version of the pool this node recognises (pools.py). A contract is never
-        removed and its code never changes, so the answer is the same just after the
-        block and at any later time."""
+    def _pools_deployed(self, block: Block) -> list[tuple[int, bytes, bytes]]:
+        """(position of the transaction, address, creator) of each pool with a lock
+        deployed by `block`: a deployment whose contract stands in the state with the
+        code of a version of the pool this node recognises (pools.py). A contract is
+        never removed and its code never changes, so the answer is the same just after
+        the block and at any later time. The creator of a pool is who deployed it, and
+        the contract never changes it: the sender of the transaction."""
         out = []
         for i, tx in enumerate(block.txs):
             if tx.kind == CONTRACT_DEPLOY:
                 addr = rsvm.contract_address(tx.sender, tx.nonce)
                 found = pools.version_of(self.state, addr)
                 if found is not None and found[1] is not None:
-                    out.append((i, addr))
+                    out.append((i, addr, tx.sender))
         return out
 
     def _backfill_pools(self) -> None:
@@ -588,6 +590,32 @@ class Blockchain:
             self.store.mark_pools_indexed(upto)
         except Exception:
             pass   # the list of pools is only a convenience; the next start tries again
+
+    def _backfill_pool_owners(self) -> None:
+        """Give its creator to each pool a store listed before creators were kept:
+        the sender of the transaction that deployed it, read again in its block.
+        Nothing to do on a store that always kept them. Never an obstacle to starting."""
+        try:
+            missing = self.store.pools_without_owner()
+        except Exception:
+            return   # "my pools" is only a convenience; the next start tries again
+        blocks: dict[int, Block] = {}
+        rows = []
+        for height, idx, addr in missing:
+            try:
+                if height not in blocks:
+                    blocks[height] = Block.decode(self.store.get(height)[0])
+                tx = blocks[height].txs[idx]
+                # Never guessed: only the transaction that deployed this very contract.
+                if tx.kind == CONTRACT_DEPLOY and rsvm.contract_address(tx.sender, tx.nonce) == addr:
+                    rows.append((height, idx, addr, tx.sender))
+            except Exception:
+                continue   # a line the blocks do not confirm stays without a creator
+        try:
+            if rows:
+                self.store.set_pool_owners(rows)
+        except Exception:
+            pass
 
     def _check_static(self, block: Block) -> None:
         hdr, p = block.header, self.params

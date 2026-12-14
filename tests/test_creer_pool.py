@@ -54,8 +54,12 @@ def test_the_wallet_deploys_the_published_pool_and_no_other():
     assert "const MIN_LIQUIDITY: u256 = 1_000;" in source and "const POOL_MIN = 1000n;" in page
     assert not re.findall(r"__[A-Z_]+__", page)
     # les refus du contrat que la page traduit sont bien ceux qu'il écrit
+    assert f"POOL_EXTEND = '{fn['extend']['selector']}', POOL_WITHDRAW = '{fn['withdraw']['selector']}';" in page
+    assert [t for _, t in fn["extend"]["params"]] == ["u256"] and not fn["withdraw"]["params"]
+    assert not fn["extend"].get("payable") and not fn["withdraw"].get("payable")
     for why in ("the lock must end in the future", "the lock date has passed", "send the tokens to the pool first",
-                "not enough tokens", "not enough RGC", "only the creator", "already opened"):
+                "not enough tokens", "not enough RGC", "only the creator", "already opened",
+                "the lock can only be extended", "still locked"):
         assert f'"{why}"' in source and f"'{why}': '" in page
 
 
@@ -91,6 +95,7 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         page.goto(url + "/pools")
         page.locator("#makers:not([hidden])").wait_for()
         assert page.get_attribute("#create", "href") == "/portefeuille#/creer-pool"
+        assert page.get_attribute("#mine", "href") == "/portefeuille#/mes-pools"
         page.click("#create")
         page.click("text=Créer un portefeuille")
         me = page.locator("p.mono").inner_text().strip()
@@ -100,7 +105,9 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         page.fill("input >> nth=1", "mot-de-passe-solide")
         page.click("text=Enregistrer dans ce navigateur")
         page.wait_for_selector("#create-token")
-        assert page.locator(".tabs button.on").inner_text() == "Créer un pool"
+        assert page.locator(".tabs button.on").inner_text() == "Mes pools"
+        page.locator("#mine-none", has_text="Tu n’as pas encore de pool").wait_for()
+        row = lambda address: page.locator(f'.mine[data-pool="{address}"]')     # noqa: E731
 
         # ---- le jeton : aucun encore, la page propose de le créer ; rien n'est signé de travers
         assert page.locator("#create-new").is_visible() and page.locator("#create-go").is_hidden()
@@ -176,6 +183,15 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         assert stamp + 90 * DAY <= sheet["lock"]["until_ms"] < stamp + 90 * DAY + 60_000
         assert [x["address"] for x in read("/pool/list")["pools"]] == [pool]
         assert "Cadenas jusqu’au" in said("#create-lock") and "(89 jours)" in said("#create-lock")
+        # « Mes pools » le connaît déjà, par le nœud : pas encore ouvert, et on peut le reprendre
+        row(pool).locator(".mine-state", has_text="Pas encore ouvert : rien n’est bloqué.").wait_for()
+        assert page.locator(".mine").count() == 1 and page.locator("#mine-none").count() == 0
+        assert row(pool).locator("a").get_attribute("href") == "/pools#/" + pool
+        assert row(pool).locator(".mine-extend-open, .mine-withdraw").count() == 0
+        page.evaluate("document.getElementById('create-made').dataset.old = '1'")
+        row(pool).locator(".mine-resume").click()
+        page.locator("#create-made:not([data-old])").wait_for()     # l'étape est redessinée pour ce pool
+        assert page.locator("#create p.mono").inner_text().strip() == pool
         assert page.locator("#create-send").is_hidden() and page.locator("#create-open").is_hidden()
 
         # ---- la liquidité : ce que la fiche dira de la part gardée, et le premier prix
@@ -248,6 +264,7 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         assert len(dialogs) == 4 and "Je dépose 600 000 ATLAS et 20 RGC" in dialogs[3]
         assert "Premier prix : 1 ATLAS = 0,000033333 RGC (30 000 ATLAS pour 1 RGC)" in dialogs[3] and "pas même toi" in dialogs[3]
         assert "600 000 ATLAS et 20 RGC sous cadenas" in said("#create-done")
+        assert page.get_attribute("#create-sheet", "href") == "/pools#/" + pool
         drafts = "Object.keys(localStorage).filter(k => k.startsWith('regam-pool-brouillon')).length"
         assert page.evaluate(drafts) == 0                         # le pool est ouvert : plus rien à retenir
         sheet = read(f"/pool/{pool}")
@@ -257,12 +274,65 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         assert (share["share_bp"], share["level"]) == (4_000, "warn")          # ce que la page avait annoncé
         assert [s["level"] for s in sheet["signals"] if s["code"] == "lock"] == ["ok"]
 
+        # ---- « Mes pools » : la ligne du pool ouvert, le chemin de sa fiche, le cadenas qu'on repousse
+        row(pool).locator(".mine-state", has_text="Ouvert, sous cadenas encore 89 jours (jusqu’au").wait_for()
+        assert "Liquidité : 20 RGC." in said(f'.mine[data-pool="{pool}"] .mine-state')
+        assert row(pool).locator("a").get_attribute("href") == "/pools#/" + pool
+        assert row(pool).locator(".mine-withdraw").count() == 0 and row(pool).locator(".mine-resume").count() == 0
+        assert row(pool).locator(".mine-extend").is_hidden()
+        row(pool).locator(".mine-extend-open").click()
+        assert row(pool).locator(".mine-days").input_value() == "30"
+        row(pool).locator(".mine-next", has_text="Nouvelle fin du cadenas : vers le").wait_for()
+        asked, until = len(dialogs), sheet["lock"]["until_ms"]
+        for days, text in (("0", "les jours à ajouter : de 1 à 3650"), ("3651", "les jours à ajouter : de 1 à 3650"),
+                           ("3600", "le cadenas ne peut pas dépasser 3650 jours à partir d’aujourd’hui, rien n’est signé")):
+            row(pool).locator(".mine-days").fill(days)
+            row(pool).locator(".mine-extend-go").click()
+            row(pool).locator(".msg.bad", has_text=text).wait_for()
+        for changed in ({"state": "closed"}, {"recognized": False}, {"creator": pool}):       # relu avant de signer
+            page.route(only_pool, answer({**read(f"/pool/{pool}"), **changed}))
+            row(pool).locator(".mine-days").fill("30")
+            row(pool).locator(".mine-extend-go").click()
+            row(pool).locator(".msg.bad", has_text="ce pool n’est plus ouvert, ou n’est pas à toi : rien n’est signé").wait_for()
+            page.unroute(only_pool)
+            row(pool).locator(".mine-days").fill("3651")
+            row(pool).locator(".mine-extend-go").click()
+            row(pool).locator(".msg.bad", has_text="les jours à ajouter").wait_for()
+        assert len(dialogs) == asked and read(f"/pool/{pool}")["lock"]["until_ms"] == until
+        row(pool).locator(".mine-days").fill("30")
+        row(pool).locator(".mine-extend-go").click()
+        page.locator("#mine-said", has_text="Le cadenas de ATLAS est repoussé jusqu’au").wait_for(timeout=90_000)
+        assert len(dialogs) == asked + 1 and "Repousser le cadenas du pool ATLAS" in dialogs[-1]
+        assert "au lieu du" in dialogs[-1] and "pas même toi" in dialogs[-1] and "On ne peut pas revenir en arrière" in dialogs[-1]
+        assert read(f"/pool/{pool}")["lock"]["until_ms"] == until + 30 * DAY       # trente jours de plus, exactement
+        row(pool).locator(".mine-state", has_text="sous cadenas encore 119 jours").wait_for()
+        # le cadenas tient : la liste n'offre pas de retirer ; et si une page le proposait quand même,
+        # le pool est relu avant de signer, puis le contrat lui-même refuse
+        mine_route = re.compile(rf"/pool/of/{me}$")
+        ended = read(f"/pool/of/{me}")
+        ended["pools"][0]["lock"] = {**ended["pools"][0]["lock"], "locked": False, "remaining_ms": 0, "until_ms": ended["now_ms"] - DAY}
+        page.route(mine_route, answer(ended))
+        page.click(".tabs button:text-is('Mes pools')")
+        row(pool).locator(".mine-state", has_text="Le cadenas est terminé depuis le").wait_for()
+        row(pool).locator(".mine-withdraw").click()
+        row(pool).locator(".msg.bad", has_text="ce pool est encore sous cadenas jusqu’au").wait_for()
+        assert len(dialogs) == asked + 1
+        page.route(only_pool, answer({**read(f"/pool/{pool}"), "lock": ended["pools"][0]["lock"]}))
+        row(pool).locator(".mine-withdraw").click()
+        row(pool).locator(".msg.bad", has_text="Refusé par le contrat. Ce pool est encore sous cadenas.").wait_for(timeout=90_000)
+        assert len(dialogs) == asked + 2 and "Retirer la liquidité du pool ATLAS" in dialogs[-1]
+        page.unroute(only_pool)
+        page.unroute(mine_route)
+        assert read(f"/pool/{pool}")["state"] == "open" and held(tid, pool) == 600_000 * 100
+        page.click(".tabs button:text-is('Mes pools')")
+        row(pool).locator(".mine-state", has_text="sous cadenas encore 119 jours").wait_for()
+        page.locator("#create-go:not([hidden])").wait_for()       # et, dessous, de quoi en créer un autre
+
         # ---- la fiche du pool créé : reconnu, sous cadenas, et on peut y acheter
-        assert page.get_attribute("#create-sheet", "href") == "/pools#/" + pool
-        page.click("#create-sheet")
+        page.click(f'.mine[data-pool="{pool}"] a')
         page.wait_for_selector(".lock h2")
         assert "Contrat reconnu : PoolCadenas 1" in page.inner_text(".who")
-        assert page.inner_text(".lock h2") == "La liquidité est sous cadenas encore 89 jours"
+        assert page.inner_text(".lock h2") == "La liquidité est sous cadenas encore 119 jours"
         out = regam("contract-call", "--rpc", url, "--key", faucet, "--to", pool, "--script",
                     os.path.join(EXAMPLES, "pool.rsc"), "--fn", "buy", "--params", "0", "--amount", "1", "--gas", "300000").stdout
         bought = re.search(r"transaction ([0-9a-f]{64})", out).group(1)
@@ -329,14 +399,66 @@ def test_a_creator_makes_a_pool_from_the_wallet(tmp_path, procs):
         assert read(f"/pool/{second}")["state"] == "closed" and held(tid, second) == 0
         assert held(tid, me) == 400_000 * 100
         assert [x["address"] for x in read("/pool/list")["pools"]] == [second, pool]
-        kinds = [t["kind"] for t in read(f"/history/{me}")["txs"]]
-        assert sorted(kinds) == [1, 5, 6, 6, 6, 15, 15, 16, 16]   # reçu, jeton, 3 envois, 2 contrats, ouvrir, renoncer
-        # sans le lien de la page des pools, le portefeuille est celui de tous les jours
+        row(second).locator(".mine-state", has_text="Fermé.").wait_for()          # « Mes pools » : deux lignes
+        assert page.locator(".mine").count() == 2 and row(second).locator("button").count() == 0
+        assert [x["address"] for x in read(f"/pool/of/{me}")["pools"]] == [second, pool]
+
+        # ---- un troisième pool, au cadenas très court : une fois la date passée, on retire la liquidité
+        # (la chaîne « recule » d'un jour moins 45 secondes : un cadenas d'un jour finit dans 45 secondes)
+        back = read(f"/block/{read('/status')['height']}")["timestamp_ms"] - DAY + 45_000
+        page.route(blocks, lambda r: r.fulfill(json={"timestamp_ms": back}))
+        page.fill("#create-days", "1")
+        page.click("#create-go")
+        page.locator("#create-made").wait_for(timeout=90_000)
+        page.unroute(blocks)
+        third = page.locator("#create p.mono").inner_text().strip()
+        assert read(f"/pool/{third}")["lock"]["until_ms"] == back + DAY
+        page.fill("#create-tokens", "1000")
+        page.fill("#create-rgc", "1")
+        page.click("#create-send")
+        page.locator("#create-open:not([hidden])").wait_for(timeout=90_000)
+        page.click("#create-open")
+        page.locator("#create-done").wait_for(timeout=90_000)
+        assert read(f"/pool/{third}")["state"] == "open" and page.locator(".mine").count() == 3
+        assert row(third).locator(".mine-withdraw").count() == 0                   # encore sous cadenas
+        wait_for(lambda: read(f"/pool/{third}")["lock"]["locked"] is False, timeout=90)
+        assert read(f"/pool/{third}")["buying"] is False
+        page.click(".tabs button:text-is('Mes pools')")
+        row(third).locator(".mine-state", has_text="Le cadenas est terminé depuis le").wait_for()
+        assert "tu peux retirer la liquidité" in said(f'.mine[data-pool="{third}"] .mine-state')
+        rgc_before, asked = int(read(f"/account/{me}")["balance"]), len(dialogs)
+        row(third).locator(".mine-withdraw").click()
+        page.locator("#mine-said", has_text="La liquidité de ATLAS t’est revenue. Ce pool est fermé.").wait_for(timeout=90_000)
+        assert len(dialogs) == asked + 1 and "Retirer la liquidité du pool ATLAS" in dialogs[-1]
+        assert "1 RGC et 1 000 ATLAS" in dialogs[-1] and "fermé pour toujours" in dialogs[-1]
+        closed = read(f"/pool/{third}")
+        assert closed["state"] == "closed" and closed["held"] == {"rgc": "0", "token": "0"}
+        assert held(tid, me) == 400_000 * 100 and int(read(f"/account/{me}")["balance"]) > rgc_before + UNIT * 99 // 100
+        row(third).locator(".mine-state", has_text="Fermé.").wait_for()
+        assert row(third).locator("button").count() == 0 and row(pool).locator(".mine-extend-open").count() == 1
+        from collections import Counter
+        kinds = Counter(t["kind"] for t in read(f"/history/{me}")["txs"])
+        # reçu ; le jeton ; 4 envois de jetons ; 3 contrats ; ouvrir ×2, repousser, retrait refusé, renoncer, retirer
+        assert kinds == {1: 1, 5: 1, 6: 4, 15: 3, 16: 6}
+
+        # ---- sans lien, le portefeuille d'un créateur garde « Mes pools » à portée, sans l'ouvrir d'office
         page.goto(url + "/portefeuille")
         page.reload()
         unlock()
-        page.wait_for_selector("button:text-is('Contrats')")
-        assert page.locator(".tabs button", has_text="Créer un pool").count() == 0
+        page.locator(".tabs button:text-is('Mes pools')").wait_for()
+        assert page.locator(".tabs button.on").inner_text() == "Envoyer"
+        # un lien connu suivi dans la page ouverte : pas de rechargement, pas de mot de passe
+        page.evaluate("location.hash = '#/mes-pools'")
+        page.locator(".tabs button.on:text-is('Mes pools')").wait_for()
+        row(pool).wait_for()
+        assert page.locator("input[type=password]").count() == 0
+        # un lien que cette page ne connaît pas (un onglet resté ouvert pendant une mise à jour) :
+        # elle se recharge une fois, pour laisser une version plus récente le reconnaître
+        page.evaluate("location.hash = '#/un-lien-de-demain'")
+        page.locator("input[type=password]").wait_for()
+        assert page.evaluate("location.hash") == "#/un-lien-de-demain"
+        unlock()
+        page.locator(".tabs button.on:text-is('Envoyer')").wait_for()             # pas de boucle : une seule fois
         assert not errors, errors
 
         # ---- sans https, pas de portefeuille : la page des pools le dit à la place du bouton

@@ -294,3 +294,149 @@ def test_une_chaine_sans_pool_donne_une_liste_vide():
     c.block()
     code, body = _route(c.chain, "/pool/list")
     assert code == 200 and body["pools"] == [] and body["count"] == 0 and body["next"] is None
+
+
+# ============================================================ les pools d'un créateur
+def creators(c: Chain) -> dict[bytes, bytes]:
+    """Qui a déployé chaque contrat, relu dans les blocs eux-mêmes."""
+    out = {}
+    for height in range(1, c.chain.height + 1):
+        for tx in Block.decode(c.chain.store.get(height)[0]).txs:
+            if tx.kind == CONTRACT_DEPLOY:
+                out[contract_address(tx.sender, tx.nonce)] = tx.sender
+    return out
+
+
+def mine(c: Chain, who: bytes) -> list[tuple[int, int, bytes]]:
+    by = creators(c)
+    return [row for row in positions(c) if by[row[2]] == who]
+
+
+def check_owners(store, c: Chain, made: dict[str, bytes]) -> None:
+    a, b, d = (k.address for k in c.users)
+    assert store.pools(50, owner=a) == mine(c, a) and [r[2] for r in mine(c, a)] == [made["C"], made["B"], made["A"]]
+    assert store.pools(50, owner=b) == mine(c, b) and [r[2] for r in mine(c, b)] == [made["D"]]
+    assert store.pools(50, owner=d) == [] == mine(c, d)          # son déploiement a été refusé
+    assert (store.pool_count(a), store.pool_count(b), store.pool_count(d), store.pool_count()) == (3, 1, 0, 4)
+    assert store.pool_count(bytes(32)) == 0 and store.pools(50, owner=bytes(32)) == []
+    first = store.pools(2, owner=a)                              # par pages, comme la liste
+    assert first == mine(c, a)[:2]
+    assert store.pools(2, before=first[-1][:2], owner=a) == mine(c, a)[2:]
+    assert store.pools(50, before=(3, 0), owner=a) == [r for r in mine(c, a) if r[:2] < (3, 0)]
+    assert store.pools(50, before=(5, 99), owner=b) == mine(c, b) and store.pools(50, before=(5, 0), owner=b) == []
+    assert store.pools_without_owner() == []
+
+
+def test_l_index_dit_les_pools_de_chaque_createur():
+    """Le créateur d'un pool est celui qui l'a déployé, pour toujours : le contrat ne
+    permet pas d'en changer. L'index le retient, et les quatre validateurs sont d'accord."""
+    c, made = scenario()
+    for node in c.net.nodes:
+        check_owners(node.chain.store, c, made)
+    where = (c.chain.height + 1, c.chain.tip.timestamp_ms + c.chain.params.block_time_ms, 1)
+    from regam.crypto import format_address
+    for _, _, addr in c.chain.store.pools(50):                   # et le contrat dit la même chose
+        if addr != made["C"] or True:
+            assert pools.sheet(c.chain.state, addr, *where)["creator"] == format_address(creators(c)[addr])
+
+
+def test_la_base_sur_disque_tient_les_pools_par_createur(tmp_path):
+    c, made = scenario()
+    path = str(tmp_path / "chain.db")
+    disk = _copy_to_disk(c, path)
+    check_owners(disk.store, c, made)
+    # la table des pools garde sa forme : un nœud revenu à une version d'avant l'écrit encore
+    assert [row[1] for row in disk.store.db.execute("PRAGMA table_info(pool)")] == ["height", "idx", "addr"]
+    with disk.store.db:
+        disk.store.db.execute("INSERT OR IGNORE INTO pool VALUES (?, ?, ?)", (2, 0, made["A"]))
+    disk.store.close()
+    again = Blockchain(c.genesis, store=SqliteStore(path))       # un redémarrage : rien en double, rien perdu
+    check_owners(again.store, c, made)
+
+
+@pytest.mark.parametrize("kept", [0, 1, 3])
+def test_une_base_d_avant_recoit_ses_createurs_au_demarrage(tmp_path, kept):
+    """Le testnet de Paris avait ses pools avant que leurs créateurs soient retenus. Ici
+    la base est remise dans cet état (`kept` créateurs seulement), puis le nœud redémarre :
+    chaque pool retrouve le sien, relu dans la transaction qui l'a déployé."""
+    c, made = scenario()
+    path = str(tmp_path / "chain.db")
+    _copy_to_disk(c, path).store.close()
+    store = SqliteStore(path)
+    with store.db:
+        if kept == 0:
+            store.db.execute("DROP TABLE pool_owner")           # la base d'une version d'avant
+        else:
+            store.db.execute("DELETE FROM pool_owner WHERE (height, idx) NOT IN "
+                             "(SELECT height, idx FROM pool ORDER BY height, idx LIMIT ?)", (kept,))
+    store.close()
+    store = SqliteStore(path)
+    assert len(store.pools_without_owner()) == 4 - kept and store.pool_count() == 4
+    store.close()
+    chain = Blockchain(c.genesis, store=SqliteStore(path))
+    check_owners(chain.store, c, made)
+
+
+def test_un_createur_n_est_jamais_devine(monkeypatch):
+    """Une ligne de l'index qui ne désigne pas le déploiement de ce contrat (une base
+    abîmée) ne reçoit pas de créateur : mieux vaut un pool absent de « Mes pools » qu'un
+    pool attribué à un autre. Et rien de cela n'empêche le nœud de démarrer."""
+    c, made = scenario()
+    store = c.chain.store
+    store._pool_owners.clear()
+    store._pools[(4, 0)] = made["A"]                             # le bloc 4 n'a déployé aucun pool
+    store._pools[(3, 0)], wrong = made["D"], store._pools[(3, 0)]   # un autre contrat que celui de cette transaction
+    store._pools[(1, 99)] = made["B"]                            # une position qui n'existe pas dans le bloc
+    c.chain._backfill_pool_owners()                              # une ligne illisible n'arrête pas les autres
+    left = store.pools_without_owner()
+    assert left == [(1, 99, made["B"]), (3, 0, made["D"]), (4, 0, made["A"])]
+    by = creators(c)
+    assert store.pools(50, owner=by[made["A"]]) == [r for r in mine(c, by[made["A"]]) if r[2] != wrong]
+    assert store.pool_count(by[made["D"]]) == 1                  # son vrai pool, pas la ligne fausse
+    monkeypatch.setattr(Block, "decode", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("bloc illisible")))
+    store._pool_owners.clear()
+    c.chain._backfill_pool_owners()                              # ne lève rien
+    assert store.pool_count(by[made["A"]]) == 0
+
+
+def test_la_route_des_pools_d_un_createur():
+    from regam.crypto import format_address
+    c, made = scenario()
+    a, b, d = (k.address for k in c.users)
+    code, body = _route(c.chain, "/pool/of/" + format_address(a))
+    assert code == 200 and body["count"] == 3 and body["next"] is None and body["height"] == c.chain.height
+    assert [p["address"] for p in body["pools"]] == [format_address(made[k]) for k in ("C", "B", "A")]
+    code, whole = _route(c.chain, "/pool/list")
+    assert [p for p in whole["pools"] if p["address"] in {x["address"] for x in body["pools"]}] == body["pools"]
+    code, other = _route(c.chain, "/pool/of/" + format_address(b))
+    assert code == 200 and [p["address"] for p in other["pools"]] == [format_address(made["D"])] and other["count"] == 1
+    code, none = _route(c.chain, "/pool/of/" + format_address(d))
+    assert code == 200 and none["pools"] == [] and none["count"] == 0 and none["next"] is None
+    code, after = _route(c.chain, "/pool/of/" + format_address(a) + "/3.0")
+    assert code == 200 and [p["address"] for p in after["pools"]] == [format_address(made["A"])] and after["count"] == 3
+    with pytest.raises(ValueError):                              # le nœud en fait une erreur 400
+        _route(c.chain, "/pool/of/" + format_address(a)[:-1] + ("0" if format_address(a)[-1] != "0" else "1"))
+    with pytest.raises(ValueError):
+        _route(c.chain, "/pool/of/" + format_address(a) + "/abc")
+
+
+def test_les_pools_d_un_createur_se_lisent_par_pages_de_vingt():
+    from regam.crypto import format_address
+    c = Chain()
+    a, b = c.users[0], c.users[1]
+    tid = c.token(a)
+    c.block()
+    made = {a.address: [], b.address: []}
+    for size in (4, 4, 4, 4, 4, 3):
+        made[a.address] += [c.pool(a, tid) for _ in range(size)]
+        made[b.address].append(c.pool(b, tid))
+        c.block()
+    code, first = _route(c.chain, "/pool/of/" + format_address(a.address))
+    assert code == 200 and first["count"] == 23 and len(first["pools"]) == 20 and first["next"] is not None
+    code, second = _route(c.chain, "/pool/of/" + format_address(a.address) + "/" + first["next"])
+    assert code == 200 and len(second["pools"]) == 3 and second["next"] is None
+    got = [p["address"] for p in first["pools"] + second["pools"]]
+    assert sorted(got) == sorted(format_address(x) for x in made[a.address]) and len(set(got)) == 23
+    code, his = _route(c.chain, "/pool/of/" + format_address(b.address))
+    assert his["count"] == 6 and sorted(p["address"] for p in his["pools"]) == sorted(format_address(x) for x in made[b.address])
+    assert _route(c.chain, "/pool/list")[1]["count"] == 29

@@ -25,6 +25,7 @@ class MemoryStore:
         self._index: dict[bytes, list[tuple[int, int]]] = {}
         self._assets: dict[bytes, dict[tuple[int, bytes], None]] = {}
         self._pools: dict[tuple[int, int], bytes] = {}
+        self._pool_owners: dict[tuple[int, int], bytes] = {}
         self._indexed = 0
         self._pools_to = 0
 
@@ -64,22 +65,39 @@ class MemoryStore:
         return [i for k, i in self._assets.get(bytes(addr), {}) if k == kind][:limit]
 
     def add_pools(self, height: int, pools) -> None:
-        """Pools deployed in the block at `height`: (position of the transaction, address)."""
-        for idx, addr in pools:
+        """Pools deployed in the block at `height`: (position of the transaction,
+        address, address of who deployed it: its creator, for ever)."""
+        for idx, addr, owner in pools:
             self._pools[(height, idx)] = bytes(addr)
+            self._pool_owners[(height, idx)] = bytes(owner)
 
     def mark_pools_indexed(self, height: int) -> None:
         self._pools_to = max(self._pools_to, height)
 
-    def pools(self, limit: int, before: tuple[int, int] | None = None) -> list[tuple[int, int, bytes]]:
+    def pools(self, limit: int, before: tuple[int, int] | None = None,
+              owner: bytes | None = None) -> list[tuple[int, int, bytes]]:
         """(height, position, address) of the pools deployed, latest first, after the
-        cursor `before` (a height and a position) when one is given."""
+        cursor `before` (a height and a position) when one is given. With `owner`:
+        only the pools that address created."""
         rows = sorted(((h, i, a) for (h, i), a in self._pools.items()
-                       if before is None or (h, i) < tuple(before)), reverse=True)
+                       if (before is None or (h, i) < tuple(before))
+                       and (owner is None or self._pool_owners.get((h, i)) == bytes(owner))), reverse=True)
         return rows[:limit]
 
-    def pool_count(self) -> int:
-        return len(self._pools)
+    def pool_count(self, owner: bytes | None = None) -> int:
+        if owner is None:
+            return len(self._pools)
+        return sum(1 for at in self._pools if self._pool_owners.get(at) == bytes(owner))
+
+    def pools_without_owner(self) -> list[tuple[int, int, bytes]]:
+        """Pools listed before their creators were (an older store): to be completed."""
+        return sorted((h, i, a) for (h, i), a in self._pools.items() if (h, i) not in self._pool_owners)
+
+    def set_pool_owners(self, rows) -> None:
+        """(height, position, address, creator) of pools already listed."""
+        for height, idx, _, owner in rows:
+            if (height, idx) in self._pools:
+                self._pool_owners.setdefault((height, idx), bytes(owner))
 
     def history(self, addr: bytes, limit: int, before: int,
                 before_idx: int | None = None) -> list[tuple[int, int]]:
@@ -113,6 +131,12 @@ class SqliteStore:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS pool (height INTEGER NOT NULL, idx INTEGER NOT NULL, "
             "addr BLOB NOT NULL, PRIMARY KEY (height, idx)) WITHOUT ROWID")
+        # Who created each pool, in a table of its own: a node that goes back to an
+        # older version of this code still finds the table of the pools as it knew it.
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS pool_owner (owner BLOB NOT NULL, height INTEGER NOT NULL, "
+            "idx INTEGER NOT NULL, addr BLOB NOT NULL, PRIMARY KEY (owner, height, idx)) WITHOUT ROWID")
+        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS pool_owner_at ON pool_owner (height, idx)")
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER)")
         self.db.commit()
         row = self.db.execute("SELECT value FROM meta WHERE key = 'indexed_to'").fetchone()
@@ -162,8 +186,7 @@ class SqliteStore:
             self.db.executemany("INSERT OR IGNORE INTO addr_asset VALUES (?, ?, ?)",
                                 [(bytes(a), k, bytes(i)) for a, k, i in assets])
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_to', ?)", (height,))
-            self.db.executemany("INSERT OR IGNORE INTO pool VALUES (?, ?, ?)",
-                                [(height, i, bytes(a)) for i, a in pools])
+            self._insert_pools(height, pools)
             # The mark of the pools follows block by block; where it lags (a store
             # filled before pools were listed), the next start completes it.
             follows = self._pools_to == height - 1
@@ -180,11 +203,17 @@ class SqliteStore:
             "SELECT id FROM addr_asset WHERE addr = ? AND kind = ? ORDER BY id LIMIT ?",
             (bytes(addr), kind, limit))]
 
+    def _insert_pools(self, height: int, pools) -> None:
+        pools = [(i, bytes(a), bytes(o)) for i, a, o in pools]
+        self.db.executemany("INSERT OR IGNORE INTO pool VALUES (?, ?, ?)", [(height, i, a) for i, a, _ in pools])
+        self.db.executemany("INSERT OR IGNORE INTO pool_owner VALUES (?, ?, ?, ?)",
+                            [(o, height, i, a) for i, a, o in pools])
+
     def add_pools(self, height: int, pools) -> None:
-        """Pools deployed in the block at `height`: (position of the transaction, address)."""
+        """Pools deployed in the block at `height`: (position of the transaction,
+        address, address of who deployed it: its creator, for ever)."""
         with self.db:
-            self.db.executemany("INSERT OR IGNORE INTO pool VALUES (?, ?, ?)",
-                                [(height, i, bytes(a)) for i, a in pools])
+            self._insert_pools(height, pools)
 
     def mark_pools_indexed(self, height: int) -> None:
         if height > self._pools_to:
@@ -192,20 +221,40 @@ class SqliteStore:
                 self.db.execute("INSERT OR REPLACE INTO meta VALUES ('pools_to', ?)", (height,))
             self._pools_to = height
 
-    def pools(self, limit: int, before: tuple[int, int] | None = None) -> list[tuple[int, int, bytes]]:
+    def pools(self, limit: int, before: tuple[int, int] | None = None,
+              owner: bytes | None = None) -> list[tuple[int, int, bytes]]:
         """(height, position, address) of the pools deployed, latest first, after the
-        cursor `before` (a height and a position) when one is given."""
-        if before is None:
-            rows = self.db.execute("SELECT height, idx, addr FROM pool "
-                                   "ORDER BY height DESC, idx DESC LIMIT ?", (limit,))
-        else:
-            rows = self.db.execute(
-                "SELECT height, idx, addr FROM pool WHERE height < ? OR (height = ? AND idx < ?) "
-                "ORDER BY height DESC, idx DESC LIMIT ?", (before[0], before[0], before[1], limit))
+        cursor `before` (a height and a position) when one is given. With `owner`:
+        only the pools that address created."""
+        table, where, args = "pool", [], []
+        if owner is not None:
+            table, where, args = "pool_owner", ["owner = ?"], [bytes(owner)]
+        if before is not None:
+            where.append("(height < ? OR (height = ? AND idx < ?))")
+            args += [before[0], before[0], before[1]]
+        rows = self.db.execute(
+            f"SELECT height, idx, addr FROM {table}" + (" WHERE " + " AND ".join(where) if where else "")
+            + " ORDER BY height DESC, idx DESC LIMIT ?", (*args, limit))
         return [(r[0], r[1], bytes(r[2])) for r in rows]
 
-    def pool_count(self) -> int:
-        return self.db.execute("SELECT COUNT(*) FROM pool").fetchone()[0]
+    def pool_count(self, owner: bytes | None = None) -> int:
+        if owner is None:
+            return self.db.execute("SELECT COUNT(*) FROM pool").fetchone()[0]
+        return self.db.execute("SELECT COUNT(*) FROM pool_owner WHERE owner = ?", (bytes(owner),)).fetchone()[0]
+
+    def pools_without_owner(self) -> list[tuple[int, int, bytes]]:
+        """Pools listed before their creators were (an older store): to be completed."""
+        return [(r[0], r[1], bytes(r[2])) for r in self.db.execute(
+            "SELECT p.height, p.idx, p.addr FROM pool p WHERE NOT EXISTS "
+            "(SELECT 1 FROM pool_owner o WHERE o.height = p.height AND o.idx = p.idx) "
+            "ORDER BY p.height, p.idx")]
+
+    def set_pool_owners(self, rows) -> None:
+        """(height, position, address, creator) of pools already listed."""
+        with self.db:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO pool_owner SELECT ?, height, idx, addr FROM pool WHERE height = ? AND idx = ?",
+                [(bytes(o), h, i) for h, i, _, o in rows])
 
     def history(self, addr: bytes, limit: int, before: int,
                 before_idx: int | None = None) -> list[tuple[int, int]]:

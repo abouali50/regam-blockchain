@@ -607,7 +607,8 @@ async function home() {
   const makers = el('section', {id: 'makers', hidden: ''}, el('h2', {}, 'Tu as un jeton, ou tu veux en créer un ?'),
     el('p', {}, 'Dépose ta liquidité dans un pool et mets-la sous cadenas. Les acheteurs verront la durée du cadenas avant d’acheter.'),
     window.isSecureContext
-      ? el('p', {}, el('a', {class: 'go', id: 'create', href: '/portefeuille#/creer-pool'}, 'Créer un pool'))
+      ? el('p', {}, el('a', {class: 'go', id: 'create', href: '/portefeuille#/creer-pool'}, 'Créer un pool'), ' ',
+           el('a', {id: 'mine', href: '/portefeuille#/mes-pools', style: 'margin-left:14px'}, 'Voir mes pools'))
       : el('p', {class: 'note', id: 'create-insecure'}, 'Pour créer un pool, il faut ouvrir cette page par une adresse en https : à cette adresse-ci, le portefeuille ne peut pas s’ouvrir.'));
   makers.hidden = !creating;
   const v = el('div', {class: 'intro'},

@@ -33,6 +33,9 @@ POOL_SELL = selector_of("sell(u256)").to_bytes(4, "big").hex()
 # thresholds of the sheet themselves (regam/pools.py).
 POOL_OPEN = selector_of("open(u256)").to_bytes(4, "big").hex()
 POOL_CANCEL = selector_of("cancel()").to_bytes(4, "big").hex()
+# And the two of "Mes pools": the end of the lock pushed back, the liquidity taken out.
+POOL_EXTEND = selector_of("extend(u256)").to_bytes(4, "big").hex()
+POOL_WITHDRAW = selector_of("withdraw()").to_bytes(4, "big").hex()
 
 _PAGE = r"""<!doctype html>
 <html lang="fr">
@@ -78,6 +81,9 @@ button:disabled { opacity:.5; cursor:default; }
 .msg { margin-top:12px; padding:10px 12px; border-radius:10px; font-size:14px; overflow-wrap:anywhere; }
 .msg.ok { background:var(--okbg); color:var(--ok); } .msg.bad { background:var(--badbg); color:var(--bad); }
 .msg.warn { background:var(--warnbg); color:var(--warn); }
+.mine { border-top:1px solid var(--line); padding:14px 0 6px; }
+.mine p { margin:4px 0; } .mine .row button { margin-top:8px; } .mine-extend { margin-top:10px; }
+#mine + #create { margin-top:22px; border-top:1px solid var(--line); padding-top:4px; }
 [hidden] { display:none !important; }
 .seed { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin:12px 0; }
 .seed span { font-family:ui-monospace,Menlo,monospace; font-size:16px; text-align:center; padding:6px 0;
@@ -366,6 +372,7 @@ function lockScreen() {
     el('h2', {}, 'Portefeuille verrouillé'),
     poolLink() ? el('p', {class: 'muted', id: 'pool-next'}, 'Ouvre ton portefeuille pour continuer vers le pool.') : '',
     createLink() ? el('p', {class: 'muted', id: 'create-next'}, 'Ouvre ton portefeuille pour créer ton pool.') : '',
+    mineLink() ? el('p', {class: 'muted', id: 'mine-next'}, 'Ouvre ton portefeuille pour voir tes pools.') : '',
     el('p', {class: 'mono'}, s.address),
     el('label', {}, 'Mot de passe'), pw, box,
     el('button', {on: {click: go}}, 'Ouvrir'),
@@ -412,11 +419,18 @@ function home() {
       tabs.append(el('button', {on: {click: () => show('Pool')}}, 'Pool'));
       show('Pool');
     }
-    // Creating a pool: asked by the link "Créer un pool" of the page of the pools.
-    if (createLink() && s.contracts && s.call_tokens && !views['Créer un pool']) {
-      views['Créer un pool'] = createView;
-      tabs.append(el('button', {on: {click: () => show('Créer un pool')}}, 'Créer un pool'));
-      show('Créer un pool');
+    // "Mes pools": the pools this wallet created, and the creation of one. Asked by a
+    // link of the page of the pools, or there by itself once this wallet has a pool.
+    if (s.contracts && s.call_tokens && !views['Mes pools']) {
+      const who = wallet.address;
+      const add = () => {
+        if (views['Mes pools'] || !wallet || wallet.address !== who || !tabs.isConnected) return false;
+        views['Mes pools'] = minePoolsView;
+        tabs.append(el('button', {on: {click: () => show('Mes pools')}}, 'Mes pools'));
+        return true;
+      };
+      if (createLink() || mineLink()) { if (add()) show('Mes pools'); }
+      else api('/pool/of/' + who).then(r => { if (r.count > 0) add(); }).catch(() => { /* only a shortcut */ });
     }
   }).catch(() => {});
   const show = name => {
@@ -1024,6 +1038,7 @@ const POOL_WHY = {
   'send the tokens to the pool first': 'Le pool ne détient pas encore ces jetons.',
   'not enough tokens': 'Il faut déposer plus de jetons.', 'not enough RGC': 'Il faut déposer plus de RGC.',
   'only the creator': 'Seul le créateur du pool peut faire cela.', 'already opened': 'Ce pool est déjà ouvert.',
+  'the lock can only be extended': 'Le cadenas ne peut être que repoussé.', 'still locked': 'Ce pool est encore sous cadenas.',
 };
 const whyNot = rec => { const why = refusal(rec); return POOL_WHY[why] || why; };
 function cleanName(text, most) {       // a name chosen by a stranger: no hidden or reversing character
@@ -1179,13 +1194,17 @@ function poolForm(root, title, want, s) {
 // remembered: a page closed half-way resumes at the right step.
 const POOL_INIT = '__POOL_INIT__', POOL_RUNTIME = '__POOL_RUNTIME__';
 const POOL_OPEN = '__POOL_OPEN__', POOL_CANCEL = '__POOL_CANCEL__';
+const POOL_EXTEND = '__POOL_EXTEND__', POOL_WITHDRAW = '__POOL_WITHDRAW__';
 const POOL_DEPLOY_GAS = 1500000, POOL_OPEN_GAS = 250000, POOL_CANCEL_GAS = 200000;
+const POOL_EXTEND_GAS = 150000, POOL_WITHDRAW_GAS = 300000;
 const POOL_MIN = 1000n;                // MIN_LIQUIDITY of the contract, in smallest units
 const SHARE_WARN_BP = BigInt('__SHARE_WARN_BP__'), SHARE_DANGER_BP = BigInt('__SHARE_DANGER_BP__');
 const LOCK_SHORT_DAYS = Number('__LOCK_SHORT_DAYS__'), LOCK_VERY_SHORT_DAYS = Number('__LOCK_VERY_SHORT_DAYS__');
 const LOCK_MAX_DAYS = 3650, DAY_MS = 86400000, COIN_SYMBOLS = ['RGC', 'REGAM'];
 function createLink() { return location.hash === '#/creer-pool'; }
 let createPick = '';                   // the token just created here: chosen when the form comes back
+let createResume = '';                 // a pool not yet open its creator chose to take up again
+let createRestart = null, mineRefresh = null;   // the creation and the list of "Mes pools" tell each other
 const dayOf = ms => new Date(ms).toLocaleDateString('fr-FR', {day: 'numeric', month: 'long', year: 'numeric'});
 const shortOf = id => id.slice(0, 10) + '…' + id.slice(-6);
 const maybe = async path => { try { return await api(path); } catch (e) { if (e.refused) return null; throw e; } };
@@ -1217,16 +1236,14 @@ async function stepTx(box, button, text, kind, to, value, payload, seen) {
   } catch (e) { say(box, (e.unknown ? 'Attention : ' : 'Refusé : ') + e.message, false); return false; }
   finally { button.disabled = false; }
 }
-// The latest pool this wallet created that is not open yet, found in its own history.
+// The pool this wallet created that is not open yet: the latest one, or the one chosen
+// in "Mes pools". The node lists the pools of a creator (/pool/of); its sheet is then read.
 async function pendingPool() {
-  const h = await api('/history/' + wallet.address);
-  for (const t of h.txs.filter(t => t.kind === KINDS.CONTRACT_DEPLOY && t.outgoing).slice(0, 8)) {
-    const rec = await maybe('/receipt/' + t.hash);
-    if (!rec || !rec.success || !rec.contract) continue;
-    const s = await maybe('/pool/' + rec.contract);
-    if (s && s.recognized && s.creator === wallet.address && s.state === 'created' && s.token && s.token.known) return s;
-  }
-  return null;
+  const waiting = (await api('/pool/of/' + wallet.address)).pools.filter(p => p.state === 'created').map(p => p.address);
+  const first = waiting.includes(createResume) ? createResume : waiting[0];
+  if (!first) return null;
+  const s = await maybe('/pool/' + first);
+  return s && s.recognized && s.creator === wallet.address && s.state === 'created' && s.token && s.token.known ? s : null;
 }
 // What the sheet of the pool will say about the share its creators keep (same thresholds,
 // compared exactly): `kept` units out of `supply`.
@@ -1257,7 +1274,8 @@ function createView() {
     const pending = await pendingPool();
     if (pending) await createSteps(root, title(), pending, restart); else await createForm(root, title(), status, restart);
   };
-  const restart = () => start().catch(e => fail('Le nœud ne répond pas : ' + e.message));
+  const restart = () => { if (mineRefresh) mineRefresh(); return start().catch(e => fail('Le nœud ne répond pas : ' + e.message)); };
+  createRestart = restart;
   restart();
   return root;
 }
@@ -1411,6 +1429,7 @@ async function createSteps(root, title, s, restart) {
       if (!res) return;
       if (!res.rec.success) return say(box, 'Le pool n’a pas été ouvert. ' + whyNot(res.rec) + ' Tes RGC te restent, seuls les frais sont payés.', false);
       keepDraft(null);
+      if (mineRefresh) mineRefresh();
       root.replaceChildren(title, el('div', {class: 'msg ok', id: 'create-done'}, 'Ton pool est ouvert : ' + tokenAmount(v, t.decimals) + ' ' + sym +
         ' et ' + amount(r) + ' RGC sous cadenas jusqu’au ' + dayOf(until) + '.'),
         el('p', {}, el('a', {href: '/pools#/' + s.address, id: 'create-sheet'}, 'Voir la fiche de mon pool')),
@@ -1440,6 +1459,109 @@ async function createSteps(root, title, s, restart) {
   draw();
 }
 
+// ----------------------------------------------------------------------- my pools
+// The pools this wallet created, as the node lists them by creator (/pool/of): the
+// way back to each sheet, the lock, and what only a creator can do afterwards: push the
+// end of the lock back, and take the liquidity out once the lock has ended. Below the
+// list, the creation of a pool (above). Everything is read on the chain at each opening.
+function mineLink() { return location.hash === '#/mes-pools'; }
+function minePoolsView() {
+  const list = el('div', {id: 'mine'}, el('p', {class: 'muted'}, 'lecture de la chaîne…'));
+  const draw = async note => {
+    try {
+      const r = await api('/pool/of/' + wallet.address);
+      list.replaceChildren(
+        note ? el('div', {class: 'msg ok', id: 'mine-said'}, note) : '',
+        ...(r.pools.length ? r.pools.map(p => mineRow(p, draw))
+            : [el('p', {class: 'muted', id: 'mine-none'}, 'Tu n’as pas encore de pool. Crée le premier ci-dessous.')]),
+        r.count > r.pools.length ? el('p', {class: 'muted', id: 'mine-more'},
+          'Tes ' + r.pools.length + ' pools les plus récents, sur ' + r.count + '.') : '');
+    } catch (e) { list.replaceChildren(el('div', {class: 'msg bad', id: 'mine-refused'}, 'Le nœud ne répond pas : ' + e.message)); }
+  };
+  mineRefresh = null;                    // (the creation below draws once; the list is drawn here)
+  const making = createView();
+  mineRefresh = () => draw();
+  draw();
+  return el('div', {}, el('h2', {}, 'Mes pools'), list, making);
+}
+// The same checks before each signature of a creator: the pool read again, still
+// recognised, still this wallet's, still open.
+async function ownPool(address) {
+  const now = await api('/pool/' + address);
+  if (!now.recognized || now.creator !== wallet.address || now.state !== 'open')
+    throw new Error('ce pool n’est plus ouvert, ou n’est pas à toi : rien n’est signé');
+  return now;
+}
+function mineRow(p, redraw) {
+  const t = p.token, sym = t.known ? t.symbol : 'jeton inconnu', to = parseAddress(p.address), until = p.lock.until_ms;
+  const box = el('div'), acts = el('div', {class: 'row'});
+  const said = p.state === 'created' ? 'Pas encore ouvert : rien n’est bloqué.'
+    : p.state === 'closed' ? 'Fermé.'
+    : p.lock.locked ? 'Ouvert, sous cadenas encore ' + lasting(p.lock.remaining_ms) + ' (jusqu’au ' + dayOf(until) + ').'
+    : 'Ouvert. Le cadenas est terminé depuis le ' + dayOf(until) + ' : tu peux retirer la liquidité.';
+  const row = el('div', {class: 'mine', 'data-pool': p.address},
+    el('p', {}, el('b', {}, sym), ' ', el('span', {class: 'muted'}, t.known ? cleanName(t.name, 40) : '')),
+    el('p', {class: 'muted mine-state'}, said + (p.state === 'open' ? ' Liquidité : ' + amount(p.rgc, 4) + ' RGC.' : '')),
+    el('p', {}, el('a', {href: '/pools#/' + p.address}, 'Voir la fiche'), ' ', el('span', {class: 'muted'}, shortOf(p.address))));
+  if (p.state === 'created' && t.known)
+    acts.append(el('button', {class: 'light mine-resume', on: {click: () => {
+      createResume = p.address;
+      if (createRestart) createRestart();
+      const at = document.getElementById('create');
+      if (at) at.scrollIntoView();
+    }}}, 'Reprendre'));
+  if (p.state === 'open') {
+    const days = el('input', {class: 'mine-days', inputmode: 'numeric', autocomplete: 'off', value: '30', 'aria-label': 'Jours à ajouter au cadenas'});
+    const next = el('p', {class: 'muted mine-next'});
+    const read = () => {
+      const n = /^\d{1,4}$/.test(days.value.trim()) ? parseInt(days.value, 10) : 0;
+      if (n < 1 || n > LOCK_MAX_DAYS) throw new Error('les jours à ajouter : de 1 à ' + LOCK_MAX_DAYS);
+      return n;
+    };
+    const preview = () => {
+      try { next.textContent = 'Nouvelle fin du cadenas : vers le ' + dayOf(Math.max(until, Date.now()) + read() * DAY_MS) + '.'; }
+      catch (e) { next.textContent = e.message; }
+    };
+    const go = el('button', {class: 'mine-extend-go'}, 'Repousser');
+    go.addEventListener('click', async () => {
+      try {
+        const n = read(), now = await ownPool(p.address);
+        const end = Math.max(now.lock.until_ms, now.now_ms) + n * DAY_MS;
+        if (end - now.now_ms > LOCK_MAX_DAYS * DAY_MS)
+          throw new Error('le cadenas ne peut pas dépasser ' + LOCK_MAX_DAYS + ' jours à partir d’aujourd’hui, rien n’est signé');
+        const res = await contractTx(box, go, 'Repousser le cadenas du pool ' + sym + ' (' + shortOf(p.address) + ')\n\nNouvelle fin du cadenas : ' +
+          dayOf(end) + ', au lieu du ' + dayOf(now.lock.until_ms) + '.\nJusqu’à cette date, personne ne pourra retirer la liquidité, pas même toi. ' +
+          'On ne peut pas revenir en arrière.', KINDS.CONTRACT_CALL, to, 0n, concat(unhex(POOL_EXTEND), be(end, 32)), POOL_EXTEND_GAS);
+        if (!res) return;
+        if (!res.rec.success) return say(box, 'Refusé par le contrat. ' + whyNot(res.rec), false);
+        redraw('Le cadenas de ' + sym + ' est repoussé jusqu’au ' + dayOf(end) + '.');
+      } catch (e) { say(box, e.message, false); }
+    });
+    const form = el('div', {class: 'mine-extend', hidden: ''}, el('label', {}, 'Jours à ajouter au cadenas'), days, next, go);
+    days.addEventListener('input', preview);
+    acts.append(el('button', {class: 'light mine-extend-open', on: {click: () => { form.hidden = !form.hidden; preview(); }}}, 'Repousser le cadenas'));
+    if (!p.lock.locked) {
+      const out = el('button', {class: 'light mine-withdraw'}, 'Retirer la liquidité');
+      out.addEventListener('click', async () => {
+        try {
+          const now = await ownPool(p.address);
+          if (now.now_ms < now.lock.until_ms)
+            throw new Error('ce pool est encore sous cadenas jusqu’au ' + dayOf(now.lock.until_ms) + ', rien n’est signé');
+          const res = await contractTx(box, out, 'Retirer la liquidité du pool ' + sym + ' (' + shortOf(p.address) + ') ?\n\nTout ce que le pool contient te revient : ' +
+            amount(now.held.rgc, 4) + ' RGC et ' + tokenAmount(now.held.token, t.decimals) + ' ' + sym + '.\nLe pool est alors fermé pour toujours : ' +
+            'plus personne ne pourra y acheter ni y vendre.', KINDS.CONTRACT_CALL, to, 0n, unhex(POOL_WITHDRAW), POOL_WITHDRAW_GAS);
+          if (!res) return;
+          if (!res.rec.success) return say(box, 'Refusé par le contrat. ' + whyNot(res.rec), false);
+          redraw('La liquidité de ' + sym + ' t’est revenue. Ce pool est fermé.');
+        } catch (e) { say(box, e.message, false); }
+      });
+      acts.append(out);
+    }
+    row.append(acts, form, box);
+  } else row.append(acts, box);
+  return row;
+}
+
 function keyView() {
   const pw = el('input', {type: 'password', autocomplete: 'current-password'});
   const out = el('div'), box = el('div');
@@ -1460,8 +1582,13 @@ function keyView() {
     el('button', {class: 'danger', on: {click: forget}}, 'Retirer ce portefeuille du navigateur'));
 }
 
-// A link to another pool followed while the wallet is open: the page is drawn again for it.
-window.addEventListener('hashchange', () => { if (wallet && !expired()) home(); });
+// A link followed while the wallet is open: the page is drawn again for it. A link this
+// page does not know may be one a newer version of the page knows (a tab left open
+// through an update of the node): the page is then loaded again, once, to find out.
+window.addEventListener('hashchange', () => {
+  if (location.hash.length > 1 && !poolLink() && !createLink() && !mineLink()) return location.reload();
+  if (wallet && !expired()) home();
+});
 if (!window.crypto || !crypto.subtle) screen(el('div', {class: 'card'}, 'Ce navigateur ne permet pas un portefeuille sûr (il faut une page en HTTPS).'));
 else if (stored()) lockScreen(); else welcome();
 </script>
@@ -1480,6 +1607,7 @@ def wallet_page(chain_id: int = 7342) -> str:
                 .replace("__CHAIN_ID__", str(int(chain_id)))
                 .replace("__POOL_BUY__", POOL_BUY).replace("__POOL_SELL__", POOL_SELL)
                 .replace("__POOL_OPEN__", POOL_OPEN).replace("__POOL_CANCEL__", POOL_CANCEL)
+                .replace("__POOL_EXTEND__", POOL_EXTEND).replace("__POOL_WITHDRAW__", POOL_WITHDRAW)
                 .replace("__POOL_INIT__", POOL_INIT.hex()).replace("__POOL_RUNTIME__", POOL_RUNTIME.hex())
                 .replace("__SHARE_WARN_BP__", str(pools.CREATOR_SHARE_WARN_BP))
                 .replace("__SHARE_DANGER_BP__", str(pools.CREATOR_SHARE_DANGER_BP))
