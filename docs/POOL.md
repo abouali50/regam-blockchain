@@ -167,6 +167,11 @@ Sur la page, la barre d'une ligne est le temps qui reste, à la même échelle p
 pleine pour un an ou plus. Un cadenas court y paraît court. (Sur la fiche, la barre va de
 l'ouverture à la fin du cadenas.)
 
+Toute la ligne mène à la fiche, et un bouton « Voir la fiche » le dit sur chaque ligne :
+sous le verdict sur un écran large, sur toute la largeur sur un téléphone. Sous un doigt,
+rien d'autre ne montre qu'une ligne se touche (constaté à l'essai sur iPhone, le
+14 décembre 2026).
+
 ### Les signaux
 
 Des faits lus sur la chaîne, classés par des seuils fixes. Ces seuils sont des décisions de
