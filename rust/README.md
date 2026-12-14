@@ -809,12 +809,12 @@ Dans chaque essai, à la fin : aucun nœud Python ne tient deux votes différent
 validateur Rust pour une même étape, aucun bloc ne porte de preuve de double vote, son
 dépôt est entier.
 
-**Les essais sont-ils assez durs ?** Onze règles de sûreté du nœud ont été retirées une par
-une (voter sur un réseau au numéro du mainnet, parler à une autre machine, voter avant
+**Les essais sont-ils assez durs ?** Douze règles du nœud ont été retirées ou abîmées une
+par une (voter sur un réseau au numéro du mainnet, parler à une autre machine, voter avant
 d'avoir rattrapé, voter sans lire son fichier, voter alors que le fichier va plus loin,
 signer dès le départ, garder un pair qui forge un vote, garder un pair qui donne un bloc
-sans certificat, ne rien faire suivre, ne donner aucun bloc, ne pas miner) : chaque fois un
-essai échoue.
+sans certificat, ne rien faire suivre, ne donner aucun bloc, ne pas miner, envoyer un vote
+à la signature abîmée) : chaque fois un essai échoue.
 
 **Une course de trois minutes** (à la main, hors de la suite) : deux validateurs Rust et
 deux Python, un bloc toutes les 50 ms, des transferts en continu. 2 462 blocs, proposés
