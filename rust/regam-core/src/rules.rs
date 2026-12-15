@@ -61,15 +61,16 @@ impl Rules {
     /// The rules of the network of this genesis.
     pub fn of(genesis_hash: &Hash) -> Self {
         if genesis_hash == &MAINNET_GENESIS {
-            // Block 205 201 opens epoch 114, block 300 601 opens epoch 167. Contracts,
-            // their receipts root, the version 2 puzzle and the tokens joined to a
-            // call are not scheduled.
+            // Block 205 201 opens epoch 114, block 300 601 opens epoch 167, block
+            // 523 801 opens epoch 291 (the version 2 puzzle and the random beacon,
+            // decided on 15 December 2026). Contracts, their receipts root and the
+            // tokens joined to a call are not scheduled.
             return Self {
                 mandate_lock: 205_201,
                 tokens: 300_601,
                 contracts: NEVER,
                 contract_receipts: NEVER,
-                polw2: NEVER,
+                polw2: 523_801,
                 call_tokens: NEVER,
                 create_fees: vec![(0, CREATE_FEE)],
                 recoveries: BTreeMap::new(), // nothing has ever stopped

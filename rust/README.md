@@ -136,8 +136,8 @@ changement du code Rust.
 
 C'était la preuve attendue de l'étape 4. Elle dit que Rust applique les mêmes règles que
 Python sur tout ce que le mainnet a vécu jusqu'ici ; elle ne dit rien de ce qu'il n'a pas
-encore vécu (les contrats, la version 2 du minage), que seules les chaînes d'essai
-couvrent. Un nœud Rust ne vote toujours pas : il lui manque le consensus (étape 5c), et
+encore vécu (les contrats, la version 2 du minage, qui commence au bloc 523 801), que
+seules les chaînes d'essai couvrent. Un nœud Rust ne vote toujours pas : il lui manque le consensus (étape 5c), et
 il commence par observer (étape 5a).
 
 **Le testnet RSVM de Paris, 13 décembre 2026.** Le même script, lancé sur la chaîne

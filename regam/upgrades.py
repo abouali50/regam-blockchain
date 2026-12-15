@@ -49,8 +49,9 @@ Rules:
                 hash onion (or a new anchor); the values of an epoch make the random
                 beacon that draws the next committee, in place of the hash of the
                 last block, which its proposer could grind. From this height a
-                ticket has the version 2 form only. Not scheduled on the mainnet:
-                to be tried on a test network first (13 December 2026).
+                ticket has the version 2 form only. On the mainnet: block 523 801,
+                decided on 15 December 2026 after the rehearsal of the switch
+                (tests/test_bascule_polw2.py, docs/MINAGE-V2.md).
 
   CALL_TOKENS   Native tokens joined to a contract call (docs/RSVM.md, « Jetons joints
                 à un appel »). The transaction CONTRACT_CALL_TOKEN exists from this
@@ -117,11 +118,17 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         # 167: all four validators must run this version before then. Decided by
         # Aziz Mernissi on 10 December 2026, after the replay of blocks 1 to 208 251.
         TOKENS: 300_601,
+        # Light mining, version 2: Equihash puzzle and random beacon (docs/MINAGE-V2.md).
+        # Block 523 801 opens epoch 291, on Friday 18 December 2026 at the pace of the
+        # chain. Decided by Aziz Mernissi on 15 December 2026, after the rehearsal of
+        # the switch (tests/test_bascule_polw2.py). The five validators and the public
+        # gateway must run this version before then, and at least four of the five: a
+        # validator that does not stops at block 523 800. The miners downloaded before
+        # this version stop at that block too and must be replaced by the new release.
+        POLW2: 523_801,
         # CONTRACTS (docs/RSVM.md) is deliberately absent: never on the mainnet
         # until the RSVM has run on a test network long enough and a height is
         # chosen here. CONTRACT_RECEIPTS (RSVM v0.1) is absent for the same reason.
-        # POLW2 (Equihash puzzle, random beacon) is absent too: a height is chosen
-        # here only after it has run on a test network.
         # CALL_TOKENS (tokens joined to a contract call) is absent: it has no meaning
         # without CONTRACTS, and follows the same path as it.
     },

@@ -3,7 +3,7 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin** : une pièce s'appelle un REGAM, les montants s'écrivent en **RGC**. Version 0.9.0, **post-quantique** — le code applique les
+**REGAM Coin** : une pièce s'appelle un REGAM, les montants s'écrivent en **RGC**. Version 0.9.2, **post-quantique** — le code applique les
 règles du [white paper v0.4](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
@@ -467,8 +467,8 @@ de l'ancienne règle.
    Le testnet utilise un puzzle plus léger (scrypt, 16 Mo, quelques secondes à résoudre) et
    limite à 8 les tickets par bloc, soit 14 400 par époque au plus. Le puzzle définitif est
    écrit (règle POLW2, [docs/MINAGE-V2.md](docs/MINAGE-V2.md)) : Equihash, environ une
-   seconde à résoudre et 23 microsecondes à vérifier, 64 tickets par bloc. Il n'est pas
-   programmé sur le mainnet : il doit d'abord tourner sur un réseau d'essai.
+   seconde à résoudre et 23 microsecondes à vérifier, 64 tickets par bloc. Sur le mainnet, il
+   s'applique à partir du bloc 523 801 (décision du 15 décembre 2026).
 4. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
    même famille de fonctions à mémoire intensive, sans dépendance de plus. Equihash
    (règle POLW2) n'utilise que BLAKE2b, comme le reste de la chaîne. Sous la même règle, le

@@ -8,7 +8,7 @@ Auteur : Aziz Mernissi
 import os
 import sys
 
-from regam.__main__ import MINER_KEY, PUBLIC_RPC, mineur
+from regam.__main__ import MINER_KEY, PUBLIC_RPC, essai_mineur, mineur
 
 
 def main() -> None:
@@ -22,6 +22,12 @@ def main() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError, OSError):
             pass
+    if os.environ.get("REGAM_MINEUR_ESSAI"):
+        # No network: this file makes a ticket of each form and checks it (the builds are
+        # tried this way before they are published). A failure ends with its reason and
+        # a failure code.
+        essai_mineur()
+        return
     rpc = os.environ.get("REGAM_RPC", PUBLIC_RPC)
     try:
         mineur(rpc, os.environ.get("REGAM_MINEUR_CLE", MINER_KEY),

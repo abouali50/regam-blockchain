@@ -1790,8 +1790,9 @@ def mineur(rpc: str, key_path: str, auto_deposit: bool = False, once: bool = Fal
     it), shows the address to receive REGAM on, offers to lock the deposit, then
     solves the puzzle of each epoch and sends the ticket, forever. A network
     failure is waited out, never fatal."""
+    from . import __version__
     path = os.path.expanduser(key_path)
-    print("REGAM — mineur léger (Proof of Light Work)")
+    print(f"REGAM — mineur léger (Proof of Light Work), version {__version__}")
     print(f"réseau : {rpc}\n")
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
@@ -1865,6 +1866,56 @@ def mineur(rpc: str, key_path: str, auto_deposit: bool = False, once: bool = Fal
             if once:
                 raise SystemExit("réseau injoignable")
         time.sleep(pause)
+
+
+def essai_mineur() -> None:
+    """What this miner can do on this computer, with no network and no key kept: it makes
+    a ticket of each form at the size of the mainnet (the first form, then the second one
+    of the rule POLW2, twice: the anchor of its hash onion, then the value revealed at the
+    next epoch), and each ticket is given to the rules a node applies (state.apply_tx).
+    Used on the files built for Windows, Mac and Linux before they are published."""
+    from . import __version__, beacon
+    from .state import State, apply_tx
+    from .transaction import TxError, ticket_len
+    from .upgrades import NEVER, POLW2
+    params = Params()
+    fee = params.base_fee * params.max_fee_multiplier
+    print(f"REGAM — essai du mineur, version {__version__} (aucun réseau, aucune clé gardée)", flush=True)
+
+    def state(kp: KeyPair, version: int, seed: bytes) -> State:
+        st = State(params)
+        st.activations = {POLW2: 0 if version == 2 else NEVER}
+        st.mut(kp.address).balance = 2 * params.min_deposit
+        st.total_supply += 2 * params.min_deposit
+        st.begin_block(1, seed)
+        apply_tx(st, stake(kp, params.min_deposit, 0, fee, params.chain_id), params.base_fee, 1)
+        return st
+
+    def mined(st: State, kp: KeyPair, version: int, epoch: int, seed: bytes, height: int, words: str) -> None:
+        started = time.perf_counter()
+        onion = beacon.read_onion(st.record(beacon.onion_key(kp.address)))
+        proof = polw.make_proof(params, version, seed, kp, epoch, onion)
+        took = time.perf_counter() - started
+        tx = ticket(kp, epoch, proof, st.get(kp.address).nonce, fee, params.chain_id)
+        if len(tx.payload) != ticket_len(params, version == 2):
+            raise SystemExit(f"ESSAI ÉCHOUÉ : {words} : le ticket n'a pas la bonne taille")
+        try:
+            apply_tx(st, tx, params.base_fee, height)
+        except TxError as e:
+            raise SystemExit(f"ESSAI ÉCHOUÉ : {words} : ticket refusé ({e})")
+        if st.get(kp.address).ticket_epoch != epoch:
+            raise SystemExit(f"ESSAI ÉCHOUÉ : {words} : le ticket n'a pas été compté")
+        print(f"{words} : résolu en {took:.1f} s, accepté", flush=True)
+
+    kp, seed = KeyPair.generate(), secrets.token_bytes(32)
+    mined(state(kp, 1, seed), kp, 1, 0, seed, 1, "ticket de la version 1 (scrypt)")
+    st = state(kp, 2, seed)
+    mined(st, kp, 2, 0, seed, 1, "ticket de la version 2 (Equihash), première fois")
+    st.end_block(kp.address, 0, 1)
+    seed, height = secrets.token_bytes(32), params.epoch_blocks + 1
+    st.begin_block(height, seed)
+    mined(st, kp, 2, 1, seed, height, "ticket de la version 2 (Equihash), époque suivante")
+    print("ESSAI RÉUSSI : ce mineur sait faire les deux formes de ticket")
 
 
 def show_status(rpc: str) -> None:
@@ -2115,6 +2166,8 @@ def main() -> None:
     mn.add_argument("--depot-auto", action="store_true",
                     help="bloque le dépôt minimum sans poser la question")
     mn.add_argument("--une-fois", action="store_true", help="une seule époque, puis s'arrête")
+    mn.add_argument("--essai", action="store_true",
+                    help="sans réseau : vérifie que ce mineur sait faire les deux formes de ticket")
     st = sub.add_parser("status", help="état d'un nœud")
     st.add_argument("--rpc", default=DEFAULT_RPC)
     bal = sub.add_parser("balance", help="solde d'une adresse")
@@ -2209,6 +2262,9 @@ def main() -> None:
         gateway(args.source, args.home, args.p2p_port, args.rpc_port)
     elif args.cmd == "mineur":
         try:
+            if args.essai:
+                essai_mineur()
+                return
             mineur(args.rpc, args.key, args.depot_auto, args.une_fois)
         except KeyboardInterrupt:
             print("\nmineur arrêté")
