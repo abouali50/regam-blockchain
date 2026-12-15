@@ -38,6 +38,11 @@
 //!                             ceux d'un nœud Python lancé par `regam node` sur ce réseau
 //!   --minage non              ne pas miner le ticket de chaque époque
 //!   --blocs <n>               s'arrêter après n blocs rendus finals par ce nœud
+//!   --mesure <fichier>        noter, bloc après bloc, où passent les votes de ce nœud : quand
+//!                             arrivent la proposition et les votes des autres, quand partent
+//!                             les siens, le temps passé sur le disque, les attentes entre
+//!                             ses fils (étape 6 ; lu par deploy/lire-mesure-rust.py). Ne
+//!                             change rien à ce que fait le nœud
 //!   --duree <secondes>        s'arrêter après cette durée (défaut : 60)
 //!   --regles, --api, --tx     comme pour `observe`
 //!
@@ -213,7 +218,7 @@ fn node_key(folder: &str) -> Result<x25519_dalek::StaticSecret, String> {
 fn valide(args: &[String]) -> Result<(), String> {
     let genesis = Genesis::from_json(&std::fs::read_to_string(&args[0]).map_err(|e| format!("{} : {e}", args[0]))?)?;
     let (mut peers, mut key_file, mut folder, mut listen, mut rules, mut timing) = (Vec::new(), None, None, None, None, None);
-    let (mut mine, mut want, mut duration, mut api, mut accept_tx) = (true, None, 60u64, None, false);
+    let (mut mine, mut want, mut duration, mut api, mut accept_tx, mut measure) = (true, None, 60u64, None, false, None);
     let mut rest = args[1..].iter();
     while let Some(option) = rest.next() {
         let value = rest.next().ok_or(format!("{option} attend une valeur"))?;
@@ -249,6 +254,7 @@ fn valide(args: &[String]) -> Result<(), String> {
             "--duree" => duration = value.parse().map_err(|_| "--duree attend des secondes")?,
             "--api" => api = Some(std::net::TcpListener::bind(value).map_err(|e| format!("API sur {value} : {e}"))?),
             "--tx" => accept_tx = value == "oui",
+            "--mesure" => measure = Some(value.clone()),
             other => return Err(format!("option inconnue : {other}")),
         }
     }
@@ -285,7 +291,10 @@ fn valide(args: &[String]) -> Result<(), String> {
         println!("{line}");
         let _ = std::io::stdout().flush();
     });
-    let mut node = Service::start(Options { genesis, rules, validator, node_key, peers, listener: listen, timing, mine }, log)?;
+    if let Some(path) = &measure {
+        println!("mesure {path}");
+    }
+    let mut node = Service::start(Options { genesis, rules, validator, node_key, peers, listener: listen, timing, mine, measure }, log)?;
     {
         let ledger = node.ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         println!("genese {}", hex(&ledger.chain.genesis_hash));
@@ -379,7 +388,7 @@ fn main() {
                 "usage : regam-noeud observe <genesis.json> <hôte:port> [--reprise f] [--pair clé] \
                  [--regles f] [--blocs n] [--duree s] [--api hôte:port] [--tx oui]\n\
                  \x20       regam-noeud valide <genesis.json> --pair <hôte:port> [--pair …] [--cle f --dossier d] \
-                 [--ecoute hôte:port] [--delais a,b,c,d,e] [--minage non] [--blocs n] [--duree s]"
+                 [--ecoute hôte:port] [--delais a,b,c,d,e] [--minage non] [--blocs n] [--duree s] [--mesure f]"
             );
             std::process::exit(2);
         }

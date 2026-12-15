@@ -54,7 +54,7 @@ def test_the_script_seats_a_rust_validator_on_a_test_network(tmp_path):
     assert made.returncode == 0, made.stdout + made.stderr
     env = dict(os.environ, RSVM_SANS_ROOT="1", RSVM_DATA=str(data), REGAM_VALIDATEUR_RUST=str(home),
                REGAM_RUST_DIR=str(tool), REGAM_VALIDATEUR_LOG=str(tmp_path / "journal.log"),
-               REGAM_CARGO=cargo, REGAM_DUREE="600", REGAM_DEPOT="2000")
+               REGAM_CARGO=cargo, REGAM_DUREE="600", REGAM_DEPOT="2000", REGAM_MESURE="1")
     nodes = [subprocess.Popen([sys.executable, "-m", "regam", "node", "--home", str(data / f"node{i}")], cwd=ROOT,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for i in range(1, 5)]
     try:
@@ -80,6 +80,10 @@ def test_the_script_seats_a_rust_validator_on_a_test_network(tmp_path):
             assert code == 0 and "ÉCHEC" not in out and time.time() < end, out
             time.sleep(3)
         assert "siège au comité : OUI (2 voix)" in out and "5 validateurs" in out, out
+        # REGAM_MESURE=1 : the node notes where its votes go, and « etat » gives the summary
+        assert f"mesure {home / 'mesure.tsv'}" in (tmp_path / "journal.log").read_text()
+        assert f"Ou passent ses votes (deploy/lire-mesure-rust.py, fichier {home / 'mesure.tsv'})" in out, out
+        assert "\nmesure : " in out and "quand son engagement part, engagements des autres déjà reçus : " in out, out
         assert "dépôt : 2000 RGC d'essai ; entier" in out and "preuve de double vote contre lui : aucune" in out, out
 
         # stopped while it sits: the deposit backs its votes and stays; once the seat is left it goes
@@ -118,6 +122,26 @@ def test_the_script_keeps_away_from_the_mainnet(variable, folder, word):
     folder of another node."""
     code, out = said(dict(os.environ, RSVM_SANS_ROOT="1", **{variable: folder}))
     assert code == 1 and "ERREUR" in out and word in out, out
+
+
+def test_another_trial_folder_has_its_own_journal(tmp_path):
+    """A second trial is given another folder: it has its own journal too, so that what
+    « etat » says of one trial is never read in the journal of the other."""
+    data, home = tmp_path / "rsvm", tmp_path / "rsvm-rust2"
+    made = subprocess.run([sys.executable, "-m", "regam", "init", "--dir", str(data), "--validators", "4",
+                           "--host", "127.0.0.1", "--base-port", "39970"], cwd=ROOT, capture_output=True, text=True)
+    assert made.returncode == 0, made.stdout + made.stderr
+    home.mkdir()
+    (home / "key.json").write_text(json.dumps({"address": "rgm1essai"}))
+    env = dict(os.environ, RSVM_SANS_ROOT="1", RSVM_DATA=str(data), REGAM_VALIDATEUR_RUST=str(home))
+    env.pop("REGAM_VALIDATEUR_LOG", None)
+    code, out = said(env, "etat")                  # (no node answers here: only the first lines are read)
+    assert "ARRETE (journal : /var/log/regam-validateur-rsvm-rust2.log)" in out, out
+    code, out = said(dict(env, REGAM_VALIDATEUR_LOG=str(tmp_path / "ailleurs.log")), "etat")
+    assert f"ARRETE (journal : {tmp_path / 'ailleurs.log'})" in out, out
+    # nothing was written by « etat », and no measurement is shown where there is none
+    assert sorted(p.name for p in home.iterdir()) == ["key.json"] and "Ou passent ses votes" not in out
+    assert not os.path.exists("/var/log/regam-validateur-rsvm-rust2.log")
 
 
 def test_the_script_refuses_a_test_chain_with_the_number_of_a_real_network(tmp_path):

@@ -25,14 +25,14 @@
 use crate::ledger::Ledger;
 use crate::observer::{get_blocks_payload, hello_payload, read_blocks, SYNC_BATCH};
 use crate::wire::*;
-use regam_core::block::{proposal_hash, Proposal, Vote};
+use regam_core::block::{proposal_hash, Block, Commit, Proposal, Vote, PRECOMMIT, PREVOTE};
 use regam_core::chain::Chain;
 use regam_core::codec::{Reader, Writer};
 use regam_core::crypto::{self, Address, Hash, KeyPair};
 use regam_core::driver::{Driver, Node, Out, Timing};
 use regam_core::genesis::Genesis;
 use regam_core::rules::{reserved_number, Rules, NETWORK_NUMBERS};
-use regam_core::validator::{signed_up_to, Validator};
+use regam_core::validator::{signed_up_to, Validator, DISK_NANOS};
 use regam_core::{beacon, exec, polw, Transaction};
 use std::collections::HashSet;
 use std::net::{TcpListener, TcpStream};
@@ -74,7 +74,14 @@ struct Shared {
     next_id: AtomicU64,
     inbound: AtomicUsize,
     stop: AtomicBool,
+    /// Proposals and votes sent since the last block: the longest and the sum of the
+    /// times they waited between the node and the wire (microseconds), and their count.
+    /// Only read by `--mesure`.
+    out_wait: [AtomicU64; 3],
 }
+
+/// What waits to be sent to a peer: the message, and when the node handed it over.
+type Outgoing = (u8, Arc<Vec<u8>>, Instant);
 
 /// What the puzzle of an epoch asks of this miner.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -86,15 +93,16 @@ struct Job {
 }
 
 enum Event {
-    Up { id: u64, remote: [u8; 32], height: u64, out: SyncSender<(u8, Arc<Vec<u8>>)>, hang_up: TcpStream, label: String },
-    Frame { id: u64, mtype: u8, payload: Vec<u8> },
+    Up { id: u64, remote: [u8; 32], height: u64, out: SyncSender<Outgoing>, hang_up: TcpStream, label: String },
+    /// `at`: when the thread that listens had the whole message.
+    Frame { id: u64, mtype: u8, payload: Vec<u8>, at: Instant },
     Down { id: u64, why: String },
     Mined { job: Job, proof: Option<Vec<u8>> },
 }
 
 /// One connection, from the handshake on: HELLO both ways, then everything the
 /// peer says goes to the node, until one side hangs up.
-fn session(mut link: Link, label: String, shared: &Shared, events: &SyncSender<Event>) {
+fn session(mut link: Link, label: String, shared: &Arc<Shared>, events: &SyncSender<Event>) {
     let hello = hello_payload(shared.chain_id, &shared.genesis_hash, shared.height.load(Ordering::Relaxed));
     if link.send(MSG_HELLO, &hello).is_err() {
         return;
@@ -107,12 +115,19 @@ fn session(mut link: Link, label: String, shared: &Shared, events: &SyncSender<E
     }
     let Ok((mut listening, mut sending)) = link.split() else { return };
     let Ok(hang_up) = listening.hang_up() else { return };
-    let (out, waiting) = sync_channel::<(u8, Arc<Vec<u8>>)>(OUT_QUEUE);
+    let (out, waiting) = sync_channel::<Outgoing>(OUT_QUEUE);
     let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+    let counted = shared.clone();
     std::thread::spawn(move || {
-        for (mtype, payload) in waiting {
+        for (mtype, payload, handed) in waiting {
             if sending.send(mtype, &payload).is_err() {
                 break;
+            }
+            if mtype == MSG_VOTE || mtype == MSG_PROPOSAL {
+                let waited = handed.elapsed().as_micros() as u64;
+                counted.out_wait[0].fetch_max(waited, Ordering::Relaxed);
+                counted.out_wait[1].fetch_add(waited, Ordering::Relaxed);
+                counted.out_wait[2].fetch_add(1, Ordering::Relaxed);
             }
         }
         sending.close();
@@ -123,7 +138,7 @@ fn session(mut link: Link, label: String, shared: &Shared, events: &SyncSender<E
     let why = loop {
         match listening.poll(Duration::from_secs(1)) {
             Ok(Some((mtype, payload))) => {
-                if events.send(Event::Frame { id, mtype, payload }).is_err() {
+                if events.send(Event::Frame { id, mtype, payload, at: Instant::now() }).is_err() {
                     return;
                 }
             }
@@ -143,7 +158,7 @@ struct Conn {
     remote: [u8; 32],
     /// The height the peer last announced.
     height: u64,
-    out: SyncSender<(u8, Arc<Vec<u8>>)>,
+    out: SyncSender<Outgoing>,
     hang_up: TcpStream,
     label: String,
 }
@@ -167,6 +182,64 @@ pub struct Options {
     pub timing: Option<Timing>,
     /// Mine the ticket of each epoch (a validator keeps its seat with it).
     pub mine: bool,
+    /// A file where to note, block after block, where the votes of this node spend
+    /// their time. It changes nothing to what the node does.
+    pub measure: Option<String>,
+}
+
+/// What `--mesure` notes of the block in progress: when the proposal came, when the
+/// votes of the others came, when the votes of this node left, and what waited where.
+#[derive(Default)]
+struct Probe {
+    height: u64,
+    /// The proposal: when the thread that listens had it, or when this node sent its own.
+    start: Option<Instant>,
+    mine: bool,
+    /// This node's vote, then its commitment: when it was handed to the threads that
+    /// send, the time spent on disk since the block started, and how many of the same
+    /// votes of the others were already here.
+    sent: [Option<(Instant, u64, usize)>; 2],
+    /// What its commitment waited for last: its own vote leaving, or the last vote of
+    /// the others it had (when that one was read, and how long it then waited for this loop).
+    trigger: Option<(Instant, u64)>,
+    /// The first copy of each vote of the others: kind, validator, when it was read,
+    /// and how long it then waited for this loop (microseconds).
+    heard: Vec<(u8, Address, Instant, u64)>,
+    /// Proposals and votes of this block: the longest and the sum of the times between
+    /// the thread that listens and this loop (microseconds), and their count.
+    in_wait: [u64; 3],
+    /// That time for the message being handled, and for the proposal of this block.
+    picked: u64,
+    proposal_wait: Option<u64>,
+    disk: u64,
+}
+
+impl Probe {
+    fn at(height: u64) -> Self {
+        Self { height, disk: DISK_NANOS.load(Ordering::Relaxed), ..Self::default() }
+    }
+}
+
+/// One line of the file of `--mesure`, times in microseconds since the proposal.
+pub const MEASURE_COLUMNS: &str = "bloc\ttour\tpropose\tproposition_attente\tvote\tvote_disque\tvotes_recus_avant\tengagement_declencheur\tengagement_attente\tengagement\tengagement_disque\tengagements_recus_avant\tfinal\tattente_reception_max\tattente_reception_somme\tattente_reception_nombre\tattente_envoi_max\tattente_envoi_somme\tattente_envoi_nombre\tvotes_recus\tengagements_recus";
+
+/// What the commitment of this node waited for last, with the time it then waited
+/// for the loop: its own vote leaving (`own`, no wait), or the last vote of the
+/// others the node had taken, whichever came later. Commitments heard do not count.
+fn waited_for(own: Option<Instant>, heard: &[(u8, Address, Instant, u64)]) -> Option<(Instant, u64)> {
+    let own = own.map(|at| (at, 0));
+    let last = heard.iter().rev().find(|(kind, ..)| *kind == PREVOTE).map(|(_, _, at, waited)| (*at, *waited));
+    match (own, last) {
+        (Some(own), Some(last)) => Some(if last.0 > own.0 { last } else { own }),
+        (own, last) => own.or(last),
+    }
+}
+
+fn since(start: Instant, t: Instant) -> i64 {
+    match t.checked_duration_since(start) {
+        Some(d) => d.as_micros() as i64,
+        None => -(start.duration_since(t).as_micros() as i64),
+    }
 }
 
 /// What the node did, for whoever watches.
@@ -220,6 +293,8 @@ pub struct Service {
     solution: Option<(Job, Vec<u8>)>,
     signing_blocked: bool,
     pub counts: Counts,
+    measure: Option<std::fs::File>,
+    probe: Probe,
     log: Box<dyn FnMut(String)>,
 }
 
@@ -256,7 +331,20 @@ impl Service {
             next_id: AtomicU64::new(1),
             inbound: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
+            out_wait: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
         });
+        let measure = match &options.measure {
+            Some(path) => {
+                use std::io::Write as _;
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{path} : {e}"))?;
+                if file.metadata().map(|m| m.len() == 0).unwrap_or(false) {
+                    writeln!(file, "{MEASURE_COLUMNS}").map_err(|e| format!("{path} : {e}"))?;
+                }
+                Some(file)
+            }
+            None => None,
+        };
+        let first = chain.height() + 1;
         let (to_events, events) = sync_channel(EVENTS);
         // until it has caught up, the node follows: no key, no signing file
         let me = Validator::with_signer(None, None, &chain)?;
@@ -321,6 +409,8 @@ impl Service {
             solution: None,
             signing_blocked: false,
             counts: Counts::default(),
+            measure,
+            probe: Probe::at(first),
             log,
         })
     }
@@ -404,11 +494,17 @@ impl Service {
                     (self.log)(format!("pair {} perdu : {why}", conn.label));
                 }
             }
-            Event::Frame { id, mtype, payload } => {
+            Event::Frame { id, mtype, payload, at } => {
                 if !self.conns.iter().any(|c| c.id == id) {
                     return Ok(()); // from a peer already dropped
                 }
-                match self.dispatch(ledger, id, mtype, &payload, now) {
+                if self.measure.is_some() && (mtype == MSG_VOTE || mtype == MSG_PROPOSAL) {
+                    let waited = at.elapsed().as_micros() as u64;
+                    let w = &mut self.probe.in_wait;
+                    *w = [w[0].max(waited), w[1] + waited, w[2] + 1];
+                    self.probe.picked = waited;
+                }
+                match self.dispatch(ledger, id, mtype, &payload, now, at) {
                     Ok(()) => {}
                     Err(Fault::Stop(why)) => return Err(why),
                     // An honest node sends only what it verified: this peer is cut off.
@@ -448,7 +544,7 @@ impl Service {
 
     fn send_to(&mut self, id: u64, mtype: u8, payload: Vec<u8>) {
         let full = match self.conns.iter().find(|c| c.id == id) {
-            Some(conn) => matches!(conn.out.try_send((mtype, Arc::new(payload))), Err(TrySendError::Full(_))),
+            Some(conn) => matches!(conn.out.try_send((mtype, Arc::new(payload), Instant::now())), Err(TrySendError::Full(_))),
             None => false,
         };
         if full {
@@ -459,14 +555,14 @@ impl Service {
     /// To every peer, once each, but the one the message came from.
     fn broadcast(&mut self, mtype: u8, payload: Vec<u8>, except: Option<u64>) {
         let skip = except.and_then(|id| self.conns.iter().find(|c| c.id == id)).map(|c| c.remote);
-        let payload = Arc::new(payload);
+        let (payload, handed) = (Arc::new(payload), Instant::now());
         let (mut told, mut full) = (Vec::new(), Vec::new());
         for conn in &self.conns {
             if Some(conn.remote) == skip || told.contains(&conn.remote) {
                 continue;
             }
             told.push(conn.remote);
-            if let Err(TrySendError::Full(_)) = conn.out.try_send((mtype, payload.clone())) {
+            if let Err(TrySendError::Full(_)) = conn.out.try_send((mtype, payload.clone(), handed)) {
                 full.push(conn.id);
             }
         }
@@ -488,13 +584,20 @@ impl Service {
                     self.counts.proposals += fresh as u64;
                     self.mark(message_key(MSG_PROPOSAL, &raw));
                     self.broadcast(MSG_PROPOSAL, raw, None);
+                    if fresh && self.measure.is_some() && self.probe.start.is_none() {
+                        (self.probe.start, self.probe.mine) = (Some(Instant::now()), true);
+                    }
                 }
                 Out::Vote(raw) => {
                     self.counts.votes += fresh as u64;
                     self.mark(message_key(MSG_VOTE, &raw));
+                    if fresh && self.measure.is_some() {
+                        self.note_sent(&raw);
+                    }
                     self.broadcast(MSG_VOTE, raw, None);
                 }
                 Out::Final(block, commit) => {
+                    self.note_final(&block, &commit);
                     let (mine, peers) = (self.address == Some(block.header.proposer), self.peers());
                     self.counts.finals += 1;
                     self.counts.mine += mine as u64;
@@ -516,8 +619,75 @@ impl Service {
         }
     }
 
+    // ------------------------------------------------------------------ measure
+    /// A vote of this node is about to leave: when, after how long on disk, and how
+    /// many of the same votes of the others were already here.
+    fn note_sent(&mut self, raw: &[u8]) {
+        let Ok(vote) = Vote::read(&mut Reader::new(raw)) else { return };
+        let slot = match vote.kind {
+            PREVOTE => 0,
+            PRECOMMIT => 1,
+            _ => return,
+        };
+        let probe = &mut self.probe;
+        if vote.height != probe.height || probe.sent[slot].is_some() {
+            return;
+        }
+        let disk = DISK_NANOS.load(Ordering::Relaxed).saturating_sub(probe.disk) / 1000;
+        let here = probe.heard.iter().filter(|(kind, ..)| *kind == vote.kind).count();
+        if slot == 1 {
+            probe.trigger = waited_for(probe.sent[0].map(|(at, _, _)| at), &probe.heard);
+        }
+        probe.sent[slot] = Some((Instant::now(), disk, here));
+    }
+
+    /// A block is final: one line for it in the file of `--mesure`, and the next block
+    /// starts. A block of which nothing was noted (final before this node saw its
+    /// proposal) has its line too, with empty times.
+    fn note_final(&mut self, block: &Block, commit: &Commit) {
+        let Some(file) = self.measure.as_mut() else { return };
+        let mut probe = std::mem::replace(&mut self.probe, Probe::at(block.header.height + 1));
+        let out_wait = [0, 1, 2].map(|i| self.shared.out_wait[i].swap(0, Ordering::Relaxed));
+        if probe.height != block.header.height {
+            probe = Probe::default(); // what was noted of another block says nothing of this one
+        }
+        let start = probe.start;
+        let when = |at: Instant| start.map_or(String::new(), |s| since(s, at).to_string());
+        let cell = |sent: Option<(Instant, u64, usize)>, before: u64| match sent {
+            Some((at, disk, here)) => format!("{}\t{}\t{}", when(at), disk.saturating_sub(before), here),
+            None => "\t\t".into(),
+        };
+        let heard = |kind: u8| {
+            let Some(start) = start else { return String::new() };
+            let mut times: Vec<i64> = probe.heard.iter().filter(|(k, ..)| *k == kind).map(|(_, _, at, _)| since(start, *at)).collect();
+            times.sort_unstable();
+            times.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(",")
+        };
+        let line = format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            block.header.height,
+            commit.round,
+            probe.mine as u8,
+            probe.proposal_wait.map_or(String::new(), |w| w.to_string()),
+            cell(probe.sent[0], 0),
+            probe.trigger.map_or("\t".to_string(), |(at, waited)| format!("{}\t{}", when(at), waited)),
+            cell(probe.sent[1], probe.sent[0].map_or(0, |(_, disk, _)| disk)),
+            when(Instant::now()),
+            probe.in_wait[0],
+            probe.in_wait[1],
+            probe.in_wait[2],
+            out_wait[0],
+            out_wait[1],
+            out_wait[2],
+            heard(PREVOTE),
+            heard(PRECOMMIT),
+        );
+        use std::io::Write as _;
+        let _ = file.write_all(line.as_bytes());
+    }
+
     // ----------------------------------------------------------------- messages
-    fn dispatch(&mut self, ledger: &mut Ledger, id: u64, mtype: u8, payload: &[u8], now: f64) -> Result<(), Fault> {
+    fn dispatch(&mut self, ledger: &mut Ledger, id: u64, mtype: u8, payload: &[u8], now: f64, at: Instant) -> Result<(), Fault> {
         match mtype {
             MSG_TX | MSG_PROPOSAL | MSG_VOTE => {
                 let key = message_key(mtype, payload);
@@ -541,6 +711,13 @@ impl Service {
                     if forged_vote(&ledger.chain, &vote) {
                         return peer_fault("signature de vote fausse");
                     }
+                    if self.measure.is_some()
+                        && vote.height == self.probe.height
+                        && Some(vote.validator) != self.address
+                        && !self.probe.heard.iter().any(|(kind, who, ..)| *kind == vote.kind && *who == vote.validator)
+                    {
+                        self.probe.heard.push((vote.kind, vote.validator, at, self.probe.picked));
+                    }
                     let pass_on = self.driver.on_vote(node!(self, ledger, now), vote);
                     self.flush(ledger, true);
                     if !pass_on {
@@ -550,6 +727,9 @@ impl Service {
                     let Ok(proposal) = Proposal::decode(payload) else { return peer_fault("proposition illisible") };
                     if forged_proposal(&ledger.chain, &proposal) {
                         return peer_fault("signature de proposition fausse");
+                    }
+                    if self.measure.is_some() && proposal.height == self.probe.height && self.probe.start.is_none() {
+                        (self.probe.start, self.probe.proposal_wait) = (Some(at), Some(self.probe.picked));
                     }
                     let pass_on = self.driver.on_proposal(node!(self, ledger, now), proposal);
                     self.flush(ledger, true);
@@ -621,6 +801,7 @@ impl Service {
             }
         }
         if applied > 0 {
+            self.probe = Probe::at(ledger.chain.height() + 1);
             self.counts.caught_up += applied;
             self.shared.height.store(ledger.chain.height(), Ordering::Relaxed);
             self.broadcast_status(ledger);
@@ -684,6 +865,7 @@ impl Service {
         }
         self.me = Validator::with_signer(Some(Box::new(KeyPair::from_seed(seed))), Some(path.clone()), &ledger.chain)?;
         self.voting = true;
+        self.probe = Probe::at(height + 1);
         // the block in progress starts again, with a validator that can sign
         self.driver.stop();
         self.driver.start(node!(self, ledger, now));
@@ -807,4 +989,36 @@ fn forged_proposal(chain: &Chain, p: &Proposal) -> bool {
     }
     let digest = proposal_hash(chain.params.chain_id, p.height, p.round, &p.block.hash(), p.pol_round);
     !crypto::verify(public, &digest, &p.signature)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `--mesure` : what a commitment waited for last, and the times before the proposal.
+    #[test]
+    fn what_a_commitment_waited_for() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let (a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        // nothing heard, nothing sent: nothing to say
+        assert_eq!(waited_for(None, &[]), None);
+        // its own vote alone: it waited for nothing else
+        assert_eq!(waited_for(Some(at(5)), &[]), Some((at(5), 0)));
+        // the votes of the others came after its own: the last one taken, with its wait
+        let heard = [(PREVOTE, a, at(6), 40), (PREVOTE, b, at(8), 70), (PRECOMMIT, a, at(9), 90)];
+        assert_eq!(waited_for(Some(at(5)), &heard), Some((at(8), 70)));
+        // ... also when it was read before one taken earlier (two threads listen): the last taken counts
+        let heard = [(PREVOTE, a, at(8), 40), (PREVOTE, b, at(7), 70)];
+        assert_eq!(waited_for(Some(at(5)), &heard), Some((at(7), 70)));
+        // the votes of the others were all read before its own left: its own vote, no wait
+        let heard = [(PREVOTE, a, at(2), 40), (PREVOTE, b, at(3), 70), (PREVOTE, c, at(4), 10)];
+        assert_eq!(waited_for(Some(at(5)), &heard), Some((at(5), 0)));
+        // no vote of its own (it follows): the last vote of the others
+        assert_eq!(waited_for(None, &heard), Some((at(4), 10)));
+        // commitments heard are not votes
+        assert_eq!(waited_for(None, &[(PRECOMMIT, a, at(2), 40)]), None);
+        assert_eq!(since(at(3), at(5)), 2_000);
+        assert_eq!(since(at(5), at(3)), -2_000);
+    }
 }

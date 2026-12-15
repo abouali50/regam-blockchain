@@ -18,7 +18,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
 | 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** ; les deux API comparées sur le testnet de Paris et sur le mainnet (13 décembre 2026) |
 | 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`). Deuxième temps : les tours et leurs délais (`regam-core/src/driver.rs`), puis le nœud qui vote (`regam-noeud/src/service.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature ; tout ce qui arrive au pilote des tours d'un nœud Python, rejoué par Rust aux mêmes instants : mêmes votes et propositions émis, mêmes délais armés, même état ; un validateur Rust et des validateurs Python en direct sur un réseau local : blocs proposés par Rust rendus finals par Python, votes de Rust dans les certificats, arrêt brutal et retour sans double vote | premier temps **fait** ; deuxième temps **fait** : les tours dans la bibliothèque, puis un nœud Rust qui vote avec des validateurs Python **sur un réseau local seulement** ; troisième temps, le testnet : **fait**. Écrit et répété sur une machine (`deploy/valider-rust-testnet.sh`), puis essayé sur le testnet du serveur de Paris le 15 décembre 2026 : trois heures au comité, 1 132 blocs proposés et rendus finals par les validateurs Python, aucun double vote. Le mainnet n'a pas été touché |
-| 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
+| 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | commencée : l'outil qui mesure où passent les votes du nœud Rust est écrit (plus bas). Le second essai sur le testnet, la correction du retard et le validateur installé comme un service restent à faire |
 
 L'étape 4c est prouvée sur tout le mainnet. Aucun nœud Rust ne vote pour autant : celui de
 l'étape 5a observe, il n'a ni clé de validateur ni portefeuille. Le vote n'arrive qu'à
@@ -43,6 +43,7 @@ python3 rust/vecteurs_tours.py           # refaire les tours du consensus et leu
 python3 -m pytest tests/test_rust.py     # vecteurs neufs + signature Rust vérifiée par Python
 python3 -m pytest tests/test_rust_reseau.py   # le nœud Rust en direct avec des nœuds Python
 python3 -m pytest tests/test_rust_validateur.py   # un validateur Rust avec des validateurs Python
+python3 -m pytest tests/test_rust_mesure.py   # où passent les votes d'un validateur Rust (étape 6)
 ```
 
 ### Les règles
@@ -1163,3 +1164,152 @@ service Rust n'appelle plus `retry`, les deux variantes échouent : la chaîne n
 - **La proposition perdue reste perdue** pour son tour.
 - Si la base de blocs elle-même ne peut plus s'écrire, le nœud ne suit plus la chaîne :
   ce n'est pas ce défaut, et ce n'est pas corrigé ici.
+
+## Étape 6, première partie : mesurer où passent les votes du nœud Rust
+
+L'essai du 15 décembre a laissé une question. Sur le serveur de Paris, la voix du nœud
+Rust n'était que dans un tiers des certificats, contre neuf sur dix pour un validateur
+Python : son engagement arrivait le plus souvent après les quatre autres. Avant
+d'installer un validateur Rust comme un service, il faut savoir pourquoi.
+
+Cette partie n'apporte que l'outil de mesure. Elle ne corrige rien, ne change rien à ce
+que fait le nœud, et ne touche à aucun serveur.
+
+### Ce qui est écrit
+
+**Une option du nœud : `regam-noeud valide --mesure <fichier>`.** Le nœud ajoute au
+fichier une ligne par bloc qu'il rend final, en 21 colonnes séparées par des tabulations.
+Les temps sont en microsecondes, comptés depuis la proposition du bloc : son arrivée chez
+ce nœud, ou son départ quand c'est lui qui propose.
+
+| Colonnes | Ce qu'elles disent |
+| --- | --- |
+| `bloc`, `tour`, `propose` | le bloc, le tour où il est devenu final, et s'il était proposé par ce nœud |
+| `proposition_attente` | le temps que la proposition a attendu entre le fil qui écoute et la boucle du nœud |
+| `vote`, `vote_disque`, `votes_recus_avant` | quand son vote part, le temps passé sur le disque avant, et combien de votes des autres étaient déjà reçus |
+| `engagement_declencheur`, `engagement_attente` | ce que son engagement attendait en dernier, son propre vote ou le dernier vote des autres qu'il lui fallait : quand il l'a eu, et le temps que ce vote a attendu avant la boucle |
+| `engagement`, `engagement_disque`, `engagements_recus_avant` | quand son engagement part, le temps passé sur le disque depuis son vote, et combien d'engagements des autres étaient déjà reçus |
+| `final` | quand le bloc est final chez lui |
+| `attente_reception_max`, `_somme`, `_nombre` | pour les propositions et les votes reçus pendant ce bloc : l'attente entre le fil qui écoute et la boucle |
+| `attente_envoi_max`, `_somme`, `_nombre` | pour ceux qu'il envoie : l'attente entre la boucle et le fil qui envoie, écriture sur le réseau comprise |
+| `votes_recus`, `engagements_recus` | l'arrivée du premier exemplaire du vote, puis de l'engagement, de chaque autre validateur |
+
+Un bloc où ce nœud n'a pas voté (il suit sans clé, ou il ne vote pas encore) a sa ligne,
+avec des cases vides. Un second lancement continue dans le même fichier.
+
+Sans l'option, rien n'est noté. Avec elle, le nœud lit l'horloge à quelques endroits et
+ajoute une ligne par bloc, sans attendre le disque : il vote, propose et signe comme
+avant. Les essais en direct le vérifient : même chaîne que les validateurs Python, aucune
+faute relevée.
+
+**Un outil qui lit ce fichier : `deploy/lire-mesure-rust.py`.** Il ne touche à aucun
+nœud. Il dit en quelques lignes : combien de votes des autres étaient là quand ceux du
+nœud partent ; le temps entre la proposition et son vote, partagé en trois (l'attente
+avant la boucle, le calcul, le disque) ; le temps entre le dernier vote qu'il attendait
+et son engagement, partagé de la même façon ; à côté, l'arrivée des engagements des
+autres, comptée depuis ce même instant ; l'arrivée des votes des autres, du premier au
+dernier ; les attentes entre les fils. Les blocs devenus finals après le premier tour et
+ceux où le nœud n'a pas donné ses deux votes sont comptés à part.
+
+**Le script d'essai** (`deploy/valider-rust-testnet.sh`) : `REGAM_MESURE=1` devant la
+commande allume la mesure, dans `mesure.tsv`, dans le dossier de l'essai ; `etat` en donne
+le résumé. Un autre dossier d'essai (`REGAM_VALIDATEUR_RUST=...`) a maintenant son propre
+journal : ce que `etat` dit d'un essai ne se lit plus dans le journal d'un autre.
+
+### Ce qui le prouve
+
+`tests/test_rust_mesure.py`, dix essais, et un essai dans le code Rust :
+
+- **L'outil, sur un fichier écrit à la main**, dont la réponse est calculée à la main,
+  ligne pour ligne. Les lignes coupées par un arrêt et celles qui ne se lisent pas sont
+  sautées ; `--depuis` et `--jusqu-a` gardent les blocs demandés ; ce qu'il ne comprend
+  pas est refusé.
+- **Trois validateurs Python et un validateur Rust qui mesure**, lancé deux fois : autant
+  de lignes que de blocs rendus finals par le nœud ; les colonnes que l'outil attend,
+  écrites une seule fois ; les blocs qu'il a proposés marqués, et seulement ceux-là ; son
+  vote avant son engagement, son engagement avant le bloc final ; le temps de disque de
+  l'engagement tient entre ses deux votes ; les votes comptés « déjà reçus » avaient tous
+  été lus avant ; deux votes des autres lus avant son engagement, deux engagements lus
+  avant le bloc final ; ce que son engagement attendait en dernier est son propre vote ou
+  un vote des autres qu'il a noté. Et à la fin : la même chaîne que les validateurs
+  Python, sa voix dans les certificats, aucun double vote, aucune faute.
+- **Un validateur absent sur quatre** : les blocs dont il devait être le proposeur
+  deviennent finals à un tour suivant, et la ligne porte ce tour, le même que dans le
+  certificat gardé par un validateur Python. Un nœud Rust sans clé, à côté, note chaque
+  bloc sans aucun vote à lui.
+- **Sans l'option**, aucun fichier. Un fichier impossible à écrire arrête le nœud avant
+  toute signature.
+- **Dans le code Rust** (`service::tests`) : ce que l'engagement attendait en dernier,
+  cas par cas, avec des heures écrites à la main.
+
+Quatorze fautes mises à la main dans le code de la mesure (une colonne échangée, un
+fichier vidé au second lancement, des votes comptés deux fois, une heure fausse, le
+premier vote pris pour le dernier...) : huit arrêtées par les premiers essais, les six
+autres par les essais ajoutés pour elles.
+L'essai du script (`tests/test_rust_testnet.py`) tourne maintenant avec `REGAM_MESURE=1`
+et vérifie que `etat` donne le résumé.
+
+### Sur une machine de travail
+
+Même montage que sur le serveur : quatre validateurs Python lancés par `regam node`, le
+validateur Rust installé par le script, des blocs d'une seconde, 156 blocs où il a voté. La
+voix du nœud Rust est dans 92 à 93 % des certificats, comme aux essais précédents sur
+cette machine. Ce que dit la mesure (la moitié du temps en moins de, en millisecondes) :
+
+| | |
+| --- | --- |
+| Quand son vote part, votes des autres déjà reçus | aucun, 156 fois sur 156 |
+| Quand son engagement part, engagements des autres déjà reçus | aucun, 99 fois sur 100 |
+| Depuis la proposition : son vote, son engagement, le bloc final | 5,78 ; 15,33 ; 21,95 |
+| De la proposition à son vote : attente avant la boucle, calcul, disque | 0,04 ; 3,37 ; 1,85 |
+| Du dernier vote attendu à son engagement : attente avant la boucle, calcul, disque | 0,04 ; 2,68 ; 3,00 |
+| Après ce dernier vote, son engagement part | 7,20 plus tard |
+| Après ce dernier vote, les engagements des autres arrivent | 8,19 ; 10,20 ; 12,43 plus tard |
+| Arrivée des votes des quatre autres, depuis la proposition | 4,50 ; 5,62 ; 7,49 ; 9,97 |
+| Attente entre le fil qui écoute et la boucle, en moyenne | 1,66 |
+| Attente entre la boucle et le fil qui envoie, en moyenne | 0,43 |
+
+La ligne à lire en premier est « après ce dernier vote » : sur une seule horloge, elle
+dit qui s'engage le plus vite. Ici l'engagement du nœud Rust part 7,20 ms après, et le
+premier engagement d'un validateur Python lui arrive 8,19 ms après : il les devance, et
+sa voix est dans neuf certificats sur dix. Sur le
+serveur de Paris, cette ligne dira s'il est en retard, et la ligne au-dessus dira où :
+attente, calcul ou disque.
+
+Cette machine n'a que deux processeurs pour cinq nœuds ; le serveur de Paris en a huit,
+au repos. Les deux machines ne se comparent pas : **ces chiffres ne disent rien du
+serveur.** Ils montrent seulement que l'outil répond à la question posée.
+
+### Une chose trouvée en relisant le code : le nœud Rust copie tout l'état à chaque bloc
+
+Pour vérifier un bloc proposé, le nœud Python exécute le bloc sur son état et tient un
+journal de ce qu'il change (`regam/state.py`). Le nœud Rust, lui, copie l'état entier
+(`Chain::execute_pending` et `Chain::build_block`, dans `regam-core/src/chain.rs`), puis
+exécute le bloc sur la copie. Le résultat est le même, octet pour octet. Le temps ne
+l'est pas. Mesuré sur cette machine, pour une copie :
+
+| Comptes dans l'état | Temps d'une copie |
+| --- | --- |
+| aucun | 0,30 ms (l'arbre de l'état à lui seul : 4 Mo) |
+| 200 | 0,37 ms |
+| 2 000 | 1,5 ms |
+| 20 000 | 20 ms |
+
+Le nombre de comptes du testnet de Paris n'a pas été relevé. S'il est petit, c'est un
+tiers de milliseconde par bloc, compté dans la part « calcul » de la mesure : rien ne dit
+que cela explique l'essai de Paris. Mais ce temps grandit avec le nombre de comptes, et
+celui du nœud Python ne grandit pas : **à corriger avant tout validateur Rust sur le
+mainnet**, quelle que soit la réponse du second essai.
+
+### Ce que cette partie ne dit pas
+
+- **La cause du retard sur le serveur de Paris n'est toujours pas établie.** Il faut un
+  second essai sur le testnet, mesure allumée. La clé du premier essai est écartée du
+  comité pour un jour : le second essai prend un autre dossier, donc une autre clé.
+- **La mesure est prise chez le nœud Rust seulement.** Des validateurs Python, elle ne
+  voit que l'arrivée de leurs votes. Elle dit si le nœud Rust vote après eux, et où il
+  passe son temps ; elle ne dit pas où ils passent le leur.
+- **Entre la boucle et le fil qui envoie**, l'attente comprend l'écriture sur le réseau.
+  Ce que le message devient ensuite (le trajet, puis le nœud Python qui le reçoit) n'est
+  pas mesuré.
+- **Aucun serveur n'a été touché**, et aucun nœud Rust ne vote sur le mainnet.
