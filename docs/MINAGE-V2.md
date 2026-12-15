@@ -91,7 +91,7 @@ Décision d'Aziz Mernissi, le 15 décembre 2026 : sur le mainnet, la règle `POL
 partir du **bloc 523 801**, premier bloc de l'époque 291. Il est écrit dans
 `regam/upgrades.py` et dans `rust/regam-core/src/rules.rs`. Au rythme mesuré de la chaîne
 (2,16 secondes par bloc entre les blocs 350 400 et 393 600), il arrive le **vendredi
-18 décembre 2026 vers 15 h 40 UTC** (16 h 40 au Maroc).
+18 décembre 2026 vers 15 h 40 UTC**.
 
 ### Ce qui se passe à ce bloc
 
