@@ -412,6 +412,8 @@ class P2P:
             return True
         found = pqauth.fingerprint(public)
         if pinned is not None and pinned != found:
+            pinned = self.pq_pins.refresh(remote)           # did the operator remove that pin?
+        if pinned is not None and pinned != found:
             self._say(remote, "autre", f"refusé : il prouve une autre clé post-quantique ({found.hex()[:16]}…) "
                       f"que celle retenue pour lui ({pinned.hex()[:16]}…)")
             return False

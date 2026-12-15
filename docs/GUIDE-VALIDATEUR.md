@@ -58,3 +58,7 @@ que plus des deux tiers des voix sont en ligne.
   Ne jamais mettre à jour plusieurs validateurs en même temps.
 - **Ne jamais copier** `/var/lib/regam-validator/key.json` sur un autre serveur qui tourne :
   deux machines avec la même clé signeraient deux fois, et le dépôt serait confisqué.
+- **Sauvegarder trois fichiers** de `/var/lib/regam-validator` : `key.json`, `node_key.json`
+  et, depuis la version 0.9.4, `node_pq_key.json` (créé au premier démarrage avec cette
+  version). Sans ce dernier, un serveur réinstallé serait refusé par les autres nœuds :
+  voir [AUTHENTIFICATION-PQ.md](AUTHENTIFICATION-PQ.md).

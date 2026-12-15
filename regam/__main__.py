@@ -1173,13 +1173,18 @@ def run_node(home: str, genesis_path: str | None) -> None:
         await svc.stop()
         log("nœud arrêté proprement")
 
-    asyncio.run(serve())
+    try:
+        asyncio.run(serve())
+    except pqauth.FileError as e:      # a damaged file of the folder: one clear line, no start
+        raise SystemExit(f"le nœud ne démarre pas : {e}")
 
 
-def pq_cmd(home: str, mode: str | None = None) -> None:
+def pq_cmd(home: str, mode: str | None = None, forget: str | None = None) -> None:
     """The post-quantum proof of identity of a node (pqauth.py): its own fingerprint, what
     it does with a peer that shows none, and which of its configured peers it already
-    knows. With `mode`: writes pq_auth in config.json (the node reads it when it starts)."""
+    knows. With `mode`: writes pq_auth in config.json (the node reads it when it starts).
+    With `forget` (a node key): removes what this node remembers of that node, for a
+    node whose ML-DSA key was lost and made again."""
     cfg_path = os.path.join(home, "config.json")
     if not os.path.exists(cfg_path):
         raise SystemExit(f"aucun nœud dans {home} (config.json absent)")
@@ -1197,6 +1202,27 @@ def pq_cmd(home: str, mode: str | None = None) -> None:
     else:
         own = "pas encore créée (elle l'est au premier démarrage du nœud avec cette version)"
     current = cfg.get("pq_auth", pqauth.LEARN)
+    if forget is not None:
+        try:
+            node_key = bytes.fromhex(forget)
+        except ValueError:
+            node_key = b""
+        if len(node_key) != 32:
+            raise SystemExit("--oublier attend la clé de nœud du pair : 64 caractères hexadécimaux "
+                             "(ce qui précède @ dans « peers »)")
+        if node_key in pins.fixed:
+            raise SystemExit("l'empreinte de ce pair est écrite dans config.json (pq_pins) : retire-la là, "
+                             "puis relance le nœud. Rien n'a été modifié.")
+        try:
+            removed = pins.forget(node_key)
+        except OSError as e:
+            raise SystemExit(f"pq_pins.json : {e}. Rien n'a été modifié.")
+        if not removed:
+            print(f"aucune clé post-quantique retenue pour le pair {forget[:16]}… : rien n'a été modifié")
+        else:
+            print(f"pair {forget[:16]}… : sa clé post-quantique est oubliée. Ce nœud retiendra celle qu'il "
+                  "montrera à sa prochaine connexion (pas besoin de le relancer).")
+        return
     print(f"clé post-quantique de ce nœud : empreinte {own}")
     print(f"pq_auth : {current}")
     known = missing = 0
@@ -1226,7 +1252,7 @@ def pq_cmd(home: str, mode: str | None = None) -> None:
     tmp = cfg_path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(cfg, f, indent=2)
-    os.replace(tmp, cfg_path)
+    pqauth.replace_keeping_owner(tmp, cfg_path)
     print(f"pq_auth : {current} -> {mode}, écrit dans {cfg_path}. Relance le nœud pour qu'il le lise.")
 
 
@@ -2168,6 +2194,9 @@ def main() -> None:
     pq.add_argument("--mode", choices=pqauth.MODES,
                     help="learn : un pair sans preuve est accepté ; pinned : refusé s'il en a déjà "
                          "montré une ; required : refusé")
+    pq.add_argument("--oublier", metavar="CLE_DE_NOEUD",
+                    help="oublie la clé post-quantique retenue pour ce pair (s'il a perdu la sienne et "
+                         "en a une nouvelle)")
     s = sub.add_parser("send", help="envoie des REGAM")
     s.add_argument("--rpc", default=DEFAULT_RPC)
     s.add_argument("--key", required=True, help="fichier de clé (ex. testnet/faucet.json)")
@@ -2349,7 +2378,9 @@ def main() -> None:
     elif args.cmd == "node":
         run_node(args.home, args.genesis)
     elif args.cmd == "pq":
-        pq_cmd(args.home, args.mode)
+        if args.mode and args.oublier:
+            raise SystemExit("--mode et --oublier : une chose à la fois")
+        pq_cmd(args.home, args.mode, args.oublier)
     elif args.cmd == "send":
         send(args.rpc, args.key, args.to, args.amount)
     elif args.cmd in ("stake", "unstake"):

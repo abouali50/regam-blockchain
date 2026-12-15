@@ -113,6 +113,13 @@ def test_the_key_file_and_the_pins(tmp_path):
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert pqauth.load_or_create_key(path).public == key.public
     assert json.load(open(path))["fingerprint"] == pqauth.fingerprint(key.public).hex()
+    # a key file that cannot be read is never replaced by a new key
+    damaged = str(tmp_path / "damaged.json")
+    for content in ("{", "{}", '{"private_key": "zz"}'):
+        open(damaged, "w").write(content)
+        with pytest.raises(pqauth.FileError, match="illisible"):
+            pqauth.load_or_create_key(damaged)
+        assert open(damaged).read() == content
 
     a, b, c = bytes([1]) * 32, bytes([2]) * 32, bytes([255]) * 32
     pin = lambda n: bytes([n]) * 32
@@ -126,7 +133,7 @@ def test_the_key_file_and_the_pins(tmp_path):
     assert Pins(file, fixed={b: pin(99)}).get(b) == pin(99)      # what the operator wrote wins
     # a damaged file is not an empty file
     open(file, "w").write("{not json")
-    with pytest.raises(ValueError, match="unreadable"):
+    with pytest.raises(ValueError, match="illisible"):
         Pins(file)
     with pytest.raises(ValueError):
         Pins(None, fixed={a: b"short"})
@@ -138,6 +145,36 @@ def test_the_key_file_and_the_pins(tmp_path):
     small = Pins()
     small.learned = {bytes([i // 256, i % 256]) * 16: pin(1) for i in range(pqauth.MAX_LEARNED)}
     assert not small.learn(c, pin(3)) and small.get(c) is None
+
+
+def test_a_pin_the_operator_removed_stays_removed(tmp_path):
+    """`regam pq --oublier` on a server whose node is running: the file is what counts.
+    The running node does not write the pin back with the next one it learns, and it
+    drops it when that node key shows another key."""
+    a, b, c = bytes([1]) * 32, bytes([2]) * 32, bytes([3]) * 32
+    pin = lambda n: bytes([n]) * 32
+    file = str(tmp_path / "pq_pins.json")
+    on_disk = lambda: {bytes.fromhex(k): bytes.fromhex(v) for k, v in json.load(open(file)).items()}
+    node = Pins(file)                                       # the running node
+    assert node.learn(a, pin(10)) and node.learn(b, pin(20))
+    command = Pins(file)                                    # the operator's command
+    assert command.forget(a) and not command.forget(a) and not command.forget(c)
+    assert on_disk() == {b: pin(20)}
+    # the node still has it in memory, and learns another pin: `a` is not written back
+    assert node.get(a) == pin(10) and node.learn(c, pin(30))
+    assert on_disk() == {b: pin(20), c: pin(30)}
+    # `a` comes with another key: the node looks at the file before refusing
+    assert node.refresh(a) is None and node.learn(a, pin(11)) and on_disk()[a] == pin(11)
+    # a look at the file never drops what is still in it, nor what the operator fixed
+    assert node.refresh(b) == pin(20) and node.refresh(bytes(32)) is None
+    fixed = Pins(file, fixed={b: pin(99)})
+    assert fixed.refresh(b) == pin(99) and not fixed.forget(bytes(32))
+    # a file that cannot be read drops nothing
+    open(file, "w").write("{")
+    assert node.refresh(b) == pin(20) and node.get(c) == pin(30)
+    # ... and the next pin learned puts back what the node knows
+    assert node.learn(bytes([4]) * 32, pin(40))
+    assert on_disk() == {a: pin(11), b: pin(20), c: pin(30), bytes([4]) * 32: pin(40)}
 
 
 # ------------------------------------------------------------------------- real nodes

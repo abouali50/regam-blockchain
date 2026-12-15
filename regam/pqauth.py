@@ -54,12 +54,22 @@ class ProofError(ValueError):
     """A peer sent a proof that is not one: wrong size, wrong version, bad signature."""
 
 
+class FileError(ValueError):
+    """A file of the node's folder cannot be read. Its text is for the operator."""
+
+
 def load_or_create_key(path: str) -> KeyPair:
     """The node's ML-DSA key for the network, next to node_key.json. It signs handshakes
     only: it holds no coins and casts no vote."""
     if os.path.exists(path):
-        with open(path) as f:
-            return KeyPair.from_seed(bytes.fromhex(json.load(f)["private_key"]))
+        try:
+            with open(path) as f:
+                return KeyPair.from_seed(bytes.fromhex(json.load(f)["private_key"]))
+        except (OSError, ValueError, TypeError, KeyError) as e:
+            # Never replaced by a new key in silence: the other nodes remember this one.
+            raise FileError(f"{path} est illisible ({e!r}) : remets ce fichier depuis ta sauvegarde. Ne le "
+                            "retire que si elle est perdue : le nœud en créera une autre, et les autres "
+                            "nœuds devront oublier l'ancienne (regam pq --oublier)") from e
     key = KeyPair.generate()
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # owner-only file
     with os.fdopen(fd, "w") as f:
@@ -104,27 +114,35 @@ class Pins:
 
     `fixed`: written by the operator in the configuration; never changed by the node.
     The others are learned at the first connection where a node key shows a proof, and
-    kept in `path`. A fixed pin wins over a learned one."""
+    kept in `path`. A fixed pin wins over a learned one.
+
+    The file is what counts: a pin is added to what the file holds at that moment, and a
+    pin the operator removed from it (`regam pq --oublier`) is dropped by a running node
+    the next time that node key shows another key (`refresh`)."""
 
     def __init__(self, path: str | None = None, fixed: dict[bytes, bytes] | None = None) -> None:
         self.path = path
         self.fixed = dict(fixed or {})
-        self.learned: dict[bytes, bytes] = {}
         for node_key, pin in self.fixed.items():
             if len(node_key) != 32 or len(pin) != FINGERPRINT_LEN:
                 raise ValueError("a post-quantum pin is a node key and a fingerprint of 32 bytes each")
-        if path and os.path.exists(path):
+        self.learned: dict[bytes, bytes] = self._read()
+
+    def _read(self) -> dict[bytes, bytes]:
+        learned: dict[bytes, bytes] = {}
+        if self.path and os.path.exists(self.path):
             try:
-                with open(path) as f:
+                with open(self.path) as f:
                     data = json.load(f)
                 for node_key, pin in data.items():
                     node_key, pin = bytes.fromhex(node_key), bytes.fromhex(pin)
                     if len(node_key) == 32 and len(pin) == FINGERPRINT_LEN:
-                        self.learned[node_key] = pin
+                        learned[node_key] = pin
             except (OSError, ValueError, TypeError, AttributeError) as e:
                 # A damaged file must not silently forget who is who: the operator decides.
-                raise ValueError(f"{path} is unreadable ({e}): repair it or remove it; without it "
-                                 "the node learns the post-quantum keys of its peers again") from e
+                raise FileError(f"{self.path} est illisible ({e}) : répare ce fichier ou retire-le ; sans "
+                                "lui, le nœud réapprend les clés post-quantiques de ses pairs") from e
+        return learned
 
     def get(self, node_key: bytes) -> bytes | None:
         pin = self.fixed.get(node_key)
@@ -136,19 +154,66 @@ class Pins:
         if self.get(node_key) is not None or len(self.learned) >= MAX_LEARNED:
             return False
         self.learned[node_key] = pin
-        self._save()
+        self._save(node_key)
         return True
 
-    def _save(self) -> None:
+    def refresh(self, node_key: bytes) -> bytes | None:
+        """The pin of `node_key` after a look at the file: a learned pin that is no longer
+        in it is forgotten here too. Called when a node key shows another ML-DSA key than
+        the one remembered, before it is refused. A file that cannot be read changes
+        nothing: the pin in memory stays."""
+        if node_key in self.learned and node_key not in self.fixed:
+            try:
+                if node_key not in self._read():
+                    del self.learned[node_key]
+            except ValueError:
+                pass
+        return self.get(node_key)
+
+    def forget(self, node_key: bytes) -> bool:
+        """Remove the learned pin of `node_key` from the file. False if there was none."""
+        if node_key not in self.learned:
+            return False
+        del self.learned[node_key]
+        self._write(self.learned)
+        return True
+
+    def _save(self, node_key: bytes) -> None:
+        """Add the pin of `node_key` to what the file holds now (not to what this node
+        read when it started: a pin removed from the file since then stays removed)."""
+        if not self.path:
+            return
+        try:
+            on_disk = self._read()
+        except ValueError:
+            on_disk = dict(self.learned)
+        on_disk[node_key] = self.learned[node_key]
+        try:
+            self._write(on_disk)
+        except OSError:
+            pass              # kept in memory; written with the next pin
+
+    def _write(self, pins: dict[bytes, bytes]) -> None:
         if not self.path:
             return
         tmp = self.path + ".tmp"
-        try:
-            with open(tmp, "w") as f:
-                json.dump({k.hex(): v.hex() for k, v in sorted(self.learned.items())}, f, indent=1)
-            os.replace(tmp, self.path)
-        except OSError:
-            pass              # kept in memory; written at the next pin
+        with open(tmp, "w") as f:
+            json.dump({k.hex(): v.hex() for k, v in sorted(pins.items())}, f, indent=1)
+        replace_keeping_owner(tmp, self.path)
+
+
+def replace_keeping_owner(tmp: str, path: str) -> None:
+    """Put the file `tmp` in place of `path`, with the owner and the rights of the file it
+    replaces. The operator's command runs as root and the node as its own user: a file
+    rewritten by the command must stay the node's."""
+    try:
+        before = os.stat(path)
+        os.chmod(tmp, before.st_mode & 0o777)
+        if (before.st_uid, before.st_gid) != (os.geteuid(), os.getegid()):
+            os.chown(tmp, before.st_uid, before.st_gid)
+    except (OSError, AttributeError):      # no file yet, not allowed, or a system without owners
+        pass
+    os.replace(tmp, path)
 
 
 def parse_pins(raw: dict) -> dict[bytes, bytes]:
