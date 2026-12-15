@@ -9,7 +9,7 @@ des mineurs, partagé à parts égales entre tous les tickets de l'heure.
 
 > **Avant le vendredi 18 décembre 2026 : télécharge le mineur de nouveau.** À partir du
 > bloc 523 801, le minage passe à la version 2 (`docs/MINAGE-V2.md`). Le mineur téléchargé
-> avant le 15 décembre s'arrête à ce bloc. La version 0.9.2 mine avant et après : remplace
+> avant le 15 décembre s'arrête à ce bloc. La version 0.9.3 mine avant et après : remplace
 > l'ancien fichier par le nouveau, ta clé et ton dépôt ne changent pas. La première ligne
 > du mineur affiche sa version. Si tu mines depuis le portefeuille en ligne, il n'y a rien
 > à installer : recharge la page une fois, le 17 ou le 18 décembre, avant ce bloc.
@@ -25,17 +25,29 @@ des mineurs, partagé à parts égales entre tous les tickets de l'heure.
    (`regam-mineur-windows.exe`, `regam-mineur-mac` ou `regam-mineur-linux`), ou la commande
    `regam mineur` si Python est installé.
 
-### Premier lancement sur Mac et Linux
+### Premier lancement sur Mac
 
-Le fichier téléchargé n'a pas encore le droit de s'exécuter. Dans le Terminal :
+Le fichier n'est pas encore signé avec un compte développeur Apple : macOS le bloque et
+propose de le mettre à la corbeille (« Move to Trash »). Réponds « Done » (Terminé), puis,
+dans le Terminal :
 
 ```bash
-cd ~/Downloads && chmod +x regam-mineur-mac && ./regam-mineur-mac
+cd ~/Downloads && xattr -c regam-mineur-mac && chmod +x regam-mineur-mac && ./regam-mineur-mac
 ```
 
-Sur Mac, si le système refuse (« développeur non identifié ») : Réglages Système →
-Confidentialité et sécurité → « Ouvrir quand même ». Sur Windows, si SmartScreen s'affiche :
-« Informations complémentaires » → « Exécuter quand même ».
+`xattr -c` retire le blocage de ce fichier seulement, `chmod +x` lui donne le droit de
+s'exécuter. Le mineur du 15 décembre 2026 au matin (0.9.2) ne joignait pas le réseau sur
+Mac (`CERTIFICATE_VERIFY_FAILED`) : prends la version 0.9.3 ou une suivante.
+
+### Premier lancement sur Linux
+
+```bash
+cd ~/Downloads && chmod +x regam-mineur-linux && ./regam-mineur-linux
+```
+
+### Premier lancement sur Windows
+
+Si SmartScreen s'affiche : « Informations complémentaires » → « Exécuter quand même ».
 
 ## Lancer le mineur
 

@@ -115,3 +115,107 @@ def test_the_miner_tries_itself_without_a_network(capsys, monkeypatch):
     with pytest.raises(SystemExit, match="ESSAI ÉCHOUÉ"):
         cli.essai_mineur()
     assert "ESSAI RÉUSSI" not in capsys.readouterr().out
+
+
+def _https_node(tmp_path):
+    """A node answering /status over HTTPS, with a certificate for the name localhost
+    signed by an authority made for this test: (server, address, the authority's file)."""
+    import datetime
+    import http.server
+    import ssl
+    import threading
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    def certificate(name, key, issuer, issuer_key, authority):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        builder = (x509.CertificateBuilder()
+                   .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+                   .issuer_name(issuer).public_key(key.public_key())
+                   .serial_number(x509.random_serial_number())
+                   .not_valid_before(now - datetime.timedelta(minutes=5))
+                   .not_valid_after(now + datetime.timedelta(hours=1))
+                   .add_extension(x509.BasicConstraints(ca=authority, path_length=None), critical=True)
+                   .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+                   .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()),
+                                  critical=False)
+                   .add_extension(x509.KeyUsage(
+                       digital_signature=not authority, key_cert_sign=authority, crl_sign=authority,
+                       content_commitment=False, key_encipherment=False, data_encipherment=False,
+                       key_agreement=False, encipher_only=False, decipher_only=False), critical=True))
+        if not authority:
+            builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]),
+                                            critical=False)
+        return builder.sign(issuer_key, hashes.SHA256())
+
+    pem = serialization.Encoding.PEM
+    ca_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "autorité d'essai REGAM")])
+    ca = certificate("autorité d'essai REGAM", ca_key, ca_name, ca_key, True)
+    leaf = certificate("localhost", key, ca.subject, ca_key, False)
+    (tmp_path / "autorite.pem").write_bytes(ca.public_bytes(pem))
+    (tmp_path / "noeud.pem").write_bytes(leaf.public_bytes(pem) + key.private_bytes(
+        pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+
+    class Status(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"height": 7}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Status)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tmp_path / "noeud.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"https://localhost:{server.server_address[1]}", str(tmp_path / "autorite.pem")
+
+
+def test_the_miner_finds_the_authorities_of_the_system_and_never_stops_checking(tmp_path, monkeypatch, capsys):
+    """The miner built for Mac refused every HTTPS node (15 December 2026): Python looked
+    for the certificate authorities where the computer that built it kept them. The miner
+    now reads the files a system keeps them in. A node whose authority is in none of them
+    is still refused: the check itself is never taken off."""
+    import pytest
+
+    import regam.__main__ as cli
+
+    server, url, authority = _https_node(tmp_path)
+    try:
+        # the authority is in none of the lists: refused, by the miner and by its network essai
+        monkeypatch.setattr(cli, "_CA_FILES", ())
+        monkeypatch.setattr(cli, "_TLS", None)
+        with pytest.raises(cli._Unreachable, match="CERTIFICATE_VERIFY_FAILED"):
+            cli._try_rpc(url, "/status")
+        with pytest.raises(SystemExit, match="ESSAI RÉSEAU ÉCHOUÉ"):
+            cli.essai_reseau(url)
+        assert "RÉUSSI" not in capsys.readouterr().out
+
+        # the authority is in a file of the system: the node is reached, even with nothing
+        # but what the miner brings (defaults=False: a Mac that did not build the file)
+        monkeypatch.setattr(cli, "_CA_FILES", (str(tmp_path / "absent.pem"), authority))
+        monkeypatch.setattr(cli, "_TLS", None)
+        assert cli._try_rpc(url, "/status") == {"height": 7}
+        assert cli._rpc(url, "/status") == {"height": 7}
+        cli.essai_reseau(url)
+        out = capsys.readouterr().out
+        assert out.count("bloc 7") == 2 and "avec ses propres certificats" in out
+        assert out.rstrip().endswith("ESSAI RÉSEAU RÉUSSI : ce mineur sait joindre le nœud")
+
+        # the right authority, the wrong name: refused too
+        monkeypatch.setattr(cli, "_TLS", None)
+        with pytest.raises(cli._Unreachable, match="CERTIFICATE_VERIFY_FAILED"):
+            cli._try_rpc(url.replace("localhost", "127.0.0.1"), "/status")
+        for context in (cli._tls(), cli._tls(defaults=False)):
+            assert context.check_hostname and context.verify_mode.name == "CERT_REQUIRED"
+    finally:
+        server.shutdown()

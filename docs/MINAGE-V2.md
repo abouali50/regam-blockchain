@@ -83,7 +83,8 @@ mineurs du code savent déjà produire les deux formes, selon ce que dit le nœu
 commande `regam mine`, les validateurs (minage intégré) et l'onglet « Miner » du
 portefeuille web. Le mineur téléchargé le 8 décembre 2026 (`mineur-v0.9.0`) ne connaît que
 la version 1 : après le bloc d'activation il s'arrête sur une erreur et n'envoie plus rien.
-Il doit être remplacé par la version 0.9.2 ou une suivante, qui mine avant et après ce bloc.
+Il doit être remplacé par la version 0.9.3 ou une suivante, qui mine avant et après ce bloc
+(la 0.9.2 aussi, sauf son fichier pour Mac, qui ne joignait pas le réseau).
 
 ## 4. Sur le mainnet : bloc 523 801
 
@@ -113,8 +114,11 @@ partir du **bloc 523 801**, premier bloc de l'époque 291. Il est écrit dans
 2. **Mettre à jour les cinq validateurs, un par un**, plus de 48 heures avant le bloc
    (`docs/MISE-A-JOUR.md`). La passerelle publique et le mineur de Boston sont relancés
    par la même commande. La version installée est la 0.9.2.
-3. **Publier le mineur 0.9.2** (Windows, Mac, Linux) et prévenir les mineurs. Il se
-   télécharge au même endroit qu'avant (`docs/GUIDE-MINEUR.md`).
+3. **Publier le mineur** (Windows, Mac, Linux) et prévenir les mineurs. Il se télécharge
+   au même endroit qu'avant (`docs/GUIDE-MINEUR.md`). La version 0.9.2, publiée le
+   15 décembre, minait dans les deux versions, mais son fichier pour Mac ne joignait pas
+   le réseau (il ne trouvait pas les autorités de certification du Mac) : la 0.9.3 le
+   corrige. Les validateurs restent en 0.9.2, leurs règles sont les mêmes.
 
 ### Si un validateur n'est pas à jour au bloc 523 801
 
@@ -149,7 +153,8 @@ Ces essais tournent sur une seule machine, avec des époques de quelques seconde
 petit puzzle. Le puzzle à la taille du mainnet tourne depuis le 14 décembre 2026 sur le
 testnet de Paris, qui mine en version 2 depuis son premier bloc. Les fichiers du mineur
 pour Windows, Mac et Linux fabriquent, avant d'être publiés, un ticket de chaque forme à la
-taille du mainnet (`regam mineur --essai`).
+taille du mainnet (`regam mineur --essai`) et joignent la passerelle du mainnet en HTTPS
+avec leurs seuls certificats (`regam mineur --essai-reseau`).
 
 Tests : `tests/test_bascule_polw2.py` (la bascule), `tests/test_rust_validateur.py` (le
 validateur Rust), `tests/test_polw2.py` (puzzle, oignons, graine, refus, réseau complet),
