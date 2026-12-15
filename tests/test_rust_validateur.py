@@ -21,6 +21,7 @@ from regam.noise import NoiseXX
 from regam.p2p import MSG_BLOCKS, MSG_GET_BLOCKS, MSG_GET_PEERS, MSG_HELLO, MSG_PEERS, MSG_VOTE, Peer
 from regam.service import NodeService
 from regam import upgrades
+from regam.transaction import TICKET, ticket_len
 from regam.upgrades import NETWORK_NUMBERS, NEVER
 from test_network import FAST, FEE, P, heights, launch, make_genesis, wait_until
 
@@ -277,6 +278,66 @@ def test_a_rust_validator_under_the_rules_of_the_mainnet_today(noeud, tmp_path):
             assert Block.decode(chain.store.get(int(height))[0]).hash.hex() == tip
             assert int(rust.value("finals").split()[2]) >= 10        # blocks it proposed, made final
             never_signed_twice(nodes, vkeys[3])
+        finally:
+            upgrades.ACTIVATIONS.pop(name, None)
+            await stop_all(nodes, *([rust] if rust else []))
+
+    asyncio.run(scenario())
+
+
+def test_a_rust_validator_goes_through_the_switch_to_mining_version_2(noeud, tmp_path):
+    """What the mainnet does at the block written in regam/upgrades.py, with a Rust
+    validator in the committee: three Python validators and a Rust one run under the rules
+    the mainnet has today, and the network switches to mining version 2 at the first block
+    of an epoch, while it runs. The Rust validator mines tickets of the first form before
+    that block and of the second form from it, proposes and votes on both sides, and holds
+    the same chain. (tests/test_bascule_polw2.py: the same switch with Python validators.)"""
+    async def scenario():
+        genesis, vkeys, _ = make_genesis(4, PARAMS)
+        name = Node(genesis).chain.genesis_hash.hex()
+        switch = 4 * PARAMS.epoch_blocks + 1
+        upgrades.ACTIVATIONS[name] = {upgrades.MANDATE_LOCK: 0, upgrades.TOKENS: 0, upgrades.POLW2: switch}
+        rules = {"contracts": NEVER, "contract_receipts": NEVER, "call_tokens": NEVER, "polw2": switch}
+        with open(tmp_path / "regles.json", "w") as f:
+            json.dump(rules, f)
+        nodes, rust = [], None
+        try:
+            nodes = await launch_watched(genesis, vkeys[:3])
+            chain = nodes[0].node.chain
+            assert chain.puzzle_version() == 1 and chain.state.activations[upgrades.POLW2] == switch
+            rust = await start_rust(noeud, tmp_path, genesis, vkeys[3], nodes, "--regles", tmp_path / "regles.json",
+                                    "--blocs", switch + 3 * PARAMS.epoch_blocks, duration=90)
+            assert await rust.end() == 0 and rust.said("RÉUSSI"), "\n".join(rust.lines[-30:])
+            started = int(rust.said("vote actif")[0].split()[-1])
+            assert started < switch - PARAMS.epoch_blocks, "le nœud Rust a pris son siège trop tard pour cet essai"
+            height, tip = rust.value("pointe").split()
+            height = int(height)
+            assert height >= switch + 2 * PARAMS.epoch_blocks and chain.puzzle_version() == 2
+            await wait_until(lambda: min(heights(nodes)) >= height)
+            for n in nodes:
+                block = Block.decode(n.node.chain.store.get(height)[0])
+                assert block.hash.hex() == tip and block.header.state_root.hex() == rust.value("racine_etat")
+            me = vkeys[3]
+            tickets, proposed, signed = [0, 0], [0, 0], [0, 0]            # before the switch, from it
+            for block, commit in certificates(nodes[0], since=started):
+                if block.header.height > height:
+                    break
+                new = block.header.height >= switch
+                for tx in block.txs:
+                    if tx.kind == TICKET:
+                        assert len(tx.payload) == ticket_len(PARAMS, new), block.header.height
+                        tickets[new] += tx.sender_pub == me.public
+                proposed[new] += block.header.proposer == me.address
+                signed[new] += any(v.validator == me.address for v in commit.votes)
+            assert tickets[0] >= 2 and tickets[1] >= 2, tickets
+            assert min(proposed) >= 5 and min(signed) >= 30, (proposed, signed)
+            # the block of the switch itself and the one before bear its commitment
+            for h in (switch - 1, switch):
+                commit = Commit.decode(chain.store.get(h)[1])
+                assert commit.height == h and me.address in {v.validator for v in commit.votes}, h
+            assert me.address in chain.validators and rust.value("ecartes") == "0"
+            assert chain.state.committed(me.address).ticket_epoch >= chain.mining_info()[0] - 1
+            never_signed_twice(nodes, me)
         finally:
             upgrades.ACTIVATIONS.pop(name, None)
             await stop_all(nodes, *([rust] if rust else []))
