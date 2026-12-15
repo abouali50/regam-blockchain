@@ -388,6 +388,9 @@ impl Chain {
         }
         self.pending = None;
         self.check_static(block)?;
+        // The copy shares what the block does not touch (layered.rs): what the last
+        // final block wrote goes into the tables first, now that nothing else holds them.
+        self.state.settle();
         let mut state = self.state.clone();
         if Self::run(&mut state, block, &self.params, &self.rules)? != block.header.state_root {
             return no("state root mismatch");
@@ -409,6 +412,7 @@ impl Chain {
         timestamp_ms: u64,
     ) -> Block {
         self.pending = None;
+        self.state.settle(); // (as in execute_pending: the copy below shares what the block does not touch)
         let (p, rules) = (&self.params, &self.rules);
         let (height, base_fee) = (self.height() + 1, self.next_base_fee());
         let timestamp_ms = timestamp_ms.max(self.tip.timestamp_ms + p.block_time_ms);
@@ -513,6 +517,9 @@ impl Chain {
     /// The state is the one after `block`: make the block the tip.
     fn adopt(&mut self, block: &Block, votes: BTreeMap<Address, Vote>, round: u32) {
         self.pending = None;
+        // The state is alone to hold its tables again: what the block wrote on top of them
+        // goes in, so that the copy made for the next block stays cheap (layered.rs).
+        self.state.settle();
         self.tip = block.header.clone();
         self.tip_hash = self.tip.hash();
         // the committee that voted this block, before the block changed it

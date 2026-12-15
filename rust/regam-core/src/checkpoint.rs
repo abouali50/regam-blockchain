@@ -83,9 +83,9 @@ pub fn parse(data: &[u8]) -> Result<Picture, CheckpointError> {
         records.insert(key, r.var()?.to_vec());
     }
     let mut st = State::new(shard_id, 1);
-    st.accounts = accounts;
+    st.accounts = accounts.into();
     st.queue = queue;
-    st.records = records;
+    st.records = records.into();
     st.total_supply = r.u128()?;
     st.burned = r.u128()?;
     st.minted = r.u128()?;

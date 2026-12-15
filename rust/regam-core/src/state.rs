@@ -10,9 +10,14 @@
 //!
 //! The rules that change the state (transactions, epochs, the committee) are in
 //! `exec.rs`.
+//!
+//! A node checks a proposed block on a copy of the state (`Chain::execute_pending`).
+//! The accounts, the records, the buckets and the tree are tables that are cheap to
+//! copy (`layered.rs`): a copy shares what the block does not touch.
 
 use crate::codec::{CodecError, Reader, Writer};
 use crate::crypto::{h, leaf_hash, node_hash, Address, Hash, ZERO_HASH};
+use crate::layered::{Layered, LayeredNodes};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const TREE_DEPTH: u32 = 16;
@@ -135,7 +140,7 @@ fn bucket_hash(entries: Option<&BTreeMap<[u8; 32], Hash>>) -> Hash {
 /// Complete binary tree over the bucket hashes, stored as a flat array.
 #[derive(Clone)]
 struct StateTree {
-    nodes: Vec<Hash>,
+    nodes: LayeredNodes,
 }
 
 impl StateTree {
@@ -148,23 +153,24 @@ impl StateTree {
             hi = lo;
             lo /= 2;
         }
-        Self { nodes }
+        Self { nodes: LayeredNodes::new(nodes) }
     }
 
     fn root(&self) -> Hash {
-        self.nodes[1]
+        self.nodes.get(1)
     }
 
     fn update_many(&mut self, changes: &HashMap<usize, Hash>) {
         let mut dirty: HashSet<usize> = HashSet::new();
         for (idx, value) in changes {
-            self.nodes[BUCKETS + idx] = *value;
+            self.nodes.set(BUCKETS + idx, *value);
             dirty.insert((BUCKETS + idx) >> 1);
         }
         while !dirty.is_empty() {
             let mut parents = HashSet::new();
             for p in dirty {
-                self.nodes[p] = node_hash(&self.nodes[2 * p], &self.nodes[2 * p + 1]);
+                let both = node_hash(&self.nodes.get(2 * p), &self.nodes.get(2 * p + 1));
+                self.nodes.set(p, both);
                 if p > 1 {
                     parents.insert(p >> 1);
                 }
@@ -176,7 +182,7 @@ impl StateTree {
     fn siblings(&self, idx: usize) -> Vec<Hash> {
         let (mut out, mut i) = (Vec::new(), BUCKETS + idx);
         while i > 1 {
-            out.push(self.nodes[i ^ 1]);
+            out.push(self.nodes.get(i ^ 1));
             i >>= 1;
         }
         out
@@ -186,11 +192,11 @@ impl StateTree {
 #[derive(Clone)]
 pub struct State {
     pub shard_id: u32,
-    pub accounts: HashMap<Address, Account>,
+    pub accounts: Layered<Address, Account>,
     /// Release height -> addresses with a withdrawal released there.
     pub queue: BTreeMap<u64, Vec<Address>>,
     /// Records other than accounts: tokens, pieces, contract code and storage.
-    pub records: HashMap<Hash, Vec<u8>>,
+    pub records: Layered<Hash, Vec<u8>>,
     // --- scalars, all committed in the state root
     pub total_supply: u128,
     pub burned: u128,
@@ -217,7 +223,7 @@ pub struct State {
     pub receipts_rsvm: Vec<crate::rsvm::Receipt>,
     // --- machinery
     tree: StateTree,
-    buckets: HashMap<usize, BTreeMap<[u8; 32], Hash>>,
+    buckets: Layered<usize, BTreeMap<[u8; 32], Hash>>,
     dirty: HashSet<Address>,
     dirty_records: HashSet<Hash>,
 }
@@ -226,9 +232,9 @@ impl State {
     pub fn new(shard_id: u32, shard_count: usize) -> Self {
         Self {
             shard_id,
-            accounts: HashMap::new(),
+            accounts: Layered::new(),
             queue: BTreeMap::new(),
-            records: HashMap::new(),
+            records: Layered::new(),
             total_supply: 0,
             burned: 0,
             minted: 0,
@@ -249,7 +255,7 @@ impl State {
             block_gas_used: 0,
             receipts_rsvm: Vec::new(),
             tree: StateTree::new(),
-            buckets: HashMap::new(),
+            buckets: Layered::new(),
             dirty: HashSet::new(),
             dirty_records: HashSet::new(),
         }
@@ -263,7 +269,7 @@ impl State {
     /// The account to change; it is hashed again at the next root.
     pub fn account_mut(&mut self, addr: &Address) -> &mut Account {
         self.dirty.insert(*addr);
-        self.accounts.entry(*addr).or_default()
+        self.accounts.or_default(*addr)
     }
 
     pub fn record(&self, key: &Hash) -> Option<&Vec<u8>> {
@@ -277,6 +283,21 @@ impl State {
             None => self.records.remove(&key),
         };
         self.dirty_records.insert(key);
+    }
+
+    /// Before this state is copied: what was written on top of its tables since their
+    /// last copy goes into the tables themselves, when this state is alone to hold them
+    /// (`layered.rs`). It changes nothing to what the state answers.
+    pub fn settle(&mut self) {
+        self.accounts.settle();
+        self.records.settle();
+        self.buckets.settle();
+        self.tree.nodes.settle();
+    }
+
+    /// How many entries and tree nodes wait on top of the tables (see `settle`).
+    pub fn waiting(&self) -> usize {
+        self.accounts.waiting() + self.records.waiting() + self.buckets.waiting() + self.tree.nodes.waiting()
     }
 
     /// After accounts or records were put in place directly (a picture loaded):
@@ -298,7 +319,7 @@ impl State {
                 Some(value) => {
                     let mut leaf = b"regam/record".to_vec();
                     leaf.extend_from_slice(value);
-                    self.buckets.entry(idx).or_default().insert(key, leaf_hash(&leaf));
+                    self.buckets.or_default(idx).insert(key, leaf_hash(&leaf));
                 }
                 None => {
                     if let Some(bucket) = self.buckets.get_mut(&idx) {
@@ -313,7 +334,7 @@ impl State {
             match self.accounts.get(&addr) {
                 Some(acc) if !acc.is_empty() => {
                     let leaf = leaf_hash(&acc.encode());
-                    self.buckets.entry(idx).or_default().insert(addr, leaf);
+                    self.buckets.or_default(idx).insert(addr, leaf);
                 }
                 _ => {
                     self.accounts.remove(&addr); // no dust accounts bloating the state

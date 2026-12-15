@@ -18,7 +18,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
 | 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** ; les deux API comparées sur le testnet de Paris et sur le mainnet (13 décembre 2026) |
 | 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`). Deuxième temps : les tours et leurs délais (`regam-core/src/driver.rs`), puis le nœud qui vote (`regam-noeud/src/service.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature ; tout ce qui arrive au pilote des tours d'un nœud Python, rejoué par Rust aux mêmes instants : mêmes votes et propositions émis, mêmes délais armés, même état ; un validateur Rust et des validateurs Python en direct sur un réseau local : blocs proposés par Rust rendus finals par Python, votes de Rust dans les certificats, arrêt brutal et retour sans double vote | premier temps **fait** ; deuxième temps **fait** : les tours dans la bibliothèque, puis un nœud Rust qui vote avec des validateurs Python **sur un réseau local seulement** ; troisième temps, le testnet : **fait**. Écrit et répété sur une machine (`deploy/valider-rust-testnet.sh`), puis essayé sur le testnet du serveur de Paris le 15 décembre 2026 : trois heures au comité, 1 132 blocs proposés et rendus finals par les validateurs Python, aucun double vote. Le mainnet n'a pas été touché |
-| 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | commencée : la mesure est écrite, le second essai sur le testnet est fait (15 décembre 2026) et le retard du vote est expliqué (plus bas) ; une première correction est écrite (une signature n'est plus vérifiée deux fois). Restent : ne plus copier tout l'état à chaque bloc, un troisième essai, puis le validateur installé comme un service |
+| 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | commencée : la mesure est écrite, le second essai sur le testnet est fait (15 décembre 2026) et le retard du vote est expliqué (plus bas) ; deux corrections sont écrites (une signature n'est plus vérifiée deux fois ; l'état n'est plus copié en entier à chaque bloc). Restent : un troisième essai sur le testnet, puis le validateur installé comme un service |
 
 L'étape 4c est prouvée sur tout le mainnet. Aucun nœud Rust ne vote pour autant : celui de
 l'étape 5a observe, il n'a ni clé de validateur ni portefeuille. Le vote n'arrive qu'à
@@ -1452,3 +1452,93 @@ de Paris reste à mesurer, par un troisième essai.
 - **Le testnet de Paris doit être recréé avant le troisième essai** : la règle
   `DEPOSIT_SHARES` a été ajoutée entre-temps, et un réseau d'essai applique une règle
   nouvelle depuis son premier bloc. Le script le dit et refuse de lancer le nœud avant.
+
+## Étape 6, troisième partie : l'état n'est plus copié en entier à chaque bloc
+
+### Le défaut
+
+Pour vérifier un bloc proposé, un nœud l'exécute sur une copie de l'état et garde cette
+copie jusqu'à ce que le bloc soit final (`Chain::execute_pending` ; le proposeur fait de
+même dans `Chain::build_block`). Le nœud Rust copiait **tout** : chaque compte avec sa clé
+publique, chaque enregistrement, l'arbre de l'état. Ce temps grandissait avec le nombre de
+comptes (première partie). Le nœud Python, lui, tient un journal de ce que le bloc change.
+
+### Ce qui est écrit
+
+**`regam-core/src/layered.rs` : des tables peu chères à copier.** Une table a une base, et
+au-dessus ce qui a été écrit ou retiré depuis. Une copie partage la base et ne copie que
+ce qui est au-dessus. Une base n'est jamais modifiée tant qu'elle est partagée. Une table
+seule à tenir sa base y écrit directement, comme une table ordinaire.
+
+**`state.rs`** : les comptes, les enregistrements, les compartiments et les nœuds de
+l'arbre sont de telles tables. `State::settle` range dans les tables ce qui attendait
+au-dessus ; `chain.rs` l'appelle quand un bloc devient final et avant chaque copie.
+
+Un bloc coûte maintenant ce qu'il touche, pas ce que l'état contient. Ce que l'état
+répond ne change pas : mêmes comptes, mêmes racines, octet pour octet. Le nœud Python
+n'est pas modifié.
+
+### Ce qui le prouve
+
+- **Toutes les chaînes écrites par Python donnent toujours la même racine d'état à chaque
+  bloc**, par les deux chemins : le bloc exécuté sur une copie (ce que fait un
+  validateur) et le bloc exécuté sur l'état lui-même (ce que fait un rejeu). Les images
+  d'état, les votes et les tours passent sans que leurs vecteurs soient refaits.
+- **Une table de `layered.rs` répond comme une table ordinaire** qui aurait reçu les
+  mêmes écritures : des milliers d'écritures tirées au hasard, comparées une à une, par
+  les deux façons d'écrire (au-dessus d'une base partagée, et directement dans une base
+  tenue seule). Une copie et sa source vont chacune leur chemin sans se voir. Une base
+  partagée ne bouge pas. Beaucoup de changements au-dessus d'une base partagée ne
+  s'entassent pas : la base est copiée une fois. Les mêmes essais pour les nœuds de l'arbre.
+- **Rien ne reste au-dessus des tables une fois un bloc final** : vérifié après chaque
+  bloc de chaque chaîne (`tests/regles.rs`) et après chaque bloc rendu final par un
+  validateur (`tests/vote.rs`). C'est ce qui garde la copie suivante peu chère.
+- **Dix-huit fautes mises à la main** (une entrée retirée qui réapparaît, un compte
+  compté deux fois, un changement perdu en rangeant, un état jamais rangé...) : dix-sept
+  arrêtées par ces essais, la dix-huitième après un essai ajouté pour elle.
+- En direct : les 68 essais Python qui font tourner le nœud Rust passent (réseaux avec
+  des validateurs Python, rejeu, images d'état, script d'essai).
+
+### Ce que cela donne
+
+Le travail d'un bloc sur l'état (copier, changer cinq comptes, prendre la racine), sur la
+machine de travail, les mêmes racines avant et après :
+
+| Comptes dans l'état | Avant | Après |
+| --- | --- | --- |
+| aucun | 0,30 ms | 0,005 ms |
+| 200 | 0,38 ms | 0,03 ms |
+| 2 000 | 0,81 ms | 0,03 ms |
+| 20 000 | 8,8 ms | 0,03 ms |
+| 200 000 | 130 ms | 0,04 ms |
+
+Le rejeu d'une chaîne (le bloc exécuté sur l'état lui-même) garde sa vitesse : 0,03 ms
+par bloc avant comme après.
+
+Même montage que dans les deux premières parties (quatre validateurs Python, le
+validateur Rust installé par le script, blocs d'une seconde), la moitié du temps en moins
+de :
+
+| | Au départ | Signatures vérifiées une fois | Et état non copié |
+| --- | --- | --- | --- |
+| Calcul avant son vote | 2,93 à 3,37 ms | 2,33 à 2,40 ms | 1,54 ms |
+| Son vote part, après la proposition | 5,50 à 5,78 ms | 4,28 à 4,39 ms | 3,34 ms |
+
+Ces chiffres sont ceux de la machine de travail. Le serveur de Paris reste à mesurer, par
+le troisième essai.
+
+### Ce que cette partie ne dit pas
+
+- **La file des retraits et les listes de l'époque** (tickets, candidats, comité) sont
+  encore copiées en entier. Elles grandissent avec les retraits en cours et avec les
+  mineurs de l'heure, pas avec le nombre de comptes ; un ticket pèse 32 octets dans cette
+  liste. À revoir si les mineurs se comptent un jour par dizaines de milliers.
+- **L'écriture sur le disque n'est pas changée** (deuxième partie) : c'est toujours la
+  plus grosse part du temps avant un vote.
+- **Aucun serveur n'a été touché.**
+
+Avec cette branche, une assertion d'un essai existant est rendue juste : l'essai de la
+bascule vers le minage version 2 exigeait que l'engagement du nœud Rust soit dans le
+certificat de deux blocs précis. Quand il arrive quatrième sur quatre, il est porté par le
+bloc suivant, ce que l'essai accepte maintenant. Il avait échoué une fois sur quatre
+lancements pour cette seule raison.
