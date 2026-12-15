@@ -221,7 +221,20 @@ case "$ACTION" in
       exit 0
     fi
     if [ -n "$HELD" ] && [ "$HELD" != 0 ]; then
-      regam unstake --rpc "$TX_RPC" --key "$HOME_RUST/key.json" --amount "$(cd "$CODE_DIR" && python3 -c "import sys; from regam import UNIT; print(int(sys.argv[1]) // UNIT)" "$HELD")"
+      AMOUNT="$(cd "$CODE_DIR" && python3 -c "import sys; from regam import UNIT; print(int(sys.argv[1]) // UNIT)" "$HELD")"
+      if ! OUT="$(regam unstake --rpc "$TX_RPC" --key "$HOME_RUST/key.json" --amount "$AMOUNT" 2>&1)"; then
+        printf '%s\n' "$OUT"
+        # Mis a l'ecart pour absence, un validateur n'a plus de voix (le noeud repond qu'il ne
+        # siege plus), mais il reste inscrit au comite de l'epoque : la chaine garde son depot
+        # jusqu'a la fin de celle-ci. Vu sur le testnet de Paris le 15 decembre 2026.
+        if printf '%s' "$OUT" | grep -q "backs the votes of a committee member"; then
+          echo "Le testnet garde encore ce depot : mis a l'ecart pour absence, le validateur Rust n'a plus de voix, mais il reste inscrit au comite jusqu'a la fin de l'epoque en cours."
+          echo "Rien n'a ete modifie. Relancer au debut de la prochaine epoque (une heure au plus) : bash deploy/valider-rust-testnet.sh retirer"
+          exit 0
+        fi
+        exit 1
+      fi
+      printf '%s\n' "$OUT"
       echo "depot retire : il sera rendu au compte apres le delai de retrait"
     else
       echo "aucun depot a retirer"
