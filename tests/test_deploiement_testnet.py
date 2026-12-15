@@ -18,7 +18,7 @@ def text(name: str) -> str:
 
 
 @pytest.mark.parametrize("name", ["testnet-rsvm.sh", "testnet-rsvm-https.sh", "https.sh", "passerelle.sh",
-                                  "testnet-robinet.sh"])
+                                  "testnet-robinet.sh", "valider-rust-testnet.sh"])
 def test_the_script_parses(name):
     done = subprocess.run(["bash", "-n", os.path.join(DEPLOY, name)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
