@@ -14,6 +14,17 @@ deux donne n'est pas une valeur différente : le nœud Rust répond comme la der
 du nœud Python, et un nœud Python d'une version plus ancienne a moins de champs. Ces champs
 sont listés à part, sans être comptés comme des écarts.
 
+Deux champs d'un bloc dépendent aussi du nœud qui répond :
+- la racine des reçus qu'un nœud a calculée en exécutant le bloc (`receipts_root_rsvm`) : un
+  nœud relancé ne l'a pas pour les blocs d'avant sa reprise, il répond « rien ». Elle n'est
+  comparée que si les deux nœuds la donnent. (La racine inscrite dans l'en-tête, `rsvm_root`,
+  est toujours comparée.)
+- les signataires (`signers`) : chaque nœud garde le certificat qu'il a formé lui-même, avec
+  les premiers votes qui lui ont fait un quorum, et y ajoute les votes que le bloc suivant
+  porte. Deux nœuds peuvent donc relever des signataires différents pour un même bloc, le
+  plus souvent quand des nœuds viennent d'être relancés. Ces blocs sont dits à part, sans
+  être comptés comme des écarts.
+
 La chaîne avance pendant qu'on interroge : une série de questions n'est retenue que si les
 deux nœuds étaient au même bloc au début et à la fin ; sinon elle est refaite.
 
@@ -67,6 +78,7 @@ class Series:
         self.compared = 0
         self.differ = []                       # (question, field, Python's value, Rust's value)
         self.only_python, self.only_rust = set(), set()
+        self.certificates = []                 # blocks whose signers the two nodes noted differently
 
     def same(self, path, own=()):
         """Ask both; returns the Rust node's answer when it is a good one."""
@@ -87,6 +99,16 @@ class Series:
             for name in own:
                 ja.pop(name, None)
                 jb.pop(name, None)
+            if path.startswith("/block/"):
+                # computed by a node that executed the block in this run: one that read it
+                # from its base at start has none to give
+                if ja.get("receipts_root_rsvm") is None or jb.get("receipts_root_rsvm") is None:
+                    ja.pop("receipts_root_rsvm", None)
+                    jb.pop("receipts_root_rsvm", None)
+                # each node keeps the certificate it formed itself
+                if ja.get("signers") and jb.get("signers") and ja["signers"] != jb["signers"]:
+                    self.certificates.append(path.rsplit("/", 1)[1])
+                    del ja["signers"], jb["signers"]
         differ = []
         gaps(ja, jb, path.split("/")[1], differ, self.only_python, self.only_rust)
         self.differ += [(path, field.split(".", 1)[-1], x, y) for field, x, y in differ]
@@ -153,12 +175,20 @@ def main():
         for path, field, a, b in series.differ[:12]:
             print(f"  {path} : {field} : Python {short(a)}, Rust {short(b)}")
         return 1
-    if not series.only_rust and not series.only_python:
+    if series.certificates:
+        blocks = ", ".join(sorted(set(series.certificates), key=int))
+        print(f"API : {series.compared} réponses comparées au bloc {top} : les mêmes valeurs ; seuls diffèrent les "
+              f"signataires relevés pour {len(set(series.certificates))} bloc(s) ({blocks}) : chaque nœud garde le "
+              "certificat qu'il a formé lui-même")
+    elif not series.only_rust and not series.only_python:
         print(f"API : {series.compared} réponses comparées au bloc {top}, les mêmes pour le nœud Python et "
               f"le nœud Rust")
         return 0
-    print(f"API : {series.compared} réponses comparées au bloc {top} : les mêmes valeurs dans tous les champs "
-          f"que les deux nœuds donnent")
+    if not series.only_rust and not series.only_python:
+        return 0
+    if not series.certificates:
+        print(f"API : {series.compared} réponses comparées au bloc {top} : les mêmes valeurs dans tous les champs "
+              f"que les deux nœuds donnent")
     if series.only_rust:
         print("API : champs que le nœud Python de ce serveur ne donne pas (son code est d'une version plus "
               "ancienne) : " + ", ".join(sorted(series.only_rust)))

@@ -312,6 +312,18 @@ def chain_vie(rng, blocks):
 def chain_mainnet(rng, blocks):
     """Like the mainnet today: version 1 tickets, no contracts, rules that start
     later, a committee drawn among more candidates than seats."""
+    while True:
+        sim = mainnet_once(rng, blocks)
+        if sim is not None:
+            return sim
+
+
+def mainnet_once(rng, blocks):
+    """The chain of chain_mainnet with the keys of this try. None when the draw of the
+    committee (three votes among sixteen, by the hash of each key) gave all three to one
+    member: the chain needs a member that leaves and others that stay. It happens about
+    three times in a hundred (4 x C(4,3) / C(16,3)); the keys are new at every try, the
+    next one is another draw."""
     p = Params(epoch_blocks=5, committee_min=3, committee_max=3, max_lottery_entries=4, max_block_txs=40,
                puzzle_log_n=4, puzzle_r=1, puzzle_bits=2, unbonding_blocks=6, max_block_tickets=3)
     rules = {MANDATE_LOCK: 11, TOKENS: 16, CONTRACTS: NEVER, CONTRACT_RECEIPTS: NEVER, POLW2: NEVER,
@@ -323,7 +335,8 @@ def chain_mainnet(rng, blocks):
                 sim.send(stake, k, 2 * p.min_deposit)
         elif height == 7:                     # before the rule: a member may still withdraw it all
             st = sim.chain.state
-            assert len(st.committee) > 1
+            if len(st.committee) < 2:
+                return None
             leaver = min(zip(st.committee_votes, st.committee))[1]
             sim.send(unstake, next(k for k in sim.vkeys if k.address == leaver), 4 * p.min_deposit)
         else:
@@ -332,7 +345,9 @@ def chain_mainnet(rng, blocks):
             sim.create_assets(contracts_on=False)
         if 21 <= height <= 25:                # an epoch with a single miner: the whole pool is its
             st = sim.chain.state
-            sim.mine([(k, False) for k in sim.users if st.get(k.address).stake >= p.min_deposit][:1])
+            if height == 21:                  # chosen once: the traffic may give another user a deposit meanwhile
+                lone = [(k, False) for k in sim.users if st.get(k.address).stake >= p.min_deposit][:1]
+            sim.mine(lone)
         elif not 6 <= height <= 10:           # an epoch without any ticket: the committee stays
             sim.mine(sim.miners())
         sim.step()

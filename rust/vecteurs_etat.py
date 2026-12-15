@@ -40,12 +40,16 @@ def pictures(rng, blocks):
     net, vkeys, genesis = LocalNetwork.create([10 * P.min_deposit] * 4, {k.address: 6_000 * UNIT for k in users},
                                               P, liquid=10 * UNIT)
     chain = net.nodes[0].chain
-    nonces = {k.address: 0 for k in users}
     compteur = compile_script(open(os.path.join(ROOT, "docs", "exemples-rsvm", "compteur.rsc")).read())
 
+    def nonce(k):
+        # The next free one, asked from the node: the ticket a user mines at every epoch takes
+        # one too. Counted here by hand, the count fell behind at the first ticket, and most of
+        # what followed was refused ("nonce already used").
+        return net.nodes[0].mempool.pending_nonce(k.address)
+
     def send(make, k, *args, **kw):
-        net.submit(make(k, *args, nonces[k.address], FEE, CID, **kw))
-        nonces[k.address] += 1
+        net.submit(make(k, *args, nonce(k), FEE, CID, **kw))
 
     out, contract, tid, cid = [], None, None, None
     for height in range(1, blocks + 1):
@@ -53,15 +57,16 @@ def pictures(rng, blocks):
         if height == 1:
             for k in users:
                 send(stake, k, 2 * P.min_deposit)
-            tid = tokens.token_id(users[0].address, nonces[users[0].address])
+            tid = tokens.token_id(users[0].address, nonce(users[0]))
             send(lambda k, *x: token_create(k, 1000, 0, "VEC", "Vecteur", *x), users[0])
-            cid = nfts.collection_id(users[1].address, nonces[users[1].address])
+            cid = nfts.collection_id(users[1].address, nonce(users[1]))
             send(lambda k, *x: collection_create(k, "ART", "Collection", *x), users[1])
-            contract = contract_address(users[2].address, nonces[users[2].address])
-            net.submit(contract_deploy(users[2], compteur.runtime, nonces[users[2].address], P.base_fee, CID,
+            contract = contract_address(users[2].address, nonce(users[2]))
+            net.submit(contract_deploy(users[2], compteur.runtime, nonce(users[2]), P.base_fee, CID,
                                        400_000, init=compteur.init))
-            nonces[users[2].address] += 1
         else:
+            if height == 2:                   # in every set, whatever the draws: a deposit on its way out
+                send(unstake, users[3], UNIT)
             send(transfer, a, b.address, rng.randrange(1, 50) * UNIT)
             roll = rng.random()
             if roll < 0.25:
@@ -72,9 +77,8 @@ def pictures(rng, blocks):
                 send(lambda k, *x: nft_mint(k, cid, a.address, *x, label="p"), users[1])
             elif roll < 0.85:
                 k = rng.choice(users)
-                net.submit(contract_call(k, contract, compteur.call_data("increment"), nonces[k.address],
+                net.submit(contract_call(k, contract, compteur.call_data("increment"), nonce(k),
                                          P.base_fee, CID, 100_000))
-                nonces[k.address] += 1
         net.mine(extra_keys=users)
         block, _ = net.step()
         assert block.header.height == height
