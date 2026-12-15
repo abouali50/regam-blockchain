@@ -405,6 +405,32 @@ def test_the_api_comparer_tells_same_from_different():
     code, said = compare(answers(), answers(height=4))                # never on the same block
     assert code == 2 and "bloc stable" in said, said
 
+    # Two fields of a block depend on the node that answers. The root of the receipts a node
+    # worked out when it executed the block: a node started again has none for the blocks
+    # before its restart. It is compared only when both give one.
+    other = format_address(bytes(range(1, 33)))
+    restarted, ran = answers(), answers()
+    for h in (2, 3, 4):
+        restarted[f"/block/{h}"] = (200, {**restarted[f"/block/{h}"][1], "receipts_root_rsvm": None})
+        ran[f"/block/{h}"] = (200, {**ran[f"/block/{h}"][1], "receipts_root_rsvm": "ab" * 32})
+    for a, b in ((restarted, ran), (ran, restarted)):
+        code, said = compare(a, b)
+        assert code == 0 and "10 réponses comparées au bloc 5, les mêmes pour le nœud Python" in said, said
+    apart = {**ran, "/block/3": (200, {**ran["/block/3"][1], "receipts_root_rsvm": "cd" * 32})}
+    code, said = compare(ran, apart)                                  # both give one, and not the same
+    assert code == 1 and "1 valeurs différentes" in said and "/block/3 : receipts_root_rsvm" in said, said
+    # The signers: each node keeps the certificate it made itself, so two nodes may note
+    # other signers for one block. Said apart, with the blocks; not counted as a difference
+    mine = {**answers(), "/block/2": (200, {**answers()["/block/2"][1], "signers": [address, other]}),
+            "/block/4": (200, {**answers()["/block/4"][1], "signers": [other]})}
+    code, said = compare(answers(), mine)
+    assert code == 0 and "seuls diffèrent les signataires relevés pour 2 bloc(s) (2, 4)" in said, said
+    assert "les mêmes pour le nœud Python et le nœud Rust" not in said and "valeurs différentes" not in said
+    # ... and it hides no other difference in the same block
+    mine["/block/4"] = (200, {**mine["/block/4"][1], "proposer": other})
+    code, said = compare(answers(), mine)
+    assert code == 1 and "/block/4 : proposer" in said and "signers" not in said, said
+
 
 def test_the_rust_api_at_the_turn_of_an_epoch(noeud, tmp_path):
     """The last block of an epoch is final: the next block opens a new epoch, with a new

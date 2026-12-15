@@ -417,6 +417,23 @@ Chaque valeur que les deux nœuds donnent doit être la même. Un champ qu'un se
 donne est listé à part, sans être compté comme un écart : le nœud Rust répond comme la
 dernière version du nœud Python, et un serveur peut faire tourner une version plus ancienne.
 
+Deux champs d'un bloc dépendent du nœud qui répond, et ne font plus crier l'outil à tort
+(15 décembre 2026, trouvé en répétant l'essai du testnet avec des nœuds Python relancés
+juste avant) :
+
+- la racine des reçus qu'un nœud calcule en exécutant le bloc : un nœud Python relancé ne
+  l'a pas pour les blocs d'avant sa reprise, il répond « rien », et le nœud Rust, qui a
+  tout relu, la donne. Elle n'est comparée que si les deux nœuds la donnent ; la racine
+  inscrite dans l'en-tête, elle, l'est toujours ;
+- les signataires : chaque nœud garde le certificat qu'il a formé lui-même, avec les
+  premiers votes qui lui ont fait un quorum. Deux nœuds peuvent relever des signataires
+  différents pour un même bloc. Ces blocs sont dits à part, sans être comptés comme des
+  écarts, et sans cacher une autre différence dans le même bloc.
+
+Sans cela, « etat » de `deploy/valider-rust-testnet.sh` pouvait dire « ÉCHEC » pour un
+essai qui se passe bien. Quatre cas de plus dans l'essai de cet outil
+(`tests/test_rust_reseau.py`).
+
 **Testnet RSVM de Paris, 13 décembre 2026.** 9 685 blocs suivis depuis le genesis, dont 55
 en direct ; 42 réponses comparées au bloc 9 631, les mêmes octets pour les deux nœuds. Aucune
 transaction n'a circulé pendant l'essai : la file du nœud Rust n'y a rien reçu.
