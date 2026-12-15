@@ -34,7 +34,8 @@
 //!                             écrit avant que le vote ne parte) et la clé de nœud ; exigé avec --cle
 //!   --ecoute <hôte:port>      accepter aussi les connexions (port 0 : un port libre)
 //!   --delais <a,b,c,d,e>      en secondes : pause entre deux blocs, attente d'une proposition,
-//!                             des votes, des engagements, période des échos
+//!                             des votes, des engagements, période des échos ; sans cela,
+//!                             ceux d'un nœud Python lancé par `regam node` sur ce réseau
 //!   --minage non              ne pas miner le ticket de chaque époque
 //!   --blocs <n>               s'arrêter après n blocs rendus finals par ce nœud
 //!   --duree <secondes>        s'arrêter après cette durée (défaut : 60)
@@ -271,6 +272,15 @@ fn valide(args: &[String]) -> Result<(), String> {
     if let Some(listener) = &listen {
         println!("ecoute {}", listener.local_addr().map_err(|e| e.to_string())?);
     }
+    // Without --delais: the delays of a Python node started by `regam node` on this
+    // network (regam/__main__.py), so that a Rust validator waits for a proposal as
+    // long as the Python validators it sits with.
+    let timing = timing.unwrap_or_else(|| {
+        let block_time = genesis.params.block_time_ms as f64 / 1000.0;
+        Timing { block_interval: block_time, propose: (2.0 * block_time).max(2.0), ..Timing::default() }
+    });
+    println!("delais {},{},{},{},{}", timing.block_interval, timing.propose, timing.prevote, timing.precommit, timing.gossip);
+    let timing = Some(timing);
     let log = Box::new(|line: String| {
         println!("{line}");
         let _ = std::io::stdout().flush();

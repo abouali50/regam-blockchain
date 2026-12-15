@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from regam import UNIT, KeyPair, Node, format_address, noise, transfer
+from regam import UNIT, KeyPair, Node, format_address, noise, stake, transfer
 from regam.block import NIL, PRECOMMIT, PREVOTE, Block, Commit, Vote
 from regam.codec import Writer
 from regam.consensus import make_vote, select_proposer
@@ -137,6 +137,10 @@ async def launch_watched(genesis, keys):
     return nodes
 
 
+def epoch_of_height(height):
+    return (height - 1) // PARAMS.epoch_blocks
+
+
 def certificates(node, since=1):
     """(block, its finality certificate) of every block this Python node holds."""
     chain = node.node.chain
@@ -145,14 +149,14 @@ def certificates(node, since=1):
         yield Block.decode(raw_block), Commit.decode(raw_commit)
 
 
-def never_signed_twice(nodes, key):
+def never_signed_twice(nodes, key, deposit=10 * PARAMS.min_deposit):
     """No Python node holds two different votes of this validator for one step, its
     deposit is whole, and it was not put aside for it."""
     for n in nodes:
         assert not n.faults, f"un nœud Python a trouvé une faute chez un pair : {n.faults}"
         assert key.address not in n.node.evidence, "deux votes différents pour la même étape"
         account = n.node.chain.state.committed(key.address)
-        assert not account.jailed and account.stake == 10 * PARAMS.min_deposit
+        assert not account.jailed and account.stake == deposit
         for block, _ in certificates(n):
             for e in block.evidence:
                 who = "le validateur Rust" if e.vote_a.validator == key.address else e.vote_a.validator.hex()[:12]
@@ -664,3 +668,97 @@ def test_the_rust_validator_signs_nothing_while_its_disk_refuses(noeud, tmp_path
             await stop_all(nodes, *([rust] if rust else []))
 
     asyncio.run(scenario())
+
+
+def test_a_rust_validator_enters_the_committee_by_its_deposit_and_its_ticket(noeud, tmp_path):
+    """What the Paris testnet will ask of it (third stage of step 5c), on this machine
+    first: the Rust node holds a key that has no seat in the genesis. It follows and
+    signs nothing that counts; it mines no ticket while it has no deposit; once coins
+    are sent to it and a deposit is locked, it mines its ticket as a candidate, is drawn
+    into the committee at the next epoch, proposes blocks the four Python validators
+    make final, has its commitments in their certificates, and keeps its seat at the
+    epoch after. A kill in the middle and it comes back with its signing file, to the
+    same seat, without a second vote for any step."""
+    async def scenario():
+        genesis, vkeys, (alice, _) = make_genesis(4, PARAMS)
+        newcomer = KeyPair.generate()
+        me, deposit = newcomer.address, 2 * PARAMS.min_deposit
+        nodes = await launch_watched(genesis, vkeys)
+        chain = nodes[0].node.chain
+        rust = again = None
+        try:
+            await wait_until(lambda: min(heights(nodes)) >= 8)
+            rust = await start_rust(noeud, tmp_path, genesis, newcomer, nodes, duration=120)
+            await rust.until("vote actif")
+            # no deposit: no ticket, no seat, and the chain goes on without it
+            await wait_until(lambda: chain.height >= PARAMS.epoch_blocks + 4, timeout=40)
+            assert me not in chain.validators and len(chain.validators) == 4
+            assert not rust.said("ticket de minage") and not rust.said("ALERTE")
+            for block, commit in certificates(nodes[0]):
+                assert block.header.proposer != me and me not in {v.validator for v in commit.votes}
+
+            # coins, then a deposit, both through Python nodes: the Rust node only follows them
+            nodes[0].submit_tx(transfer(alice, me, 3_000 * UNIT, 0, FEE, PARAMS.chain_id))
+            await wait_until(lambda: chain.state.committed(me).balance == 3_000 * UNIT)
+            nodes[1].submit_tx(stake(newcomer, deposit, 0, FEE, PARAMS.chain_id))
+            await rust.until("ticket de minage résolu", timeout=40)
+            await wait_until(lambda: me in chain.validators, timeout=40)
+            entered = chain.height
+            assert len(chain.validators) == 5
+
+            def seat(since):
+                """Blocks it proposed, and certificates that hold its commitment, in what
+                the Python validators keep from this block on."""
+                mine = signed = 0
+                for n in nodes:
+                    for block, commit in certificates(n, since=since):
+                        mine += block.header.proposer == me
+                        signed += me in {v.validator for v in commit.votes}
+                return mine // len(nodes), signed
+
+            await wait_until(lambda: min(seat(entered)) >= 3, timeout=60)
+
+            # killed where it sits, it comes back to the same seat with its signing file
+            await rust.kill()
+            killed = chain.height
+            await wait_until(lambda: chain.height >= killed + 5, timeout=40)    # the four go on without it
+            again = await start_rust(noeud, tmp_path, genesis, newcomer, nodes, duration=120)
+            await again.until("vote actif")
+            back = int(again.said("vote actif")[0].split()[-1])
+            assert back > killed
+            await wait_until(lambda: min(seat(back)) >= 3, timeout=60)
+
+            # and at the epoch after the one it entered, it still sits: it mined again
+            await wait_until(lambda: chain.mining_info()[0] >= epoch_of_height(entered) + 2, timeout=60)
+            assert me in chain.validators and len(chain.validators) == 5
+            assert chain.state.committed(me).ticket_epoch >= chain.mining_info()[0] - 1
+            assert rust.said("ticket de minage résolu") or again.said("ticket de minage résolu")
+            assert not again.said("ALERTE") and not again.said("ÉCHEC")
+            never_signed_twice(nodes, newcomer, deposit)
+        finally:
+            await stop_all(nodes, *[r for r in (rust, again) if r])
+
+    asyncio.run(scenario())
+
+
+def test_the_rust_node_waits_as_long_as_a_python_node_started_on_the_same_network(noeud, tmp_path):
+    """Without --delais, the delays of `regam node` (regam/__main__.py): the pause between
+    two blocks is the block time of the network, and a proposal is waited for twice that
+    long, two seconds at least. A Rust validator that sits with Python validators on a
+    server gives up on a proposal when they do, not before."""
+    with open(os.path.join(ROOT, "regam", "__main__.py"), encoding="utf-8") as f:
+        assert "timing = Timing(block_interval=block_time, propose=max(2.0, 2 * block_time))" in f.read()
+
+    def delays(block_time_ms, *extra):
+        params = dataclasses.replace(PARAMS, block_time_ms=block_time_ms)
+        genesis, _, _ = make_genesis(4, params)
+        path = os.path.join(str(tmp_path), f"genesis-{block_time_ms}.json")
+        with open(path, "w") as f:
+            f.write(genesis.to_json())
+        done = subprocess.run([noeud, "valide", path, "--pair", "127.0.0.1:1", "--duree", "1", *extra],
+                              capture_output=True, text=True, timeout=60)
+        return [line for line in done.stdout.splitlines() if line.startswith("delais ")]
+
+    assert delays(2000) == ["delais 2,4,1,1,1"]                  # the mainnet, the Paris testnet
+    assert delays(500) == ["delais 0.5,2,1,1,1"]
+    assert delays(50, "--delais", DELAYS) == ["delais 0.05,0.4,0.2,0.2,0.2"]
