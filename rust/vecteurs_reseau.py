@@ -10,6 +10,11 @@ découpage d'un message en enregistrements chiffrés, et l'encodage des messages
 observateur envoie. La poignée de main hybride (ML-KEM-768) tire de l'aléa des deux
 côtés : elle est vérifiée en direct, Rust contre Python, par tests/test_rust_reseau.py.
 
+La preuve post-quantique de l'identité d'un nœud (regam/pqauth.py) : l'empreinte d'une
+clé, ce qu'une preuve signe, des preuves faites par Python que Rust doit accepter, et les
+mêmes abîmées qu'il doit refuser. Dans la poignée de main classique, l'empreinte à
+laquelle la charge de chaque message est liée (ce qu'une preuve signe).
+
 Auteur : Aziz Mernissi
 """
 import argparse
@@ -21,7 +26,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from regam import noise                                               # noqa: E402
+from regam import noise, pqauth                                       # noqa: E402
+from regam.crypto import KeyPair                                      # noqa: E402
 from regam.codec import Writer                                        # noqa: E402
 from regam.noise import CipherState, NoiseXX                          # noqa: E402
 from regam.p2p import RECORD, encode_peers                            # noqa: E402
@@ -79,13 +85,17 @@ def build(seed):
                     noise.key_from_bytes(raw["e_i"]), hybrid=False)
         b = NoiseXX(False, noise.key_from_bytes(raw["s_r"]), prologue,
                     noise.key_from_bytes(raw["e_r"]), hybrid=False)
-        m1 = a.write(payloads[0])
-        assert b.read(m1) == payloads[0]
-        m2 = b.write(payloads[1])
-        assert a.read(m2) == payloads[1]
-        m3 = a.write(payloads[2])
-        assert b.read(m3) == payloads[2]
+        # what the payload of each message is bound to: the writer is handed it, the
+        # reader keeps it, and they are the same
+        liees = []
+        m1 = a.write(lambda t: liees.append(t) or payloads[0])
+        assert b.read(m1) == payloads[0] and b.payload_hash == liees[0]
+        m2 = b.write(lambda t: liees.append(t) or payloads[1])
+        assert a.read(m2) == payloads[1] and a.payload_hash == liees[1]
+        m3 = a.write(lambda t: liees.append(t) or payloads[2])
+        assert b.read(m3) == payloads[2] and b.payload_hash == liees[2]
         assert a.complete and b.complete and a.handshake_hash == b.handshake_hash
+        assert len(set(liees)) == 3
         aller = [rb(rng.randrange(1, 50)) for _ in range(3)]
         retour = [rb(rng.randrange(1, 50)) for _ in range(3)]
         mains.append({
@@ -95,6 +105,7 @@ def build(seed):
             "prologue": prologue.hex(),
             "charges": [p.hex() for p in payloads],
             "messages": [m1.hex(), m2.hex(), m3.hex()],
+            "liees": [t.hex() for t in liees],
             "empreinte": a.handshake_hash.hex(),
             "aller": [[p.hex(), a.send_cipher.encrypt(b"", p).hex()] for p in aller],
             "retour": [[p.hex(), b.send_cipher.encrypt(b"", p).hex()] for p in retour],
@@ -123,9 +134,39 @@ def build(seed):
         "pairs_vide": encode_peers([]).hex(),
         "blocs_vide": Writer().u32(0).done().hex(),
     }
+    # the post-quantum proof of a node's identity (regam/pqauth.py)
+    preuves = []
+    for initiator in (True, False, True):
+        graine_cle, transcript, node_key = rb(32), rb(64), rb(32)
+        cle = KeyPair.from_seed(graine_cle)
+        proof = pqauth.make_proof(cle, initiator, transcript, node_key)
+        assert pqauth.check_proof(proof, initiator, transcript, node_key) == cle.public
+        at = rng.randrange(1, len(proof))
+        refusees = {
+            "un octet changé": proof[:at] + bytes([proof[at] ^ 1]) + proof[at + 1:],
+            "tronquée": proof[:-1],
+            "trop longue": proof + b"\x00",
+            "autre version": b"\x02" + proof[1:],
+            "autre algorithme": proof[:1] + b"\x02" + proof[2:],
+        }
+        for refusee in refusees.values():
+            try:
+                pqauth.check_proof(refusee, initiator, transcript, node_key)
+            except pqauth.ProofError:
+                continue
+            raise AssertionError("une preuve abîmée a été acceptée")
+        preuves.append({
+            "graine": graine_cle.hex(), "publique": cle.public.hex(),
+            "empreinte": pqauth.fingerprint(cle.public).hex(),
+            "initiateur": initiator, "liee": transcript.hex(), "cle_noeud": node_key.hex(),
+            "signe": pqauth._signed(initiator, transcript, node_key).hex(),
+            "preuve": proof.hex(),
+            "refusees": {name: refusee.hex() for name, refusee in refusees.items()},
+        })
     return {"graine": seed, "enregistrement": RECORD, "kdf": kdf,
             "sens": {"cle": sens_key.hex(), "liste": sens}, "mains": mains,
-            "trames": {"cle": trame_key.hex(), "liste": trames}, "messages": messages}
+            "trames": {"cle": trame_key.hex(), "liste": trames}, "messages": messages,
+            "preuves": {"taille": pqauth.PROOF_LEN, "liste": preuves}}
 
 
 def main():

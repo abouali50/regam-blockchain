@@ -44,6 +44,11 @@
 //!                             ses fils (étape 6 ; lu par deploy/lire-mesure-rust.py). Ne
 //!                             change rien à ce que fait le nœud
 //!   --duree <secondes>        s'arrêter après cette durée (défaut : 60)
+//!   --pq <mode>               preuve post-quantique de l'identité des pairs (pqauth.rs) : ce que
+//!                             fait le nœud d'un pair qui n'en montre pas. learn (défaut) : accepté ;
+//!                             pinned : refusé s'il en a déjà montré une ; required : refusé ;
+//!                             non : ce nœud lui-même n'en montre pas (comme une version d'avant)
+//!   --pq-pair <clé>=<empreinte>  l'empreinte post-quantique attendue d'un pair (plusieurs fois)
 //!   --regles, --api, --tx     comme pour `observe`
 //!
 //!   regam-noeud empreinte < bloc
@@ -54,6 +59,7 @@ use regam_core::genesis::Genesis;
 use regam_core::rules::Rules;
 use regam_core::driver::Timing;
 use regam_noeud::observer::{Observer, Stop};
+use regam_noeud::pqauth;
 use regam_noeud::service::{Options, Service};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -219,6 +225,7 @@ fn valide(args: &[String]) -> Result<(), String> {
     let genesis = Genesis::from_json(&std::fs::read_to_string(&args[0]).map_err(|e| format!("{} : {e}", args[0]))?)?;
     let (mut peers, mut key_file, mut folder, mut listen, mut rules, mut timing) = (Vec::new(), None, None, None, None, None);
     let (mut mine, mut want, mut duration, mut api, mut accept_tx, mut measure) = (true, None, 60u64, None, false, None);
+    let (mut pq_mode, mut pq_pins) = (Some(pqauth::Mode::Learn), std::collections::HashMap::new());
     let mut rest = args[1..].iter();
     while let Some(option) = rest.next() {
         let value = rest.next().ok_or(format!("{option} attend une valeur"))?;
@@ -255,6 +262,17 @@ fn valide(args: &[String]) -> Result<(), String> {
             "--api" => api = Some(std::net::TcpListener::bind(value).map_err(|e| format!("API sur {value} : {e}"))?),
             "--tx" => accept_tx = value == "oui",
             "--mesure" => measure = Some(value.clone()),
+            // "non": as a node of the version before, which sends no proof and reads none
+            "--pq" => {
+                pq_mode = match value.as_str() {
+                    "non" => None,
+                    mode => Some(pqauth::Mode::parse(mode).ok_or("--pq attend learn, pinned, required ou non")?),
+                }
+            }
+            "--pq-pair" => {
+                let (node_key, pin) = value.split_once('=').ok_or("--pq-pair attend <clé de nœud>=<empreinte post-quantique>")?;
+                pq_pins.insert(unhex32(node_key)?, unhex32(pin)?);
+            }
             other => return Err(format!("option inconnue : {other}")),
         }
     }
@@ -275,6 +293,25 @@ fn valide(args: &[String]) -> Result<(), String> {
         None => regam_noeud::noise::generate_key(),
     };
     println!("noeud {}", hex(&regam_noeud::noise::public_bytes(&node_key)));
+    // The post-quantum key of the node and what it remembers of its peers', kept in its
+    // folder with its node key (pqauth.rs).
+    let pq = match (pq_mode, &folder) {
+        (None, _) => pqauth::Auth::none(),
+        (Some(mode), Some(folder)) => {
+            let pins = pqauth::Pins::new(Some(format!("{folder}/pq_pins.json")), pq_pins)?;
+            pqauth::Auth::new(pqauth::load_or_create_key(folder)?, mode, pins)
+        }
+        (Some(mode), None) => {
+            let mut auth = pqauth::Auth::fresh();
+            auth.mode = mode;
+            auth.fix(pq_pins);
+            auth
+        }
+    };
+    match pq.id() {
+        Some(id) => println!("cle_pq {} mode {}", hex(&id), pq.mode.name()),
+        None => println!("cle_pq aucune"),
+    }
     if let Some(listener) = &listen {
         println!("ecoute {}", listener.local_addr().map_err(|e| e.to_string())?);
     }
@@ -294,7 +331,7 @@ fn valide(args: &[String]) -> Result<(), String> {
     if let Some(path) = &measure {
         println!("mesure {path}");
     }
-    let mut node = Service::start(Options { genesis, rules, validator, node_key, peers, listener: listen, timing, mine, measure }, log)?;
+    let mut node = Service::start(Options { genesis, rules, validator, node_key, pq, peers, listener: listen, timing, mine, measure }, log)?;
     {
         let ledger = node.ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         println!("genese {}", hex(&ledger.chain.genesis_hash));
@@ -349,12 +386,25 @@ fn essai_reponse(args: &[String]) -> Result<(), String> {
     let prologue: Vec<u8> = (0..args[0].len() / 2).map(|i| u8::from_str_radix(&args[0][2 * i..2 * i + 2], 16).unwrap_or(0)).collect();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let key = noise::generate_key();
+    // a second word: "non" answers as a node of the version before, which proves no
+    // post-quantum key; "required" refuses a peer that proves none
+    let auth = match args.get(1).map(String::as_str) {
+        Some("non") => pqauth::Auth::none(),
+        Some(mode) => {
+            let mut auth = pqauth::Auth::fresh();
+            auth.mode = pqauth::Mode::parse(mode).ok_or("mode inconnu")?;
+            auth
+        }
+        None => pqauth::Auth::fresh(),
+    };
     println!("port {}", listener.local_addr().map_err(|e| e.to_string())?.port());
     println!("cle {}", hex(&noise::public_bytes(&key)));
+    println!("cle_pq {}", auth.id().map(|id| hex(&id)).unwrap_or_else(|| "aucune".into()));
     let _ = std::io::stdout().flush();
     let (stream, _) = listener.accept().map_err(|e| e.to_string())?;
-    let mut link = Link::accept(stream, key, &prologue).map_err(|e| e.to_string())?;
+    let mut link = Link::accept(stream, key, &prologue, &auth).map_err(|e| e.to_string())?;
     println!("pair {}", hex(&link.remote));
+    println!("pair_pq {}", link.remote_pq.map(|id| hex(&id)).unwrap_or_else(|| "aucune".into()));
     let _ = std::io::stdout().flush();
     loop {
         match link.poll(Duration::from_secs(10)) {
@@ -382,13 +432,14 @@ fn main() {
         Some("observe") if args.len() >= 4 => observe(&args[2..]),
         Some("valide") if args.len() >= 3 => valide(&args[2..]),
         Some("empreinte") if args.len() == 2 => empreinte(),
-        Some("essai-reponse") if args.len() == 3 => essai_reponse(&args[2..]),
+        Some("essai-reponse") if args.len() == 3 || args.len() == 4 => essai_reponse(&args[2..]),
         _ => {
             eprintln!(
                 "usage : regam-noeud observe <genesis.json> <hôte:port> [--reprise f] [--pair clé] \
                  [--regles f] [--blocs n] [--duree s] [--api hôte:port] [--tx oui]\n\
                  \x20       regam-noeud valide <genesis.json> --pair <hôte:port> [--pair …] [--cle f --dossier d] \
-                 [--ecoute hôte:port] [--delais a,b,c,d,e] [--minage non] [--blocs n] [--duree s] [--mesure f]"
+                 [--ecoute hôte:port] [--delais a,b,c,d,e] [--minage non] [--blocs n] [--duree s] [--mesure f] \
+                 [--pq learn|pinned|required|non] [--pq-pair clé=empreinte]"
             );
             std::process::exit(2);
         }

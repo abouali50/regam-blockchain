@@ -19,6 +19,11 @@ recorded today stays secret even for a future quantum computer ("harvest now,
 decrypt later"), and if ML-KEM were ever broken, X25519 still protects it.
 The classic pattern (hybrid=False) is kept only to cross-check this code against an
 independent implementation.
+
+A handshake message may carry a payload, encrypted and bound to everything exchanged
+before it. `payload_hash` is the hash of that "everything" for the last message read,
+and `write` hands it to a function that builds the payload: this is where a node adds
+its post-quantum proof of identity (pqauth.py).
 """
 from __future__ import annotations
 
@@ -133,6 +138,7 @@ class NoiseXX:
         self._step = 0
         self.send_cipher: CipherState | None = None
         self.recv_cipher: CipherState | None = None
+        self.payload_hash: bytes | None = None   # what the payload of the last message read is bound to
         self._mix_hash(prologue)
 
     # ---------------------------------------------------------- symmetric state
@@ -189,7 +195,9 @@ class NoiseXX:
         return chunk, pos + size
 
     # ----------------------------------------------------------------- messages
-    def write(self, payload: bytes = b"") -> bytes:
+    def write(self, payload=b"") -> bytes:
+        """`payload`: bytes, or a function that receives the hash of everything
+        exchanged so far (this message's keys included) and returns the bytes."""
         out = b""
         for token in self._expect(True):
             if token == "e":
@@ -213,6 +221,8 @@ class NoiseXX:
                 out += self._encrypt_and_hash(public_bytes(self._s))
             else:
                 self._mix_dh(token)
+        if callable(payload):
+            payload = payload(self._h)
         out += self._encrypt_and_hash(payload)
         self._finish()
         return out
@@ -242,6 +252,7 @@ class NoiseXX:
                 self.remote_static = self._decrypt_and_hash(chunk)
             else:
                 self._mix_dh(token)
+        self.payload_hash = self._h
         payload = self._decrypt_and_hash(message[pos:])
         self._finish()
         return payload

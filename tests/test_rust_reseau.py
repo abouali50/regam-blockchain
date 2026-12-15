@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from regam import UNIT, KeyPair, LocalNetwork, Params, checkpoint, format_address, noise, stake, transfer, unstake
+from regam import UNIT, KeyPair, LocalNetwork, Params, checkpoint, format_address, noise, pqauth, stake, transfer, unstake
 from regam import nfts, tokens
 from regam.block import Block, Commit
 from regam.codec import Reader, Writer
@@ -66,26 +66,41 @@ async def observe(noeud, *args, timeout=120):
                                    capture_output=True, text=True, timeout=timeout)
 
 
+async def dial_rust(noeud, prologue, *mode, proof=True):
+    """Python calls a Rust node that answers (`regam-noeud essai-reponse`), with or
+    without its post-quantum proof. Returns the Rust process, the connection once the
+    handshake is done, and what each side learned of the other."""
+    rust = await asyncio.create_subprocess_exec(noeud, "essai-reponse", prologue.hex(), *mode,
+                                                stdout=asyncio.subprocess.PIPE)
+    port = int((await rust.stdout.readline()).split()[1])
+    rust_key = bytes.fromhex((await rust.stdout.readline()).split()[1].decode())
+    rust_pq = (await rust.stdout.readline()).split()[1].decode()
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    peer, key, pq_key = Peer(reader, writer, True), noise.generate_key(), KeyPair.generate()
+    hs = NoiseXX(True, key, prologue)
+    peer.write_raw(hs.write())
+    theirs = hs.read(await peer.read_raw())
+    proved = pqauth.check_proof(theirs, False, hs.payload_hash, hs.remote_static)
+    mine = (lambda t: pqauth.make_proof(pq_key, True, t, noise.public_bytes(key))) if proof else b""
+    peer.write_raw(hs.write(mine))
+    assert hs.complete and hs.remote_static == rust_key
+    peer._tx, peer._rx = hs.send_cipher, hs.recv_cipher
+    return rust, peer, {"rust_pq": rust_pq, "proved": proved, "key": key, "pq_key": pq_key}
+
+
 def test_python_dials_a_rust_node(noeud):
-    """Python starts the hybrid handshake, Rust answers it; then messages of every size."""
+    """Python starts the hybrid handshake, Rust answers it, and each checks the
+    post-quantum proof of the other; then messages of every size."""
     prologue = b"regam/p2p/1" + bytes(range(32))
 
     async def scenario():
-        rust = await asyncio.create_subprocess_exec(noeud, "essai-reponse", prologue.hex(),
-                                                    stdout=asyncio.subprocess.PIPE)
+        rust, peer, seen = await dial_rust(noeud, prologue)
         try:
-            port = int((await rust.stdout.readline()).split()[1])
-            rust_key = bytes.fromhex((await rust.stdout.readline()).split()[1].decode())
-            reader, writer = await asyncio.open_connection("127.0.0.1", port)
-            peer, key = Peer(reader, writer, True), noise.generate_key()
-            hs = NoiseXX(True, key, prologue)
-            peer.write_raw(hs.write())
-            hs.read(await peer.read_raw())
-            peer.write_raw(hs.write())
-            assert hs.complete and hs.remote_static == rust_key
-            peer._tx, peer._rx = hs.send_cipher, hs.recv_cipher
-            # Rust saw the key Python proved
-            assert bytes.fromhex((await rust.stdout.readline()).split()[1].decode()) == noise.public_bytes(key)
+            # the proof made by Rust verifies in Python, and it is the key Rust announced
+            assert seen["proved"] is not None and pqauth.fingerprint(seen["proved"]).hex() == seen["rust_pq"]
+            # Rust saw the node key Python proved, and the post-quantum key with it
+            assert bytes.fromhex((await rust.stdout.readline()).split()[1].decode()) == noise.public_bytes(seen["key"])
+            assert (await rust.stdout.readline()).split()[1].decode() == pqauth.fingerprint(seen["pq_key"].public).hex()
             for size in (0, 1, 44, RECORD - 5, RECORD - 4, 4 * RECORD + 9):
                 payload = random.randbytes(size)
                 peer.send(MSG_STATUS, payload)
@@ -95,6 +110,47 @@ def test_python_dials_a_rust_node(noeud):
         finally:
             if rust.returncode is None:
                 rust.kill()
+
+    asyncio.run(scenario())
+
+
+def test_python_and_rust_agree_on_a_peer_without_a_proof(noeud):
+    """A node of the version before on either side, and a Rust node that requires the proof."""
+    prologue = b"regam/p2p/1" + bytes(range(32))
+
+    async def scenario():
+        # Rust as a node of the version before: it proves nothing, and takes Python as it is
+        rust, peer, seen = await dial_rust(noeud, prologue, "non")
+        try:
+            assert seen["rust_pq"] == "aucune" and seen["proved"] is None
+            await rust.stdout.readline()
+            assert (await rust.stdout.readline()).split()[1] == b"aucune"
+            peer.send(MSG_STATUS, b"x")
+            assert await asyncio.wait_for(peer.read(), 10) == (MSG_STATUS + 1, b"x")
+            peer.close()
+            assert await asyncio.wait_for(rust.wait(), 15) == 0
+        finally:
+            if rust.returncode is None:
+                rust.kill()
+        # Python as a node of the version before: Rust in `learn` takes it, in `required` refuses it
+        for mode, accepted in (("learn", True), ("required", False)):
+            rust, peer, seen = await dial_rust(noeud, prologue, mode, proof=False)
+            try:
+                assert seen["proved"] is not None
+                if accepted:
+                    await rust.stdout.readline()
+                    assert (await rust.stdout.readline()).split()[1] == b"aucune"
+                    peer.send(MSG_STATUS, b"y")
+                    assert await asyncio.wait_for(peer.read(), 10) == (MSG_STATUS + 1, b"y")
+                    peer.close()
+                    assert await asyncio.wait_for(rust.wait(), 15) == 0
+                else:
+                    assert await asyncio.wait_for(rust.wait(), 15) != 0       # it said why and stopped
+                    with pytest.raises((asyncio.IncompleteReadError, ConnectionError)):
+                        await asyncio.wait_for(peer.read(), 10)
+            finally:
+                if rust.returncode is None:
+                    rust.kill()
 
     asyncio.run(scenario())
 

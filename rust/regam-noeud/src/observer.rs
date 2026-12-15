@@ -130,7 +130,9 @@ impl Observer {
         prologue.extend_from_slice(&base.genesis_hash);
         let key = crate::noise::generate_key();
         let node_id = crate::noise::public_bytes(&key);
-        let mut link = Link::connect(addr, key, &prologue, expected)?;
+        // A node that only follows has no lasting identity: a post-quantum key for this
+        // run, and the proof of the node it follows is checked when it sends one.
+        let mut link = Link::connect(addr, key, &prologue, expected, &crate::pqauth::Auth::fresh())?;
         let our_height = picture.as_ref().map_or(0, |p| p.height);
         link.send(MSG_HELLO, &hello_payload(base.params.chain_id, &base.genesis_hash, our_height))?;
         let (mtype, payload) = match link.poll(HANDSHAKE_TIMEOUT) {

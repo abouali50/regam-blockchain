@@ -4,6 +4,7 @@
 
 use regam_noeud::noise::{self, hkdf, CipherState, NoiseError, NoiseXX};
 use regam_noeud::observer::{get_blocks_payload, hello_payload, read_blocks};
+use regam_noeud::pqauth::{self, Auth, Mode, Pins, Refusal};
 use regam_noeud::wire::{seal, Inbox, Link, NetError, MSG_BLOCKS, RECORD};
 use serde_json::Value;
 use std::net::TcpListener;
@@ -86,16 +87,24 @@ fn la_poignee_de_main_classique_donne_les_octets_de_python() {
         // Rust on both sides: the same three messages as Python, byte for byte
         let mut a = NoiseXX::new(true, key(&hand["s_i"]), &prologue, Some(key(&hand["e_i"])), false);
         let mut b = NoiseXX::new(false, key(&hand["s_r"]), &prologue, Some(key(&hand["e_r"])), false);
-        let m1 = a.write(&payloads[0]).unwrap();
+        // what the payload of each message is bound to (what a post-quantum proof signs):
+        // handed to the one that writes, kept by the one that reads, the same as in Python
+        let bound: Vec<Vec<u8>> = hand["liees"].as_array().unwrap().iter().map(bytes).collect();
+        let mut seen = Vec::new();
+        let m1 = a.write_with(|t| { seen.push(t.to_vec()); payloads[0].clone() }).unwrap();
         assert_eq!(m1, messages[0]);
         assert_eq!(b.read(&m1).unwrap(), payloads[0]);
-        let m2 = b.write(&payloads[1]).unwrap();
+        assert_eq!(b.payload_hash.unwrap().to_vec(), bound[0]);
+        let m2 = b.write_with(|t| { seen.push(t.to_vec()); payloads[1].clone() }).unwrap();
         assert_eq!(m2, messages[1]);
         assert_eq!(a.read(&m2).unwrap(), payloads[1]);
+        assert_eq!(a.payload_hash.unwrap().to_vec(), bound[1]);
         assert!(!a.complete() && !b.complete());
-        let m3 = a.write(&payloads[2]).unwrap();
+        let m3 = a.write_with(|t| { seen.push(t.to_vec()); payloads[2].clone() }).unwrap();
         assert_eq!(m3, messages[2]);
         assert_eq!(b.read(&m3).unwrap(), payloads[2]);
+        assert_eq!(b.payload_hash.unwrap().to_vec(), bound[2]);
+        assert_eq!(seen, bound);
         assert!(a.complete() && b.complete());
         assert_eq!(a.handshake_hash().to_vec(), bytes(&hand["empreinte"]));
         assert_eq!(b.handshake_hash().to_vec(), bytes(&hand["empreinte"]));
@@ -282,7 +291,7 @@ fn deux_noeuds_rust_se_parlent_sur_une_vraie_connexion() {
     let server_public = noise::public_bytes(&server_key);
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let mut link = Link::accept(stream, server_key, b"regam/p2p/1").unwrap();
+        let mut link = Link::accept(stream, server_key, b"regam/p2p/1", &Auth::fresh()).unwrap();
         loop {
             match link.poll(Duration::from_secs(5)) {
                 Ok(Some((mtype, payload))) => link.send(mtype + 1, &payload).unwrap(),
@@ -292,7 +301,7 @@ fn deux_noeuds_rust_se_parlent_sur_une_vraie_connexion() {
     });
     let client_key = noise::generate_key();
     let client_public = noise::public_bytes(&client_key);
-    let mut link = Link::connect(&addr, client_key, b"regam/p2p/1", Some(server_public)).unwrap();
+    let mut link = Link::connect(&addr, client_key, b"regam/p2p/1", Some(server_public), &Auth::fresh()).unwrap();
     assert_eq!(link.remote, server_public);
     assert!(link.poll(Duration::from_millis(50)).unwrap().is_none()); // nothing yet: no error
     for size in [0usize, 1, 5000, RECORD - 5, RECORD - 4, 5 * RECORD + 3] {
@@ -311,19 +320,19 @@ fn une_connexion_refuse_le_mauvais_pair_et_l_autre_reseau() {
     let (listener, addr) = listen();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let _ = Link::accept(stream, noise::generate_key(), b"regam/p2p/1");
+        let _ = Link::accept(stream, noise::generate_key(), b"regam/p2p/1", &Auth::fresh());
     });
     let other = noise::public_bytes(&noise::generate_key());
-    assert!(matches!(Link::connect(&addr, noise::generate_key(), b"regam/p2p/1", Some(other)), Err(NetError::WrongPeer)));
+    assert!(matches!(Link::connect(&addr, noise::generate_key(), b"regam/p2p/1", Some(other), &Auth::fresh()), Err(NetError::WrongPeer)));
     server.join().unwrap();
 
     // a node of another network: the handshake itself fails
     let (listener, addr) = listen();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        Link::accept(stream, noise::generate_key(), b"regam/p2p/1 autre").is_err()
+        Link::accept(stream, noise::generate_key(), b"regam/p2p/1 autre", &Auth::fresh()).is_err()
     });
-    assert!(matches!(Link::connect(&addr, noise::generate_key(), b"regam/p2p/1", None), Err(NetError::Noise(_))));
+    assert!(matches!(Link::connect(&addr, noise::generate_key(), b"regam/p2p/1", None, &Auth::fresh()), Err(NetError::Noise(_))));
     assert!(server.join().unwrap());
 
     // connected to itself (the same node key on both ends)
@@ -331,15 +340,15 @@ fn une_connexion_refuse_le_mauvais_pair_et_l_autre_reseau() {
     let raw = [7u8; 32];
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        matches!(Link::accept(stream, StaticSecret::from(raw), b"p"), Err(NetError::Myself))
+        matches!(Link::accept(stream, StaticSecret::from(raw), b"p", &Auth::fresh()), Err(NetError::Myself))
     });
-    assert!(matches!(Link::connect(&addr, StaticSecret::from(raw), b"p", None), Err(NetError::Myself)));
+    assert!(matches!(Link::connect(&addr, StaticSecret::from(raw), b"p", None, &Auth::fresh()), Err(NetError::Myself)));
     assert!(server.join().unwrap());
 
     // nobody listens there
     let (listener, addr) = listen();
     drop(listener);
-    assert!(Link::connect(&addr, noise::generate_key(), b"p", None).is_err());
+    assert!(Link::connect(&addr, noise::generate_key(), b"p", None, &Auth::fresh()).is_err());
 
     // a record changed on the way: the connection is dropped, nothing is delivered
     let key = [9u8; 32];
@@ -358,4 +367,157 @@ fn une_connexion_refuse_le_mauvais_pair_et_l_autre_reseau() {
         inbox.feed(&raw).unwrap();
         assert!(matches!(inbox.next(), Err(NetError::BadFrame)));
     }
+}
+
+// ------------------------------------- the post-quantum proof of a node's identity
+
+#[test]
+fn la_preuve_post_quantique_est_celle_de_python() {
+    let v = vectors();
+    assert_eq!(v["preuves"]["taille"].as_u64().unwrap() as usize, pqauth::PROOF_LEN);
+    let proofs = v["preuves"]["liste"].as_array().unwrap();
+    assert!(proofs.len() >= 3);
+    for case in proofs {
+        let seed: [u8; 32] = bytes(&case["graine"]).try_into().unwrap();
+        let key = regam_core::crypto::KeyPair::from_seed(&seed);
+        let node_key: [u8; 32] = bytes(&case["cle_noeud"]).try_into().unwrap();
+        let (initiator, bound) = (case["initiateur"].as_bool().unwrap(), bytes(&case["liee"]));
+        assert_eq!(key.public, bytes(&case["publique"]));
+        assert_eq!(pqauth::fingerprint(&key.public).to_vec(), bytes(&case["empreinte"]));
+        assert_eq!(pqauth::signed(initiator, &bound, &node_key).to_vec(), bytes(&case["signe"]));
+        // a proof made by Python: accepted, and it proves that key
+        let proof = bytes(&case["preuve"]);
+        assert_eq!(pqauth::check_proof(&proof, initiator, &bound, &node_key), Ok(Some(key.public.clone())));
+        // the same proof for another handshake, in the other role, for another node key
+        let mut other = bound.clone();
+        other[0] ^= 1;
+        for (role, bound, node) in [(initiator, &other, node_key), (!initiator, &bound, node_key), (initiator, &bound, [0u8; 32])] {
+            assert!(matches!(pqauth::check_proof(&proof, role, bound, &node), Err(Refusal::BadProof(_))));
+        }
+        // what Python refuses, Rust refuses
+        let refused = case["refusees"].as_object().unwrap();
+        assert!(refused.len() >= 5);
+        for (name, damaged) in refused {
+            assert!(matches!(pqauth::check_proof(&bytes(damaged), initiator, &bound, &node_key), Err(Refusal::BadProof(_))), "{name}");
+        }
+        // a proof made here: the same size, the same key, and it verifies
+        let mine = pqauth::make_proof(&key, initiator, &bound, &node_key);
+        assert_eq!((mine.len(), mine[0]), (pqauth::PROOF_LEN, 1));
+        assert_eq!(pqauth::check_proof(&mine, initiator, &bound, &node_key), Ok(Some(key.public.clone())));
+        // no payload at all is a node of the version before, never an error
+        assert_eq!(pqauth::check_proof(b"", initiator, &bound, &node_key), Ok(None));
+    }
+}
+
+/// One connection between a node that answers with `server` and one that calls with
+/// `client`: what each side says of the other.
+fn meet(server_key: StaticSecret, server: Auth, client_key: StaticSecret, client: &Auth) -> (Result<Option<[u8; 32]>, NetError>, Result<Option<[u8; 32]>, NetError>) {
+    let (listener, addr) = listen();
+    let expected = noise::public_bytes(&server_key);
+    let answering = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        Link::accept(stream, server_key, b"regam/p2p/1", &server).map(|link| link.remote_pq)
+    });
+    let called = Link::connect(&addr, client_key, b"regam/p2p/1", Some(expected), client).map(|link| link.remote_pq);
+    (answering.join().unwrap(), called)
+}
+
+fn raw_key(n: u8) -> StaticSecret {
+    StaticSecret::from([n; 32])
+}
+
+#[test]
+fn deux_noeuds_prouvent_leurs_deux_cles_et_celui_qui_appelle_s_en_souvient() {
+    let (server, client) = (Auth::fresh(), Auth::fresh());
+    let server_node = noise::public_bytes(&raw_key(1));
+    let (seen_by_server, seen_by_client) = meet(raw_key(1), server.clone(), raw_key(2), &client);
+    assert_eq!(seen_by_client.unwrap(), server.id());
+    assert_eq!(seen_by_server.unwrap(), client.id());
+    assert!(server.id().is_some() && server.id() != client.id());
+    // the one that chose to reach the other remembers its key; the other does not
+    assert_eq!(client.pin_of(&server_node), server.id());
+    assert_eq!(server.pin_of(&noise::public_bytes(&raw_key(2))), None);
+}
+
+#[test]
+fn la_cle_x25519_d_un_noeud_ne_suffit_pas_pour_se_faire_passer_pour_lui() {
+    // the client knows the node: it reached it once
+    for mode in [Mode::Learn, Mode::Pinned, Mode::Required] {
+        let mut client = Auth::fresh();
+        client.mode = mode;
+        let real = Auth::fresh();
+        assert!(meet(raw_key(1), real.clone(), raw_key(2), &client).1.is_ok());
+        // the same X25519 node key, another post-quantum key: refused in every mode
+        let (_, client_side) = meet(raw_key(1), Auth::fresh(), raw_key(2), &client);
+        assert!(matches!(client_side, Err(NetError::Pq(Refusal::OtherKey))), "{mode:?}");
+        // the same X25519 node key and no proof at all
+        let (_, client_side) = meet(raw_key(1), Auth::none(), raw_key(2), &client);
+        match mode {
+            Mode::Learn => assert_eq!(client_side.unwrap(), None),
+            Mode::Pinned => assert!(matches!(client_side, Err(NetError::Pq(Refusal::Withdrawn)))),
+            Mode::Required => assert!(matches!(client_side, Err(NetError::Pq(Refusal::NoProof)))),
+        }
+        // the real node again: still itself
+        assert_eq!(meet(raw_key(1), real.clone(), raw_key(2), &client).1.unwrap(), real.id());
+    }
+}
+
+#[test]
+fn les_noeuds_d_avant_et_les_nouveaux_se_parlent_sauf_si_la_preuve_est_exigee() {
+    // a node of the version before on either side: connected, nothing proven, nothing remembered
+    let new = Auth::fresh();
+    let (server_side, client_side) = meet(raw_key(1), Auth::none(), raw_key(2), &new);
+    assert_eq!((server_side.unwrap(), client_side.unwrap()), (None, None));
+    assert_eq!(new.pin_of(&noise::public_bytes(&raw_key(1))), None);
+    let (server_side, client_side) = meet(raw_key(1), new.clone(), raw_key(2), &Auth::none());
+    assert_eq!((server_side.unwrap(), client_side.unwrap()), (None, None));
+    // a node that requires the proof: refused when it answers, refused when it calls
+    let mut strict = Auth::fresh();
+    strict.mode = Mode::Required;
+    let (server_side, _) = meet(raw_key(1), strict.clone(), raw_key(2), &Auth::none());
+    assert!(matches!(server_side, Err(NetError::Pq(Refusal::NoProof))));
+    let (_, client_side) = meet(raw_key(1), Auth::none(), raw_key(2), &strict);
+    assert!(matches!(client_side, Err(NetError::Pq(Refusal::NoProof))));
+    // ... and it admits a node that proves its key
+    let (server_side, client_side) = meet(raw_key(1), strict.clone(), raw_key(2), &Auth::fresh());
+    assert!(server_side.unwrap().is_some() && client_side.unwrap() == strict.id());
+}
+
+#[test]
+fn ce_que_l_operateur_a_ecrit_l_emporte_et_le_dossier_garde_les_cles() {
+    let folder = std::env::temp_dir().join(format!("regam-pq-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.to_str().unwrap().to_string();
+    // the key of the node: made once, the same at the next start, readable by its owner only
+    let key = pqauth::load_or_create_key(&folder).unwrap();
+    assert_eq!(pqauth::load_or_create_key(&folder).unwrap().public, key.public);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(format!("{folder}/node_pq_key.json")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // what is learned is on the disk, in the file a Python node writes
+    let path = format!("{folder}/pq_pins.json");
+    let (node, pin) = ([1u8; 32], [2u8; 32]);
+    let mut pins = Pins::new(Some(path.clone()), Default::default()).unwrap();
+    assert!(pins.learn(&node, &pin) && !pins.learn(&node, &[3u8; 32]));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let data: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(data[hex::encode(node)], Value::String(hex::encode(pin)));
+    assert_eq!(Pins::new(Some(path.clone()), Default::default()).unwrap().get(&node), Some(pin));
+    // a pin given by the operator wins over a learned one
+    let fixed = std::collections::HashMap::from([(node, [9u8; 32])]);
+    assert_eq!(Pins::new(Some(path.clone()), fixed).unwrap().get(&node), Some([9u8; 32]));
+    // a damaged file is not an empty file
+    std::fs::write(&path, "{not json").unwrap();
+    assert!(Pins::new(Some(path), Default::default()).is_err());
+    let _ = std::fs::remove_dir_all(&folder);
+
+    // a pin fixed for a node key: the node that answers with another key is refused at
+    // the first connection, nothing has to be learned first
+    let mut client = Auth::fresh();
+    client.fix(std::collections::HashMap::from([(noise::public_bytes(&raw_key(1)), [7u8; 32])]));
+    assert!(matches!(meet(raw_key(1), Auth::fresh(), raw_key(2), &client).1, Err(NetError::Pq(Refusal::OtherKey))));
 }

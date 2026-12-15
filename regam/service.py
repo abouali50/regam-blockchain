@@ -11,7 +11,7 @@ from .chain import BlockError, Genesis
 from .codec import CodecError, Reader, Writer
 from .consensus import ConsensusError
 from .crypto import KeyPair, h, verify
-from . import noise, polw
+from . import noise, polw, pqauth
 from .driver import ConsensusDriver, Timing
 from .faucet import Faucet
 from .mempool import MempoolError
@@ -49,7 +49,7 @@ class NodeService:
                  mine: bool = True, public_addr: tuple[str, int] | None = None,
                  target_peers: int = 8, discover: bool = True,
                  discover_every: float = 5.0, guard=None, public_gateway: bool = False,
-                 faucet=None) -> None:
+                 faucet=None, pq_auth: str = pqauth.LEARN, pq_pins=None, pq: bool = True) -> None:
         if genesis.params.shard_count != 1:
             # Receipts between shards are not carried by the network protocol yet:
             # coins sent to another shard would never arrive.
@@ -63,6 +63,13 @@ class NodeService:
             sign_path = os.path.join(home, "sign_state.json")
             ckpt_path = os.path.join(home, "reprise.ckpt")   # fast restart (checkpoint.py)
             node_key = load_or_create_node_key(os.path.join(home, "node_key.json"))
+        # The node's post-quantum key for the network and what it remembers of its peers'
+        # (pqauth.py). `pq=False`: a node of a version that had none, for the tests.
+        pq_key = pins = None
+        if pq:
+            pq_key = (pqauth.load_or_create_key(os.path.join(home, "node_pq_key.json")) if home
+                      else KeyPair.generate())
+            pins = pqauth.Pins(os.path.join(home, "pq_pins.json") if home else None, pq_pins)
         self.node = Node(genesis, keypair, store, name, sign_path, checkpoint_path=ckpt_path)
         block_time = self.node.chain.params.block_time_ms / 1000
         self.timing = timing or Timing(block_interval=block_time)
@@ -76,7 +83,9 @@ class NodeService:
         book = os.path.join(home, "peers.json") if home else None
         self.p2p = P2P(self, host, p2p_port, node_key, prologue, allowed_peers, max_peers,
                        public_addr=public_addr, book_path=book, target_peers=target_peers,
-                       discover=discover, discover_every=discover_every, guard=guard)
+                       discover=discover, discover_every=discover_every, guard=guard,
+                       pq_key=pq_key, pq_mode=pq_auth, pq_pins=pins, log=log)
+        self.pq_id = self.p2p.pq_id                # the fingerprint of its post-quantum key
         chain = self.node.chain
         if log is not None and shares_a_real_number(chain.genesis_hash, chain.params.chain_id):
             log(f"attention : ce réseau porte le numéro d'un réseau réel ({chain.params.chain_id}). Ce "
