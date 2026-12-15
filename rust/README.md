@@ -17,15 +17,17 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 4c | Le rejeu : certificat de finalité de chaque bloc, votes portés par le bloc suivant, relance d'une chaîne arrêtée (`consensus`, `Chain::commit_block`, `outil rejoue`) | les chaînes d'essai rejouées avec leurs certificats ; blocs et certificats abîmés refusés comme Python ; **le mainnet rejoué en entier, blocs 1 à 328 567, sans un écart** (13 décembre 2026) | **fait** |
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
 | 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** ; les deux API comparées sur le testnet de Paris et sur le mainnet (13 décembre 2026) |
-| 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`). Deuxième temps : les tours et leurs délais (`regam-core/src/driver.rs`), puis le nœud qui vote (`regam-noeud/src/service.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature ; tout ce qui arrive au pilote des tours d'un nœud Python, rejoué par Rust aux mêmes instants : mêmes votes et propositions émis, mêmes délais armés, même état ; un validateur Rust et des validateurs Python en direct sur un réseau local : blocs proposés par Rust rendus finals par Python, votes de Rust dans les certificats, arrêt brutal et retour sans double vote | premier temps **fait** ; deuxième temps **fait** : les tours dans la bibliothèque, puis un nœud Rust qui vote avec des validateurs Python **sur un réseau local seulement** ; troisième temps, le testnet : **écrit et répété sur une machine** (`deploy/valider-rust-testnet.sh`), l'essai sur le serveur de Paris reste à faire. Aucun serveur touché |
+| 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`). Deuxième temps : les tours et leurs délais (`regam-core/src/driver.rs`), puis le nœud qui vote (`regam-noeud/src/service.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature ; tout ce qui arrive au pilote des tours d'un nœud Python, rejoué par Rust aux mêmes instants : mêmes votes et propositions émis, mêmes délais armés, même état ; un validateur Rust et des validateurs Python en direct sur un réseau local : blocs proposés par Rust rendus finals par Python, votes de Rust dans les certificats, arrêt brutal et retour sans double vote | premier temps **fait** ; deuxième temps **fait** : les tours dans la bibliothèque, puis un nœud Rust qui vote avec des validateurs Python **sur un réseau local seulement** ; troisième temps, le testnet : **fait**. Écrit et répété sur une machine (`deploy/valider-rust-testnet.sh`), puis essayé sur le testnet du serveur de Paris le 15 décembre 2026 : trois heures au comité, 1 132 blocs proposés et rendus finals par les validateurs Python, aucun double vote. Le mainnet n'a pas été touché |
 | 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | à faire |
 
 L'étape 4c est prouvée sur tout le mainnet. Aucun nœud Rust ne vote pour autant : celui de
 l'étape 5a observe, il n'a ni clé de validateur ni portefeuille. Le vote n'arrive qu'à
 l'étape 5c, et sur le testnet d'abord. De la 5c sont écrits : les règles du vote, les tours
-et leurs délais, et un nœud qui vote. Ce nœud n'a voté que sur des réseaux d'essai qui ne
-quittent pas une machine : il refuse le mainnet, tout réseau qui porte son numéro, et tout
-pair qui n'est pas sur la machine. Aucun nœud Rust ne vote sur un serveur.
+et leurs délais, et un nœud qui vote. Ce nœud n'a voté que sur des réseaux d'essai dont
+tous les nœuds sont sur une même machine : il refuse le mainnet, tout réseau qui porte son
+numéro, et tout pair qui n'est pas sur la machine. Il a voté trois heures sur le testnet
+RSVM du serveur de Paris, le 15 décembre 2026, pour un essai : il y est arrêté. Aucun nœud
+Rust ne vote sur le mainnet.
 
 ## Étapes 1 à 4c : `regam-core`
 
@@ -470,8 +472,8 @@ L'étape 5c se fait en trois temps. Le premier est fait : les règles du vote, c
 celles de Python, sans réseau et sans serveur. Le deuxième est un nœud Rust qui vote avec
 des validateurs Python sur un réseau local : il est fait, en deux parties (les deux
 sections suivantes). Le troisième est un essai sur le testnet de Paris avec une clé du
-testnet : le script et sa répétition sur une machine sont écrits (« Étape 5c, troisième
-temps », plus bas), l'essai sur le serveur reste à faire. Jamais le mainnet à cette étape.
+testnet : il est fait lui aussi, le 15 décembre 2026 (« Étape 5c, troisième temps », plus
+bas). Jamais le mainnet à cette étape.
 
 ### Ce qui est écrit
 
@@ -895,8 +897,9 @@ disque revient », à la fin de cette page.
 ## Étape 5c, troisième temps : un validateur Rust sur le testnet
 
 Le troisième temps met le nœud Rust qui vote sur le testnet RSVM d'un serveur, à côté de
-ses quatre validateurs Python. **Ce qui est fait ici : le script, et sa répétition sur une
-machine. L'essai sur le serveur de Paris n'est pas fait.** Aucun serveur n'a été touché.
+ses quatre validateurs Python. **Ce qui est fait ici : le script, sa répétition sur une
+machine, puis l'essai sur le serveur de Paris, le 15 décembre 2026.** Sur ce serveur, seul
+le testnet a été touché : jamais le mainnet, qui y tourne aussi.
 
 ### Ce qui change par rapport au deuxième temps
 
@@ -939,7 +942,7 @@ Le nœud mine alors son ticket et entre au comité au début de l'époque suivan
 | --- | --- |
 | `bash deploy/valider-rust-testnet.sh etat` | où en est l'essai : ce que dit le nœud Rust, puis ce que les validateurs Python en gardent (siège, ticket, dépôt, blocs qu'il a proposés et qu'ils ont rendus finals, certificats qui portent sa voix, preuve de double vote), puis les mêmes questions aux deux API (`deploy/comparer-api-rust.py`) |
 | `… arreter` | arrête le nœud ; son dépôt et son fichier de signature restent |
-| `… retirer` | arrête le nœud ; le dépôt d'un membre du comité garantit ses voix et ne se retire pas tant qu'il siège ; une fois le siège quitté (au début de l'époque suivante, faute de ticket), la même commande retire le dépôt |
+| `… retirer` | arrête le nœud ; le dépôt d'un membre du comité garantit ses voix et ne se retire pas tant qu'il siège ; une fois le siège quitté (au début de l'époque suivante, faute de ticket), la même commande retire le dépôt. Un validateur mis à l'écart pour absence n'a plus de voix, mais reste inscrit au comité jusqu'à la fin de l'époque : la commande le dit, et se relance à l'époque suivante |
 
 Ce que le script refuse, avant toute clé et toute transaction : les dossiers du mainnet
 (`/var/lib/regam`, `/var/lib/regam-validator`, `/var/lib/regam-public`), le code du mainnet
@@ -970,14 +973,86 @@ gardent 40 voix sur 50, plus des deux tiers. La chaîne d'essai n'attend jamais 
   vote » et les deux API répondent la même chose ; `arreter`, puis `retirer` qui attend que
   le siège soit quitté, puis rend le dépôt. Les refus sont essayés un par un.
 
+### L'essai sur le serveur de Paris, 15 décembre 2026
+
+Le testnet RSVM du serveur de Paris : numéro de réseau 517750193, quatre validateurs Python
+de 10 voix, des blocs de 2 secondes, des époques de 1 800 blocs (une heure). Le script a
+été lancé tel quel, par la ligne donnée plus haut.
+
+| Heure | Bloc | Ce qui s'est passé |
+| --- | --- | --- |
+| 08:25 | 40 014 | le script compile (cargo 1.100.1), crée la clé d'essai, lui envoie 10 005 RGC d'essai, bloque le dépôt de 10 000 et lance le nœud |
+| 08:27 | 40 055 | toute la chaîne relue chez ses pairs en une minute et demie environ : « vote actif ». Le ticket de l'époque 22 est miné peu après |
+| vers 09:13 | 41 401 | début de l'époque 23 : le nœud Rust entre au comité, 10 voix sur 50, cinq validateurs |
+| 09:26 | 41 776 à 41 805 | arrêté exprès (`arreter`) et relancé aussitôt, alors qu'il siège : il relit la chaîne, retrouve son fichier de signature, reprend son siège |
+| vers 10:15, 11:16, 12:18 | 43 201, 45 001, 46 801 | trois changements d'époque passés au comité, un ticket miné à chacune |
+| 12:26 | 47 040 | fin de l'essai : au bout de ses trois heures le nœud s'arrête seul et écrit « RÉUSSI » |
+| dix minutes plus tard | | silencieux depuis 300 blocs, il est mis à l'écart pour absence par le testnet, sans amende : quatre validateurs de nouveau |
+| 13:37 | après 48 601 | l'époque finie, `retirer` retire le dépôt |
+
+Ce que les validateurs Python en gardent (`etat`), et ce que le nœud Rust a écrit en
+s'arrêtant :
+
+| Ce qui est compté | Valeur |
+| --- | --- |
+| blocs pendant lesquels il a eu son siège | 5 640, du bloc 41 401 au bloc 47 040, sur les époques 23 à 26 |
+| blocs proposés par le nœud Rust et rendus finals par les validateurs Python | 1 132, un sur cinq : sa part, 10 voix sur 50 |
+| son second lancement, du bloc 41 805 à la fin | 5 236 blocs rendus finals par le nœud, dont 1 061 proposés par lui ; 10 474 votes, deux par bloc ; 3 tickets ; aucun pair écarté |
+| preuve de double vote contre lui | aucune, arrêt et relance compris |
+| son dépôt | entier ; une seule mise à l'écart pour absence, celle qui suit son arrêt |
+| les mêmes questions aux deux API | 42 puis 44 réponses comparées à quatre moments (blocs 40 199, 40 231, 40 267 et 43 555) : les mêmes pour le nœud Python et le nœud Rust |
+
+Le mainnet, sur le même serveur, n'a rien vu de cet essai : ni ses dossiers, ni son code,
+ni ses clés.
+
+**Ce que l'essai a montré d'inattendu : son vote arrive souvent le dernier.** Un nœud
+garde, pour chaque bloc, le certificat fait des premiers votes qui lui ont donné le
+quorum : quatre voix sur cinq ici. Chez chacun des quatre validateurs Python, sur les
+5 640 blocs :
+
+| Base lue | Certificats qui portent la voix du nœud Rust | Ceux qui portent la voix de chacun des trois autres validateurs Python |
+| --- | --- | --- |
+| nœud 1 | 1 891 | 5 001 à 5 022 |
+| nœud 2 | 1 764 | 4 978 à 5 141 |
+| nœud 3 | 1 836 | 4 950 à 5 107 |
+| nœud 4 | 1 777 | 5 025 à 5 087 |
+
+Un tiers pour le nœud Rust, neuf sur dix pour un validateur Python. Le serveur était au
+repos (charge de 0,23 pour 8 processeurs). Sur une machine de travail, même montage et
+même script, c'est l'inverse : la voix du nœud Rust est dans 84 à 96 % des certificats,
+sur trois essais, avec des blocs de 1 puis de 2 secondes.
+
+Ce qui a été écarté : la vitesse de signature (signer 0,54 ms et vérifier 0,13 ms pour
+Rust, 0,74 et 0,15 pour Python, sur la même machine), les écritures forcées sur le disque
+avant un vote (trois fichiers par bloc dans les deux programmes, comptés sur des nœuds en
+marche), la durée d'un bloc. **La cause n'est pas établie.** Une piste, non prouvée : dans
+le nœud Rust chaque message passe par trois fils (celui qui écoute, la boucle, celui qui
+envoie), dans le nœud Python par un seul ; sur un serveur au repos, réveiller un fil coûte
+plus que sur une machine occupée.
+
+Ce retard n'a rien coûté ici. Quatre voix sur cinq suffisent ; le vote arrivé cinquième
+est porté par le bloc suivant, et c'est ce que compte la règle d'absence : aucune mise à
+l'écart tant que le nœud tournait. Sur le mainnet, les validateurs sont sur cinq serveurs
+éloignés, et c'est la distance qui décide de l'ordre d'arrivée. Il reste à mesurer, avec
+des heures dans le journal du nœud, avant l'étape 6.
+
+**Et une réponse à corriger : le retrait refusé.** Une fois le nœud mis à l'écart, un
+validateur Python répond qu'il ne siège plus, mais la chaîne le garde inscrit au comité
+jusqu'à la fin de l'époque, et son dépôt avec. `retirer` a donc tenté le retrait, refusé
+par la chaîne, en anglais et sans explication. La commande dit maintenant ce qui se
+passe et quand la relancer. Une demi-heure plus tard, à l'époque suivante, le retrait est
+passé.
+
 ### Ce que cette partie ne dit pas
 
-- **L'essai sur le serveur n'est pas fait.** Tout ce qui précède a tourné sur une machine,
-  avec des blocs de 0,3 à 0,5 seconde et des époques de quelques dizaines de blocs.
-- **Le rattrapage sur le testnet de Paris n'est pas mesuré pour un nœud qui vote.** Le nœud
-  relit toute la chaîne depuis le genesis chez ses pairs à chaque lancement (plus de
-  36 000 blocs le 15 décembre 2026) et la garde en mémoire. Le nœud qui observe l'a fait
-  sur 9 685 blocs le 13 décembre ; le script attend quinze minutes avant de renoncer.
+- **Un seul essai, sur un seul serveur.** Les cinq nœuds étaient sur la même machine,
+  reliés par elle seule : rien n'est dit d'un validateur Rust relié à des validateurs
+  éloignés. Trois heures, des blocs presque tous vides, aucune panne provoquée sur le
+  serveur autre que l'arrêt et la relance du nœud.
+- **Pourquoi son vote arrive le dernier sur ce serveur n'est pas expliqué** (plus haut).
+- **Le nœud relit toute la chaîne à chaque lancement** et la garde en mémoire : une minute
+  et demie environ pour 40 000 blocs ce jour-là. Ce temps grandit avec la chaîne ; le
+  script attend quinze minutes avant de renoncer.
 - **Un essai, pas un service.** Le nœud s'arrête au bout de la durée donnée et ne redémarre
   pas seul après une panne du serveur. Le validateur installé comme un service est l'étape 6.
 - **Les limites du deuxième temps tiennent toujours** : pas de base de blocs, pas de
