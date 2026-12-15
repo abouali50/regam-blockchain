@@ -21,6 +21,16 @@ NODE_HOME="${REGAM_HOME:-/var/lib/regam-validator}"
 GENESIS="$NODE_HOME/genesis.json"
 [ -f "$GENESIS" ] || GENESIS="$(dirname "$NODE_HOME")/genesis.json"
 
+# La copie va dans /tmp : jamais si elle risque de remplir le disque du nœud qui tourne.
+TAILLE_KO=$(( $(du -kc "$NODE_HOME"/chain.db* | tail -1 | cut -f1) ))
+BESOIN_KO=$(( TAILLE_KO * 12 / 10 + 1048576 ))               # la base, 20 % de marge et 1 Go
+LIBRE_KO="$(df -Pk /tmp | awk 'NR == 2 {print $4}')"
+if [ "$LIBRE_KO" -lt "$BESOIN_KO" ]; then
+  echo "ÉCHEC : pas assez de place dans /tmp pour copier la base : il faut $((BESOIN_KO / 1048576)) Go libres, il y en a $((LIBRE_KO / 1048576)). Rien n'a été copié, le nœud n'a pas été touché."
+  exit 1
+fi
+echo "== base : $NODE_HOME/chain.db ($((TAILLE_KO / 1024)) Mo), place libre dans /tmp : $((LIBRE_KO / 1048576)) Go"
+
 WORK="$(mktemp -d /tmp/regam-rejeu.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/code"
