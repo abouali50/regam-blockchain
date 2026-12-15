@@ -331,6 +331,9 @@ fn valide(args: &[String]) -> Result<(), String> {
     println!("votes {}", c.votes);
     println!("tickets {}", c.tickets);
     println!("ecartes {}", c.dropped);
+    // (a signature met again is not checked again: regam_core::crypto::verify)
+    let (asked, found) = regam_core::crypto::verify_counts();
+    println!("signatures {asked} (dont {found} déjà vérifiées, pas recalculées)");
     println!("duree_s {:.1}", started.elapsed().as_secs_f64());
     if let Some(e) = failure {
         return Err(e);
