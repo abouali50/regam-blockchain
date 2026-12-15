@@ -19,6 +19,8 @@ import random
 import secrets
 import signal
 import socket
+import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -465,11 +467,52 @@ def _load_key(path: str) -> KeyPair:
         raise SystemExit(f"fichier de clé introuvable : {path}")
 
 
+# Where a system keeps its certificate authorities. Python does not always find them by
+# itself: a miner built for Mac looks where the computer that built it kept them, finds
+# nothing on the miner's Mac, and refuses every HTTPS node (CERTIFICATE_VERIFY_FAILED).
+_CA_FILES = ("/etc/ssl/cert.pem",                        # macOS, Alpine, the BSDs
+             "/etc/ssl/certs/ca-certificates.crt",       # Debian, Ubuntu
+             "/etc/pki/tls/certs/ca-bundle.crt",         # Fedora, Red Hat
+             "/etc/ssl/ca-bundle.pem")                   # openSUSE
+_TLS: ssl.SSLContext | None = None
+
+
+def _tls_sources() -> list[str]:
+    """The lists of authorities this program adds to those Python finds: the files of
+    the system that exist here, and the list a built miner carries (certifi)."""
+    found = [path for path in _CA_FILES if os.path.isfile(path)]
+    try:
+        import certifi
+        if os.path.isfile(certifi.where()):
+            found.append(certifi.where())
+    except ImportError:
+        pass
+    return found
+
+
+def _tls(defaults: bool = True) -> ssl.SSLContext:
+    """How an HTTPS node is checked: certificate and name, always. Only the lists of
+    authorities are widened (_tls_sources). `defaults=False` leaves out those Python finds
+    by itself: what a built miner has on a computer that is not the one that built it."""
+    global _TLS
+    if defaults and _TLS is not None:
+        return _TLS
+    ctx = ssl.create_default_context() if defaults else ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    for path in _tls_sources():
+        try:
+            ctx.load_verify_locations(cafile=path)
+        except (OSError, ssl.SSLError):
+            pass                                         # an unreadable list: the others remain
+    if defaults:
+        _TLS = ctx
+    return ctx
+
+
 def _rpc(url: str, path: str, body=None):
     data = json.dumps(body).encode() if body is not None else None
     try:
         with urllib.request.urlopen(urllib.request.Request(url.rstrip("/") + path, data=data),
-                                    timeout=10) as resp:
+                                    timeout=10, context=_tls()) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         raise SystemExit(f"refusé par le nœud : {_fr(json.loads(e.read()).get('error'))}")
@@ -684,7 +727,7 @@ def read_candidature(line: str) -> dict:
 def _fetch_text(url: str) -> str:
     """A candidature or an invitation served by "regam share" on another server."""
     try:
-        with urllib.request.urlopen(url, timeout=20) as resp:
+        with urllib.request.urlopen(url, timeout=20, context=_tls()) as resp:
             text = resp.read(4 << 20).decode().strip()
     except (OSError, UnicodeError) as e:
         raise SystemExit(f"impossible de lire {url} : {e}. Sur l'autre serveur, la commande "
@@ -1768,7 +1811,7 @@ def _try_rpc(url: str, path: str, body=None):
                                  headers={"Content-Type": "application/json",
                                           "User-Agent": "regam-mineur"})
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=20, context=_tls()) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         try:
@@ -1916,6 +1959,38 @@ def essai_mineur() -> None:
     st.begin_block(height, seed)
     mined(st, kp, 2, 1, seed, height, "ticket de la version 2 (Equihash), époque suivante")
     print("ESSAI RÉUSSI : ce mineur sait faire les deux formes de ticket")
+
+
+def essai_reseau(rpc: str) -> None:
+    """Can this miner reach the node? Asked with the authorities it brings itself only (a
+    built miner on a computer that is not the one that built it has no others), then, for
+    a built file, with the only list it carries inside (certifi: what is left on a system
+    that keeps its authorities nowhere this program looks), then the way it runs. Used on
+    the files built for Windows, Mac and Linux before they are published: the essai
+    without a network (essai_mineur) cannot see this."""
+    from . import __version__
+    print(f"REGAM — essai réseau du mineur, version {__version__}", flush=True)
+    sources = _tls_sources()
+    print("certificats apportés par le mineur : " + (", ".join(sources) or "aucun"), flush=True)
+    ways = [("avec ses propres certificats", _tls(defaults=False))]
+    if getattr(sys, "frozen", False):
+        try:
+            import certifi
+            carried = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            carried.load_verify_locations(cafile=certifi.where())
+        except (ImportError, OSError, ssl.SSLError) as e:
+            raise SystemExit(f"ESSAI RÉSEAU ÉCHOUÉ : ce fichier n'emporte pas sa liste de certificats ({e})")
+        ways.append(("avec la seule liste qu'il emporte", carried))
+    ways.append(("comme il tourne", _tls()))
+    request = urllib.request.Request(rpc.rstrip("/") + "/status", headers={"User-Agent": "regam-mineur"})
+    for words, context in ways:
+        try:
+            with urllib.request.urlopen(request, timeout=30, context=context) as resp:
+                height = json.loads(resp.read())["height"]
+        except (OSError, ValueError, KeyError) as e:
+            raise SystemExit(f"ESSAI RÉSEAU ÉCHOUÉ ({words}) : {rpc} : {e}")
+        print(f"nœud joint {words} : {rpc}, bloc {height}", flush=True)
+    print("ESSAI RÉSEAU RÉUSSI : ce mineur sait joindre le nœud")
 
 
 def show_status(rpc: str) -> None:
@@ -2168,6 +2243,8 @@ def main() -> None:
     mn.add_argument("--une-fois", action="store_true", help="une seule époque, puis s'arrête")
     mn.add_argument("--essai", action="store_true",
                     help="sans réseau : vérifie que ce mineur sait faire les deux formes de ticket")
+    mn.add_argument("--essai-reseau", action="store_true",
+                    help="vérifie que ce mineur sait joindre le nœud (HTTPS), puis s'arrête")
     st = sub.add_parser("status", help="état d'un nœud")
     st.add_argument("--rpc", default=DEFAULT_RPC)
     bal = sub.add_parser("balance", help="solde d'une adresse")
@@ -2264,6 +2341,9 @@ def main() -> None:
         try:
             if args.essai:
                 essai_mineur()
+                return
+            if args.essai_reseau:
+                essai_reseau(args.rpc)
                 return
             mineur(args.rpc, args.key, args.depot_auto, args.une_fois)
         except KeyboardInterrupt:

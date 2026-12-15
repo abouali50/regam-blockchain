@@ -8,7 +8,7 @@ Auteur : Aziz Mernissi
 import os
 import sys
 
-from regam.__main__ import MINER_KEY, PUBLIC_RPC, essai_mineur, mineur
+from regam.__main__ import MINER_KEY, PUBLIC_RPC, essai_mineur, essai_reseau, mineur
 
 
 def main() -> None:
@@ -29,6 +29,10 @@ def main() -> None:
         essai_mineur()
         return
     rpc = os.environ.get("REGAM_RPC", PUBLIC_RPC)
+    if os.environ.get("REGAM_MINEUR_ESSAI_RESEAU"):
+        # Reaches the node once over HTTPS and stops: a built file is tried this way too.
+        essai_reseau(rpc)
+        return
     try:
         mineur(rpc, os.environ.get("REGAM_MINEUR_CLE", MINER_KEY),
                once=bool(os.environ.get("REGAM_MINEUR_UNE_FOIS")))
