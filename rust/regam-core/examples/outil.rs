@@ -190,6 +190,7 @@ fn main() {
                     println!("regle contract_receipts {}", never(r.contract_receipts));
                     println!("regle polw2 {}", never(r.polw2));
                     println!("regle call_tokens {}", never(r.call_tokens));
+                    println!("regle deposit_shares {}", never(r.deposit_shares));
                 }
                 Err(e) => {
                     eprintln!("genesis refusé : {e}");

@@ -252,7 +252,8 @@ def demo() -> None:
         net.step()
     net.step()                                  # first block of epoch 1: the pool is shared
     gain = st.get(carol.address).balance - before
-    print(f"   fin de l'époque : chaque ticket reçoit la même part du pool, soit {_amount(gain)}")
+    print(f"   fin de l'époque : le pool est partagé selon le dépôt, une part par tranche de "
+          f"{_amount(params.min_deposit)} ; carol, avec une tranche, reçoit {_amount(gain)}")
     print(f"   comité de l'époque suivante : {len(chain.validators)} validateurs, "
           f"{sum(chain.validators.values())} voix (une par tranche de {_amount(params.min_deposit)} "
           f"déposée)")

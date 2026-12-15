@@ -48,7 +48,7 @@ from regam.transaction import (Transaction, TxError, collection_close, collectio
                                nft_transfer, stake,
                                ticket, token_burn, token_close, token_create, token_mint,
                                token_transfer, transfer, unstake)
-from regam.upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, CREATE_FEE, MANDATE_LOCK,  # noqa: E402
+from regam.upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, CREATE_FEE, DEPOSIT_SHARES, MANDATE_LOCK,  # noqa: E402
                             NEVER, POLW2, RULES, TOKENS, activation_heights, recoveries)
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -327,7 +327,7 @@ def mainnet_once(rng, blocks):
     p = Params(epoch_blocks=5, committee_min=3, committee_max=3, max_lottery_entries=4, max_block_txs=40,
                puzzle_log_n=4, puzzle_r=1, puzzle_bits=2, unbonding_blocks=6, max_block_tickets=3)
     rules = {MANDATE_LOCK: 11, TOKENS: 16, CONTRACTS: NEVER, CONTRACT_RECEIPTS: NEVER, POLW2: NEVER,
-             CALL_TOKENS: NEVER}
+             CALL_TOKENS: NEVER, DEPOSIT_SHARES: NEVER}
     sim = Sim("mainnet", rng, p, (4, 4, 4, 4), rules=rules)
     for height in range(1, blocks + 1):
         if height == 1:
@@ -365,9 +365,12 @@ def mainnet_once(rng, blocks):
 
 def chain_bascule(rng, blocks):
     """Rules that start in the middle of the chain, and a creation fee that changes."""
+    # (a validator has six deposits and at most four votes: its six shares of the miners' pool
+    # are not capped as its votes are)
     p = Params(epoch_blocks=5, committee_min=3, max_block_txs=50, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2,
-               unbonding_blocks=4)
-    rules = {CONTRACTS: 6, CONTRACT_RECEIPTS: 11, POLW2: 16, CALL_TOKENS: 11}
+               unbonding_blocks=4, max_lottery_entries=4)
+    # (the miners' pool: equal shares for the epochs paid before block 16, by deposit from it)
+    rules = {CONTRACTS: 6, CONTRACT_RECEIPTS: 11, POLW2: 16, CALL_TOKENS: 11, DEPOSIT_SHARES: 16}
     sim = Sim("bascule", rng, p, (6, 6, 6, 6), rules=rules, fees=((0, CREATE_FEE), (9, CREATE_FEE // 10)),
               vesting=False)
     for height in range(1, blocks + 1):

@@ -1438,7 +1438,7 @@ def main():
     base = dict(epoch_blocks=10, committee_min=3, max_block_txs=8, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2,
                 unbonding_blocks=7, max_unbonding_entries=3, block_time_ms=1000)
     timing = Timing(block_interval=1.0, propose=2.0, prevote=1.0, precommit=1.0, gossip=1.0)
-    never = {r: NEVER for r in ("contracts", "contract_receipts", "polw2", "call_tokens")}
+    never = {r: NEVER for r in ("contracts", "contract_receipts", "polw2", "call_tokens", "deposit_shares")}
     real_now = driver_mod._now_ms
     try:
         with tempfile.TemporaryDirectory() as folder:

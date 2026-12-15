@@ -24,7 +24,8 @@ from .codec import Writer
 from .config import block_reward, epoch_of, fee_burn, is_epoch_start
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
-from .upgrades import CALL_TOKENS, CONTRACTS, CREATE_FEE, MANDATE_LOCK, POLW2, TOKENS, fee_at
+from .upgrades import (CALL_TOKENS, CONTRACTS, CREATE_FEE, DEPOSIT_SHARES, MANDATE_LOCK, POLW2, TOKENS,
+                       fee_at)
 from . import nfts, tokens
 from .rsvm import contracts as rsvm
 from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CONTRACT_CALL_TOKEN,
@@ -468,12 +469,23 @@ class State:
         of the next epoch among those of them who stood as candidates."""
         p = self.params
         miners = self.tickets
-        if miners and self.ticket_pool >= len(miners):
+        get = self.get
+        if self.rule(DEPOSIT_SHARES, epoch_start):
+            # One share per whole `min_deposit` still locked now, with no cap: an
+            # address of 5 000 earns what five addresses of 1 000 earn (upgrades.py).
+            shares = [get(addr).stake // p.min_deposit for addr in miners]
+            total = sum(shares)
+            if total and self.ticket_pool >= total:
+                unit = self.ticket_pool // total
+                for addr, n in zip(miners, shares):
+                    if n:
+                        self.mut(addr).balance += unit * n
+                self.ticket_pool -= unit * total      # the remainder stays for the next epoch
+        elif miners and self.ticket_pool >= len(miners):
             share = self.ticket_pool // len(miners)
             for addr in miners:
                 self.mut(addr).balance += share
             self.ticket_pool -= share * len(miners)   # the remainder stays for the next epoch
-        get = self.get
         candidates = {a: get(a).stake for a in self.candidates if self.eligible(get(a))}
         if len(candidates) >= p.committee_min:
             self.committee, self.committee_votes = draw_committee(candidates, seed, p)

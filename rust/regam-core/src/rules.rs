@@ -43,6 +43,11 @@ pub struct Rules {
     /// instructions TOKENID and TOKENVALUE (gas schedule 2). Needs `contracts`
     /// and `tokens`.
     pub call_tokens: u64,
+    /// The miners' pool of an epoch shared by deposit: one share per whole
+    /// `min_deposit` a miner still has locked when the epoch is paid, with no cap,
+    /// instead of one equal share per ticket. The first pool shared this way is the
+    /// one of the epoch that ends just before this height.
+    pub deposit_shares: u64,
     /// The fee burned to create a token or a collection over time:
     /// (first height, fee) in rising heights, starting at height 0.
     pub create_fees: Vec<(u64, u128)>,
@@ -55,7 +60,7 @@ pub struct Rules {
 impl Rules {
     /// A new chain: every rule from the start.
     pub fn all_from_start() -> Self {
-        Self { mandate_lock: 0, tokens: 0, contracts: 0, contract_receipts: 0, polw2: 0, call_tokens: 0, create_fees: vec![(0, CREATE_FEE)], recoveries: BTreeMap::new() }
+        Self { mandate_lock: 0, tokens: 0, contracts: 0, contract_receipts: 0, polw2: 0, call_tokens: 0, deposit_shares: 0, create_fees: vec![(0, CREATE_FEE)], recoveries: BTreeMap::new() }
     }
 
     /// The rules of the network of this genesis.
@@ -63,8 +68,8 @@ impl Rules {
         if genesis_hash == &MAINNET_GENESIS {
             // Block 205 201 opens epoch 114, block 300 601 opens epoch 167, block
             // 523 801 opens epoch 291 (the version 2 puzzle and the random beacon,
-            // decided on 15 December 2026). Contracts, their receipts root and the
-            // tokens joined to a call are not scheduled.
+            // decided on 15 December 2026). Contracts, their receipts root, the tokens
+            // joined to a call and the pool shared by deposit are not scheduled.
             return Self {
                 mandate_lock: 205_201,
                 tokens: 300_601,
@@ -72,6 +77,7 @@ impl Rules {
                 contract_receipts: NEVER,
                 polw2: 523_801,
                 call_tokens: NEVER,
+                deposit_shares: NEVER,
                 create_fees: vec![(0, CREATE_FEE)],
                 recoveries: BTreeMap::new(), // nothing has ever stopped
             };
@@ -94,6 +100,7 @@ impl Rules {
                 "contract_receipts" => rules.contract_receipts = height,
                 "polw2" => rules.polw2 = height,
                 "call_tokens" => rules.call_tokens = height,
+                "deposit_shares" => rules.deposit_shares = height,
                 other => return Err(format!("règle inconnue : {other}")),
             }
         }

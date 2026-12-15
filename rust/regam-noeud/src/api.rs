@@ -98,6 +98,7 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
                 ("contract_receipts", J::Bool(next >= chain.rules.contract_receipts)),
                 ("polw2", J::Bool(next >= chain.rules.polw2)),
                 ("call_tokens", J::Bool(call_tokens)),
+                ("deposit_shares", J::Bool(next >= chain.rules.deposit_shares)),
                 // the gas schedule: 2 where the rule CALL_TOKENS applies, 1 elsewhere
                 ("gas_schedule", J::n(if call_tokens { 2 } else { 1 })),
                 ("create_fee", J::Num(chain.rules.create_fee(next) as i128)),

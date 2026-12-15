@@ -1,0 +1,217 @@
+"""The miners' pool shared by deposit (rule DEPOSIT_SHARES, regam/upgrades.py).
+
+With one equal share per ticket, a person who splits a deposit between five addresses
+takes five shares. With one share per `min_deposit` locked, five addresses of one
+deposit earn exactly what one address of five deposits earns. These tests check the
+division itself, that splitting brings nothing, the deposit counted (the one locked
+when the epoch is paid), the switch at a height, and that a network listed without
+the rule (the mainnet today) keeps its equal shares. Author: Aziz Mernissi."""
+from regam import UNIT, KeyPair, stake, unstake
+from regam.state import State
+from regam.upgrades import ACTIVATIONS, DEPOSIT_SHARES, NEVER, RULES, activation_heights
+from test_regam import CID, FEE, P, REWARD, make_net, run_to_epoch
+
+MAINNET = "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd"
+D = P.min_deposit
+EB = P.epoch_blocks
+SEED = bytes(32)
+
+
+def with_rule(net, height):
+    """The same network, with the rule from `height` on every node (NEVER: not scheduled)."""
+    for node in net.nodes:
+        node.chain.state.activations = dict(node.chain.state.activations, **{DEPOSIT_SHARES: height})
+    return net
+
+
+def a_state(deposits, pool, rule=0):
+    """A state with one account per deposit, each with a ticket for the epoch that ends."""
+    st = State(P)
+    st.activations = {DEPOSIT_SHARES: rule}
+    keys = [KeyPair.generate() for _ in deposits]
+    for kp, deposit in zip(keys, deposits):
+        st.mut(kp.address).stake = deposit
+        st.total_supply += deposit
+    st.tickets = tuple(kp.address for kp in keys)
+    st.ticket_pool = pool
+    st.total_supply += pool
+    return st, keys
+
+
+def gains(st, keys, epoch_start=EB + 1):
+    """What each account receives when the epoch is paid."""
+    before = [st.get(kp.address).balance for kp in keys]
+    st._close_epoch(SEED, epoch_start)
+    assert st.check_supply()
+    return [st.get(kp.address).balance - b for kp, b in zip(keys, before)]
+
+
+# ------------------------------------------------------------------ the division
+
+def test_one_share_per_deposit_locked():
+    pool = 1_000_003
+    st, keys = a_state([D, 3 * D, 10 * D], pool)
+    unit = pool // 14
+    assert gains(st, keys) == [unit, 3 * unit, 10 * unit]
+    assert st.ticket_pool == pool - 14 * unit == pool % 14       # the remainder stays for the next epoch
+    assert st.get(keys[0].address).stake == D                   # the deposits are not touched
+
+
+def test_five_addresses_of_one_deposit_earn_what_one_address_of_five_earns():
+    """The case seen on the mainnet on 15 December 2026: splitting brings nothing."""
+    pool = 8_561 * UNIT
+    whole = gains(*a_state([5 * D, 2 * D, D], pool))
+    parts = gains(*a_state([D, D, D, D, D, 2 * D, D], pool))
+    assert whole[0] == sum(parts[:5]) == 5 * (pool // 8) and whole[1:] == parts[5:]
+    # under the equal shares it replaces, the same five addresses took five shares of seven
+    equal = gains(*a_state([D, D, D, D, D, 2 * D, D], pool, rule=NEVER))
+    assert sum(equal[:5]) == 5 * (pool // 7) > whole[0]
+
+
+def test_only_whole_deposits_count_and_there_is_no_cap():
+    pool = 5_000_000 * UNIT
+    st, keys = a_state([D, 2 * D - 1, 2 * D, 1_000 * D], pool)
+    unit = pool // (1 + 1 + 2 + 1_000)
+    # 1 999 locked is one share; and a thousand deposits are a thousand shares, not the
+    # hundred votes a committee member is capped at: a cap is what splitting gets round
+    assert gains(st, keys) == [unit, unit, 2 * unit, 1_000 * unit]
+
+
+def test_a_ticket_without_a_deposit_left_has_no_share():
+    pool = 900 * UNIT
+    st, keys = a_state([D, D - 1, 0, 2 * D], pool)
+    unit = pool // 3
+    assert gains(st, keys) == [unit, 0, 0, 2 * unit]
+    assert st.ticket_pool == 0
+
+
+def test_a_deposit_on_its_way_out_does_not_count():
+    """What is being withdrawn is no longer locked for the network: only the deposit
+    that stays counts, whatever is still waiting for its release."""
+    pool = 900 * UNIT
+    st, keys = a_state([D, 2 * D], pool)
+    leaving = st.mut(keys[0].address)
+    leaving.unbonding = ((3 * D, 10 * EB),)                  # three deposits asked back, not yet released
+    st.total_supply += 3 * D
+    assert gains(st, keys) == [pool // 3, 2 * (pool // 3)]
+
+
+def test_nobody_is_paid_when_no_deposit_is_left_or_the_pool_is_too_small():
+    st, keys = a_state([D - 1, 0], 500 * UNIT)
+    assert gains(st, keys) == [0, 0] and st.ticket_pool == 500 * UNIT     # it waits for the next epoch
+    st, keys = a_state([40 * D, 60 * D], 99)                             # less than one unit per share
+    assert gains(st, keys) == [0, 0] and st.ticket_pool == 99
+    st, keys = a_state([40 * D, 60 * D], 100)
+    assert gains(st, keys) == [40, 60] and st.ticket_pool == 0
+    st, keys = a_state([], 500 * UNIT)
+    assert gains(st, keys) == [] and st.ticket_pool == 500 * UNIT
+
+
+def test_the_rule_starts_at_its_height():
+    pool = 1_200 * UNIT
+    for epoch_start, by_deposit in ((EB + 1, False), (2 * EB + 1, False), (3 * EB + 1, True), (4 * EB + 1, True)):
+        st, keys = a_state([D, 3 * D], pool, rule=3 * EB + 1)
+        assert gains(st, keys, epoch_start) == ([pool // 4, 3 * (pool // 4)] if by_deposit else [pool // 2] * 2)
+
+
+# ------------------------------------------------------------------ on a network
+
+def test_the_pool_of_an_epoch_is_shared_by_deposit_on_a_new_network():
+    """A new chain has every rule from its first block: four validators of ten deposits,
+    a light miner of one deposit and one of three and a half."""
+    net, vkeys, (carol, dave, _), _ = make_net()
+    chain = net.nodes[0].chain
+    st = chain.state
+    assert st.rule(DEPOSIT_SHARES, 1)
+    net.submit(stake(carol, D, 0, FEE, CID))
+    net.submit(stake(dave, 3 * D + D // 2, 0, FEE, CID))
+    net.step()
+    assert net.mine([carol, dave]) == 6                        # 4 nodes + 2 light miners
+    net.step()
+    assert net.mine([carol, dave]) == 0                        # still one ticket per identity and per epoch
+    run_to_epoch(net, 1)
+    pool = st.ticket_pool
+    assert pool == EB * (REWARD // 2)
+    before = {kp.address: st.get(kp.address).balance for kp in (carol, dave, *vkeys)}
+    net.step()                                                 # the first block of epoch 1 pays epoch 0
+    unit = pool // (4 * 10 + 1 + 3)
+    assert st.get(carol.address).balance == before[carol.address] + unit
+    assert st.get(dave.address).balance == before[dave.address] + 3 * unit
+    # the validators: ten shares each, and the proposer's half of this block for one of them
+    assert sum(st.get(k.address).balance - before[k.address] for k in vkeys) == 40 * unit + REWARD - REWARD // 2
+    assert st.ticket_pool == pool - 44 * unit + REWARD // 2
+    assert st.tickets == () and st.check_supply()
+    assert len({n.chain.state.root() for n in net.nodes}) == 1
+
+
+def test_the_deposit_counted_is_the_one_locked_when_the_epoch_is_paid():
+    """A deposit raised after the ticket counts whole; one withdrawn after the ticket
+    counts for nothing: what is paid is the capital that is still locked."""
+    net, vkeys, (carol, dave, erin), _ = make_net()
+    st = net.nodes[0].chain.state
+    for kp in (carol, dave, erin):
+        net.submit(stake(kp, D, 0, FEE, CID))
+    net.step()
+    assert net.mine([carol, dave, erin]) == 7
+    net.step()
+    net.step()
+    net.submit(stake(dave, 2 * D, 2, FEE, CID))                # three deposits now
+    net.submit(unstake(erin, D, 2, FEE, CID))                  # none left: it comes back after the epoch is paid
+    net.step()
+    assert st.get(dave.address).stake == 3 * D and st.get(erin.address).stake == 0
+    assert st.get(erin.address).unbonding and st.get(erin.address).unbonding[0][1] > EB + 1
+    run_to_epoch(net, 1)
+    pool = st.ticket_pool
+    before = {kp.address: st.get(kp.address).total() for kp in (carol, dave, erin)}
+    net.step()
+    unit = pool // (40 + 1 + 3)
+    assert st.get(carol.address).total() == before[carol.address] + unit
+    assert st.get(dave.address).total() == before[dave.address] + 3 * unit
+    assert st.get(erin.address).total() == before[erin.address]      # her deposit comes back, with no share
+    assert st.check_supply() and len({n.chain.state.root() for n in net.nodes}) == 1
+
+
+def test_a_network_listed_without_the_rule_keeps_its_equal_shares():
+    """The mainnet today: the rule is not scheduled there, and nothing changes."""
+    assert DEPOSIT_SHARES in RULES and DEPOSIT_SHARES not in ACTIVATIONS[MAINNET]
+    assert activation_heights(bytes.fromhex(MAINNET))[DEPOSIT_SHARES] == NEVER
+    net, vkeys, (carol, dave, _), _ = make_net()
+    with_rule(net, NEVER)
+    st = net.nodes[0].chain.state
+    net.submit(stake(carol, D, 0, FEE, CID))
+    net.submit(stake(dave, 3 * D, 0, FEE, CID))
+    net.step()
+    assert net.mine([carol, dave]) == 6
+    run_to_epoch(net, 1)
+    pool = st.ticket_pool
+    before = {kp.address: st.get(kp.address).balance for kp in (carol, dave)}
+    net.step()
+    share = pool // 6                                          # one equal share per ticket, as before
+    assert st.get(carol.address).balance == before[carol.address] + share
+    assert st.get(dave.address).balance == before[dave.address] + share
+    assert st.ticket_pool == pool - 6 * share + REWARD // 2 and st.check_supply()
+    assert len({n.chain.state.root() for n in net.nodes}) == 1
+
+
+def test_the_switch_at_a_height_on_a_running_network():
+    """Scheduled at the first block of epoch 2: the pool of epoch 0, paid before that
+    block, goes by equal shares; the pool of epoch 1, paid at that block, goes by deposit."""
+    net, vkeys, (carol, dave, _), _ = make_net()
+    with_rule(net, 2 * EB + 1)
+    st = net.nodes[0].chain.state
+    net.submit(stake(carol, D, 0, FEE, CID))
+    net.submit(stake(dave, 3 * D, 0, FEE, CID))
+    net.step()
+    paid = []
+    for epoch in (0, 1):
+        assert net.mine([carol, dave]) == 6
+        run_to_epoch(net, epoch + 1)
+        pool = st.ticket_pool
+        before = {kp.address: st.get(kp.address).balance for kp in (carol, dave)}
+        net.step()
+        paid.append((pool, st.get(carol.address).balance - before[carol.address],
+                     st.get(dave.address).balance - before[dave.address]))
+    (pool0, carol0, dave0), (pool1, carol1, dave1) = paid
+    assert carol0 == dave0 == pool0 // 6                       # before the height: per ticket
+    assert carol1 == pool1 // 44 and dave1 == 3 * carol1       # from the height: per deposit
+    assert st.check_supply() and len({n.chain.state.root() for n in net.nodes}) == 1

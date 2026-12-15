@@ -260,7 +260,7 @@ def test_a_rust_validator_under_the_rules_of_the_mainnet_today(noeud, tmp_path):
         genesis, vkeys, _ = make_genesis(4, PARAMS)
         name = Node(genesis).chain.genesis_hash.hex()
         upgrades.ACTIVATIONS[name] = {upgrades.MANDATE_LOCK: 0, upgrades.TOKENS: 0}      # the others: never
-        rules = {rule: NEVER for rule in ("contracts", "contract_receipts", "polw2", "call_tokens")}
+        rules = {rule: NEVER for rule in ("contracts", "contract_receipts", "polw2", "call_tokens", "deposit_shares")}
         with open(tmp_path / "regles.json", "w") as f:
             json.dump(rules, f)
         nodes, rust = [], None
@@ -297,7 +297,8 @@ def test_a_rust_validator_goes_through_the_switch_to_mining_version_2(noeud, tmp
         name = Node(genesis).chain.genesis_hash.hex()
         switch = 4 * PARAMS.epoch_blocks + 1
         upgrades.ACTIVATIONS[name] = {upgrades.MANDATE_LOCK: 0, upgrades.TOKENS: 0, upgrades.POLW2: switch}
-        rules = {"contracts": NEVER, "contract_receipts": NEVER, "call_tokens": NEVER, "polw2": switch}
+        rules = {"contracts": NEVER, "contract_receipts": NEVER, "call_tokens": NEVER, "deposit_shares": NEVER,
+                 "polw2": switch}
         with open(tmp_path / "regles.json", "w") as f:
             json.dump(rules, f)
         nodes, rust = [], None

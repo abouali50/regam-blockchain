@@ -403,7 +403,7 @@ def main():
     mempool.GAP_EXPIRY_BLOCKS = 6
     base = dict(epoch_blocks=5, committee_min=3, max_block_txs=8, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2,
                 unbonding_blocks=7, max_unbonding_entries=3)
-    never = {r: NEVER for r in ("contracts", "contract_receipts", "polw2", "call_tokens")}
+    never = {r: NEVER for r in ("contracts", "contract_receipts", "polw2", "call_tokens", "deposit_shares")}
     runs = [
         # every rule from the first block: contracts, tokens joined to calls, version 2 tickets
         run("tout", rng, Params(**base), None, max(args.blocs, 12), True, True),

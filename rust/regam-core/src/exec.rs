@@ -188,7 +188,21 @@ impl State {
     fn close_epoch(&mut self, seed: &Hash, epoch_start: u64, p: &Params, rules: &Rules) {
         let miners = self.tickets.clone();
         let count = miners.len() as u128;
-        if count > 0 && self.ticket_pool >= count {
+        if epoch_start >= rules.deposit_shares {
+            // One share per whole `min_deposit` still locked now, with no cap: an
+            // address of 5 000 earns what five addresses of 1 000 earn (rules.rs).
+            let shares: Vec<u128> = miners.iter().map(|a| self.view(a).stake / p.min_deposit).collect();
+            let total: u128 = shares.iter().sum();
+            if total > 0 && self.ticket_pool >= total {
+                let unit = self.ticket_pool / total;
+                for (addr, n) in miners.iter().zip(&shares) {
+                    if *n > 0 {
+                        self.account_mut(addr).balance += unit * n;
+                    }
+                }
+                self.ticket_pool -= unit * total; // the remainder stays for the next epoch
+            }
+        } else if count > 0 && self.ticket_pool >= count {
             let share = self.ticket_pool / count;
             for addr in &miners {
                 self.account_mut(addr).balance += share;

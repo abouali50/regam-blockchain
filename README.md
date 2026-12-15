@@ -139,6 +139,10 @@ regam unstake --key mineur.json --amount 1000       # retrait, rendu après 21 j
 ```
 
 À la fin de chaque époque, le pool est partagé à parts égales entre les tickets valides.
+Une règle écrite le 15 décembre 2026, `DEPOSIT_SHARES`, le partage selon le dépôt (une part
+par tranche de 1 000 RGC bloqués), pour que plusieurs portefeuilles ne rapportent pas plus
+qu'un seul. Elle s'applique aux nouveaux réseaux d'essai ; **elle n'est pas programmée sur le
+mainnet** (`docs/PARTS-SELON-DEPOT.md`).
 
 - **Mineur léger** : un ordinateur ordinaire avec `regam mine`. Il touche sa part du pool,
   sans siéger au comité.

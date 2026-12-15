@@ -36,6 +36,7 @@ def test_le_pool_avec_cadenas_en_ligne_de_commande(tmp_path, procs):
     status = json.loads(get(rpc, "/status")[2])
     assert status["contracts"] is True and status["tokens"] is True
     assert status["call_tokens"] is True                  # la vente joint des jetons à l'appel
+    assert status["deposit_shares"] is True               # un nouveau réseau : le pool des mineurs selon le dépôt
     assert status["gas_schedule"] == 2
     creator = os.path.join(net, "faucet.json")            # le créateur du jeton et du pool
     buyer = str(tmp_path / "acheteur.json")
