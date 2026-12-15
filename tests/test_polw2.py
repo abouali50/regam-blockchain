@@ -5,11 +5,12 @@ import time
 import pytest
 
 from regam import UNIT, KeyPair, LocalNetwork, Params, beacon, polw, stake, ticket
-from regam.config import epoch_of
+from regam.config import epoch_of, is_epoch_start
 from regam.crypto import h
 from regam.state import State, apply_tx, draw_committee
 from regam.transaction import TxError, ticket_len
-from regam.upgrades import (NEVER, POLW2, POLW2_BLOCK_TICKETS, activation_heights)
+from regam.upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, MANDATE_LOCK, NEVER, POLW2,
+                            POLW2_BLOCK_TICKETS, TOKENS, activation_heights)
 
 P = Params(epoch_blocks=5, committee_min=4, max_block_txs=100, puzzle_log_n=4, puzzle_r=1,
            puzzle_bits=2)
@@ -189,8 +190,17 @@ def test_before_the_rule_nothing_changes():
     assert st.record(beacon.BEACON_KEY) is None and st.record(beacon.onion_key(a.address)) is None
 
 
-def test_mainnet_is_not_scheduled():
-    assert activation_heights(MAINNET)[POLW2] == NEVER
+def test_the_mainnet_switches_at_the_first_block_of_epoch_291():
+    """Decided on 15 December 2026. The block opens an epoch: the committee drawn there
+    already follows the rule (the switch itself: tests/test_bascule_polw2.py)."""
+    mainnet = Params()
+    switch = activation_heights(MAINNET)[POLW2]
+    assert switch == 523_801
+    assert is_epoch_start(mainnet, switch) and epoch_of(mainnet, switch) == 291
+    # the rules the mainnet already has started before it; the others are still not scheduled
+    heights = activation_heights(MAINNET)
+    assert heights[MANDATE_LOCK] < heights[TOKENS] < switch
+    assert all(heights[rule] == NEVER for rule in (CONTRACTS, CONTRACT_RECEIPTS, CALL_TOKENS))
     assert activation_heights(h(b"regam/test", b"a new network"))[POLW2] == 0
 
 

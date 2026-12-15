@@ -7,6 +7,13 @@ consomme presque rien. Chaque mineur résout **un** puzzle par heure (une époqu
 plus vite ou avec plus de machines ne rapporte pas plus. La moitié de chaque bloc va au pool
 des mineurs, partagé à parts égales entre tous les tickets de l'heure.
 
+> **Avant le vendredi 18 décembre 2026 : télécharge le mineur de nouveau.** À partir du
+> bloc 523 801, le minage passe à la version 2 (`docs/MINAGE-V2.md`). Le mineur téléchargé
+> avant le 15 décembre s'arrête à ce bloc. La version 0.9.2 mine avant et après : remplace
+> l'ancien fichier par le nouveau, ta clé et ton dépôt ne changent pas. La première ligne
+> du mineur affiche sa version. Si tu mines depuis le portefeuille en ligne, il n'y a rien
+> à installer : recharge la page une fois, le 17 ou le 18 décembre, avant ce bloc.
+
 ## Ce qu'il faut
 
 1. **Un portefeuille** : `https://blockchain.pay212.online/portefeuille`, pour avoir une

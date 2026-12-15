@@ -89,3 +89,29 @@ def test_public_gateway_and_miner_for_everyone(tmp_path, procs):
     assert answers[0][0] == 400 and "signature" in answers[0][2]
     assert answers[3][0] == 429               # banned after three forged signatures
     assert get(rpc, "/status")[0] == 200      # other clients are still served
+
+
+def test_the_miner_tries_itself_without_a_network(capsys, monkeypatch):
+    """`regam mineur --essai`, and the built files with REGAM_MINEUR_ESSAI=1: a ticket of
+    each form at the size of the mainnet, given to the rules of a node. It says so, and it
+    says it failed when a ticket is refused."""
+    import pytest
+
+    import regam.__main__ as cli
+    from regam import polw
+
+    cli.essai_mineur()
+    out = capsys.readouterr().out
+    assert out.count("accepté") == 3 and "version 1 (scrypt)" in out and "époque suivante" in out
+    assert out.rstrip().endswith("ESSAI RÉUSSI : ce mineur sait faire les deux formes de ticket")
+
+    # a miner whose second-form proof is wrong must not say it works
+    good = polw.make_proof
+
+    def spoiled(params, version, *rest, **more):
+        proof = good(params, version, *rest, **more)
+        return proof if version < 2 else proof[:8] + bytes(len(proof) - 8)
+    monkeypatch.setattr(polw, "make_proof", spoiled)
+    with pytest.raises(SystemExit, match="ESSAI ÉCHOUÉ"):
+        cli.essai_mineur()
+    assert "ESSAI RÉUSSI" not in capsys.readouterr().out

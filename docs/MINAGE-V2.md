@@ -81,16 +81,77 @@ prête le jour où le réseau dépassera ce nombre, et pour les shards.
 mineurs du code savent déjà produire les deux formes, selon ce que dit le nœud
 (`GET /mining/<adresse>` : `puzzle.version`, `onion`) : le logiciel `regam mineur`, la
 commande `regam mine`, les validateurs (minage intégré) et l'onglet « Miner » du
-portefeuille web. Les mineurs téléchargés avant cette version devront être remplacés par
-la nouvelle version avant l'activation.
+portefeuille web. Le mineur téléchargé le 8 décembre 2026 (`mineur-v0.9.0`) ne connaît que
+la version 1 : après le bloc d'activation il s'arrête sur une erreur et n'envoie plus rien.
+Il doit être remplacé par la version 0.9.2 ou une suivante, qui mine avant et après ce bloc.
 
-## 4. Avant d'activer sur le mainnet
+## 4. Sur le mainnet : bloc 523 801
 
-1. Fusionner la branche, mettre à jour le testnet RSVM de Paris (`RSVM_RESET=1` : ses tickets
-   sont de la version 1) et le laisser miner quelques jours en version 2.
-2. Publier une nouvelle version du mineur (exécutables Windows, Mac, Linux).
-3. Choisir un bloc d'activation qui ouvre une époque, à plus de 48 heures, l'écrire dans
-   `upgrades.py`, puis mettre à jour les cinq validateurs un par un avant ce bloc.
+Décision d'Aziz Mernissi, le 15 décembre 2026 : sur le mainnet, la règle `POLW2` s'applique à
+partir du **bloc 523 801**, premier bloc de l'époque 291. Il est écrit dans
+`regam/upgrades.py` et dans `rust/regam-core/src/rules.rs`. Au rythme mesuré de la chaîne
+(2,16 secondes par bloc entre les blocs 350 400 et 393 600), il arrive le **vendredi
+18 décembre 2026 vers 15 h 40 UTC** (16 h 40 au Maroc).
 
-Tests : `tests/test_polw2.py` (puzzle, oignons, graine, refus, réseau complet) et
-`tests/test_portefeuille.py` (tickets minés dans le navigateur).
+### Ce qui se passe à ce bloc
+
+- Jusqu'au bloc 523 800, rien ne change : tickets de la version 1, tirage par le hash du
+  dernier bloc de l'époque.
+- Le bloc 523 801 et les suivants n'acceptent que des tickets de la version 2, et portent
+  jusqu'à 64 tickets.
+- Le comité de l'époque 291 est celui des candidats de l'époque 290, comme avant. Les deux
+  premiers tirages (époques 291 et 292) utilisent une graine que tout le monde peut calculer
+  d'avance, parce qu'aucune valeur n'a encore été révélée : personne ne peut l'orienter, et
+  tant qu'il y a moins de 201 candidats ils siègent tous, quelle que soit la graine. À
+  partir de l'époque 293, la graine contient les valeurs révélées par les tickets.
+
+### Avant ce bloc
+
+1. **Vérifier la version sur une copie du mainnet**, sur un serveur validateur, sans
+   toucher au nœud qui tourne (`deploy/verifier-rejeu.sh`) : chaque bloc déjà final doit
+   être accepté par la nouvelle version.
+2. **Mettre à jour les cinq validateurs, un par un**, plus de 48 heures avant le bloc
+   (`docs/MISE-A-JOUR.md`). La passerelle publique et le mineur de Boston sont relancés
+   par la même commande. La version installée est la 0.9.2.
+3. **Publier le mineur 0.9.2** (Windows, Mac, Linux) et prévenir les mineurs. Il se
+   télécharge au même endroit qu'avant (`docs/GUIDE-MINEUR.md`).
+
+### Si un validateur n'est pas à jour au bloc 523 801
+
+- **Un seul sur cinq** : la chaîne continue avec les quatre autres (40 voix sur 50, il en
+  faut 34). Le validateur en retard reste au bloc 523 800. Après 300 blocs sans vote (dix
+  minutes) il est mis à l'écart pour 24 époques (un jour), sans amende, dépôt intact,
+  comme un serveur éteint. Mis à jour, il rattrape la chaîne, mine son ticket de la
+  version 2 et siège de nouveau à la fin de sa mise à l'écart.
+- **Deux sur cinq ou plus** : il reste 30 voix, pas de quorum. La chaîne s'arrête au bloc
+  523 800 pour tout le monde, sans rien perdre, et repart toute seule dès qu'un quatrième
+  validateur est mis à jour.
+
+Pour repousser le bloc, il faut publier une version qui en écrit un autre et l'installer
+sur les cinq validateurs avant le bloc 523 801.
+
+### La répétition de la bascule
+
+Avant d'écrire le bloc, la bascule a été répétée sur des réseaux d'essai qui tournent sous
+les règles du mainnet d'aujourd'hui puis passent à la version 2 au premier bloc d'une
+époque, pendant qu'ils tournent :
+
+| Essai | Résultat |
+| --- | --- |
+| Cinq validateurs à dix voix, un mineur qui n'est pas validateur | Aucun arrêt ; les cinq siègent à chaque époque autour du bloc ; tickets de la version 1 avant, de la version 2 après, jamais mélangés ; le mineur 0.9.2 mine des deux côtés |
+| Les cinq validateurs mis à jour un par un pendant que la chaîne tourne | La chaîne n'attend jamais ; chacun revote avant le suivant ; la bascule se fait seule au bloc |
+| Un validateur sur cinq pas à jour | Voir ci-dessus : il s'arrête au bloc d'avant, est mis à l'écart sans amende, revient après sa mise à jour, sans double vote |
+| Deux validateurs sur cinq pas à jour | La chaîne s'arrête au bloc d'avant et repart dès que l'un des deux est à jour |
+| Le mineur du 8 décembre (`mineur-v0.9.0`) | Il mine avant le bloc ; après, il s'arrête sur une erreur et n'envoie rien. Son dépôt et ses RGC ne bougent pas |
+| Un validateur Rust avec trois validateurs Python | Il passe la bascule, mine les deux formes de ticket, propose et vote des deux côtés, même chaîne |
+
+Ces essais tournent sur une seule machine, avec des époques de quelques secondes et un
+petit puzzle. Le puzzle à la taille du mainnet tourne depuis le 14 décembre 2026 sur le
+testnet de Paris, qui mine en version 2 depuis son premier bloc. Les fichiers du mineur
+pour Windows, Mac et Linux fabriquent, avant d'être publiés, un ticket de chaque forme à la
+taille du mainnet (`regam mineur --essai`).
+
+Tests : `tests/test_bascule_polw2.py` (la bascule), `tests/test_rust_validateur.py` (le
+validateur Rust), `tests/test_polw2.py` (puzzle, oignons, graine, refus, réseau complet),
+`tests/test_mineur.py` (le mineur) et `tests/test_portefeuille.py` (tickets minés dans le
+navigateur).
