@@ -219,6 +219,10 @@ def test_a_rust_validator_proposes_and_votes_with_python_validators(noeud, tmp_p
             assert await rust.end() == 0 and rust.said("RÉUSSI"), "\n".join(rust.lines[-30:])
             assert rust.value("validateur") == vkeys[3].address.hex() and rust.value("vote_actif") == "oui"
             assert rust.value("numero") == str(PARAMS.chain_id) and rust.value("ecartes") == "0"
+            # a signature met again (a vote in its round, then in the certificate, then in the next
+            # block) is checked once: more than a third of those it was given were known already
+            asked, known = (int(rust.value("signatures").split()[i]) for i in (0, 2))
+            assert asked > 1000 and 3 * known > asked, rust.value("signatures")
             started = int(rust.said("vote actif")[0].split()[-1])
             assert started >= 9 and int(rust.value("rattrapes")) >= started - 1
             # the same chain as the Python validators, block for block

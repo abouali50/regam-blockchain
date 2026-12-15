@@ -18,7 +18,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
 | 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** ; les deux API comparées sur le testnet de Paris et sur le mainnet (13 décembre 2026) |
 | 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`). Deuxième temps : les tours et leurs délais (`regam-core/src/driver.rs`), puis le nœud qui vote (`regam-noeud/src/service.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature ; tout ce qui arrive au pilote des tours d'un nœud Python, rejoué par Rust aux mêmes instants : mêmes votes et propositions émis, mêmes délais armés, même état ; un validateur Rust et des validateurs Python en direct sur un réseau local : blocs proposés par Rust rendus finals par Python, votes de Rust dans les certificats, arrêt brutal et retour sans double vote | premier temps **fait** ; deuxième temps **fait** : les tours dans la bibliothèque, puis un nœud Rust qui vote avec des validateurs Python **sur un réseau local seulement** ; troisième temps, le testnet : **fait**. Écrit et répété sur une machine (`deploy/valider-rust-testnet.sh`), puis essayé sur le testnet du serveur de Paris le 15 décembre 2026 : trois heures au comité, 1 132 blocs proposés et rendus finals par les validateurs Python, aucun double vote. Le mainnet n'a pas été touché |
-| 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | commencée : l'outil qui mesure où passent les votes du nœud Rust est écrit (plus bas). Le second essai sur le testnet, la correction du retard et le validateur installé comme un service restent à faire |
+| 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | commencée : la mesure est écrite, le second essai sur le testnet est fait (15 décembre 2026) et le retard du vote est expliqué (plus bas) ; une première correction est écrite (une signature n'est plus vérifiée deux fois). Restent : ne plus copier tout l'état à chaque bloc, un troisième essai, puis le validateur installé comme un service |
 
 L'étape 4c est prouvée sur tout le mainnet. Aucun nœud Rust ne vote pour autant : celui de
 l'étape 5a observe, il n'a ni clé de validateur ni portefeuille. Le vote n'arrive qu'à
@@ -1314,3 +1314,131 @@ mainnet**, quelle que soit la réponse du second essai.
   Ce que le message devient ensuite (le trajet, puis le nœud Python qui le reçoit) n'est
   pas mesuré.
 - **Aucun serveur n'a été touché**, et aucun nœud Rust ne vote sur le mainnet.
+
+## Étape 6, deuxième partie : le second essai, ce qu'il explique, et une première correction
+
+### Le second essai sur le serveur de Paris, 15 décembre 2026
+
+Même testnet RSVM que le matin (numéro 517750193, quatre validateurs Python, blocs de
+2 secondes), une clé d'essai neuve dans un autre dossier, la mesure allumée
+(`REGAM_MESURE=1`). Le mainnet, sur le même serveur, n'a pas été touché.
+
+- 15 h 53 : lancement ; le nœud relit la chaîne et vote à partir du bloc 52 878.
+- Bloc 54 001, vers 16 h 30 : il entre au comité avec 10 voix sur 50.
+- 17 h 30, bloc 55 734 : **1 734 blocs avec ses deux votes**, dont 378 proposés par lui et
+  rendus finals par les validateurs Python. Aucune preuve de double vote, dépôt entier,
+  44 réponses de l'API comparées et identiques.
+- Sa voix est dans **658 certificats sur 1 734, soit 38 %**. Le matin : un tiers.
+
+Ce que dit la mesure sur ces 1 734 blocs (la moitié du temps en moins de, en ms) :
+
+| | |
+| --- | --- |
+| Depuis la proposition : son vote, son engagement, le bloc final | 11,33 ; 30,96 ; 36,59 |
+| Arrivée des votes des quatre autres, depuis la proposition | 6,59 ; 8,16 ; 9,79 ; 12,15 |
+| De la proposition à son vote : attente avant la boucle, calcul, disque | 0,13 ; 4,07 ; 6,49 |
+| Du dernier vote attendu à son engagement : attente avant la boucle, calcul, disque | 0,00 ; 5,27 ; 12,32 |
+| Après ce dernier vote, son engagement part | 18,29 plus tard |
+| Après ce dernier vote, les engagements des autres arrivent | 12,72 ; 14,73 ; 16,71 plus tard |
+| Écriture sur le disque avant le vote : la moitié du temps, neuf fois sur dix | 6,71 ; 14,14 |
+| Écriture sur le disque avant l'engagement : la moitié du temps, neuf fois sur dix | 12,32 ; 24,44 |
+| Attente entre le fil qui écoute et la boucle, en moyenne | 7,88 |
+| Attente entre la boucle et le fil qui envoie, en moyenne | 0,70 |
+
+### Ce que cela explique
+
+**Le nœud Rust est en retard de quelques millisecondes, et cela suffit.** Son vote part le
+quatrième sur cinq. Son engagement part 18,29 ms après le dernier vote qu'il attendait ;
+ceux des trois validateurs Python les plus rapides lui sont déjà arrivés, à 12,72, 14,73 et
+16,71 ms. Un validateur Python garde les quatre premiers engagements : celui du nœud Rust
+est le cinquième près de deux fois sur trois.
+
+**Ce n'est pas l'attente entre les fils**, la piste du matin : 0,13 ms pour la proposition,
+0,00 pour le vote attendu. L'attente moyenne de 7,88 ms entre le fil qui écoute et la
+boucle en est une conséquence : les messages attendent pendant que la boucle écrit sur le
+disque.
+
+**Le disque d'abord.** Sur ces 18,29 ms, 12,32 sont deux fichiers écrits et forcés sur le
+disque avant de signer (le bloc verrouillé, puis l'état de signature) ; avant le vote,
+6,49 ms pour un fichier. Mesuré le même jour sur ce serveur, à part, par un petit
+programme qui écrit de la même façon (ext4, `/dev/sda1`) :
+
+| Façon d'écrire | La moitié du temps | Neuf fois sur dix |
+| --- | --- | --- |
+| Un fichier refait (un vote, aujourd'hui) | 3,9 ms | 6,1 ms |
+| Deux fichiers refaits l'un après l'autre (un engagement, aujourd'hui) | 8,1 ms | 13,1 ms |
+| Deux fichiers refaits ensemble | 7,2 ms | 10,8 ms |
+| Un fichier réécrit sur place | 1,1 ms | 2,9 ms |
+
+Seul sur ce disque, écrire prend donc 3,9 et 8,1 ms ; pendant l'essai, 6,5 et 12,3 ms. Les
+cinq nœuds du testnet écrivent sur le même disque au même instant. C'est l'explication la
+plus probable de cet écart ; elle n'est pas prouvée. Sur la machine de travail, le même
+fichier s'écrit en 1 à 2 ms : c'est pourquoi le retard ne s'y voyait pas.
+
+**Le calcul ensuite** : 4,07 ms avant le vote, 5,27 ms avant l'engagement. En relisant le
+code, une partie est du travail fait deux fois (ci-dessous).
+
+**Sans conséquence ici.** Aucun double vote ; un engagement arrivé cinquième est porté par
+le bloc suivant, et c'est ce que compte la règle d'absence. Sur le mainnet, chaque
+validateur a son serveur et son disque, et c'est la distance entre serveurs qui décide de
+l'ordre d'arrivée.
+
+### La première correction : une signature n'est vérifiée qu'une fois
+
+Le nœud Rust vérifiait plusieurs fois la même signature : celle d'un vote à son arrivée
+(`service.rs`), puis quand le tour le compte (`validator.rs`), puis dans le certificat du
+bloc, puis dans le bloc suivant, qui porte ces votes ; celle d'une proposition deux fois ;
+celle d'une transaction à l'entrée de la file, puis dans son bloc.
+
+`crypto::verify` retient maintenant les signatures déjà trouvées bonnes, sous l'empreinte
+de **la clé, du message et de la signature ensemble**. Une signature revue n'est pas
+recalculée. Seules les signatures bonnes sont retenues ; une signature fausse est
+recalculée, et refusée, à chaque fois. La mémoire est bornée (200 000 signatures, 6 Mo),
+puis repart de zéro. La réponse de `verify` est la même qu'avant, dans tous les cas : seul
+le temps change. Le nœud dit à la fin d'un essai combien de signatures il a reçues et
+combien il connaissait déjà (ligne `signatures`).
+
+Ce qui le prouve :
+
+- `tests/signatures.rs`, un programme à part pour que ses comptes soient les siens : la
+  première fois la signature est vérifiée, les suivantes elle est reconnue ; un bit changé
+  dans la signature, un autre message, un message plus court ou plus long, une autre clé :
+  refusés, et refusés encore quand on redemande ; ce qui n'a pas la forme d'une clé ou
+  d'une signature est refusé avant toute mémoire.
+- Dans `crypto.rs` : la mémoire ne dépasse pas sa borne.
+- Sept fautes mises à la main (signature retenue sans la clé, sans le message, sans la
+  signature ; refus retenu comme un accord ; mémoire jamais vidée...) : toutes arrêtées.
+- Tous les vecteurs écrits par Python passent toujours : le nœud accepte et refuse les
+  mêmes choses.
+
+Mesuré sur la machine de travail, sur un réseau de quatre validateurs : 24 signatures
+demandées par bloc, dont 14 déjà connues ; il n'en calcule plus que 10. Même montage que
+plus haut (quatre validateurs Python, le validateur Rust installé par le script, blocs
+d'une seconde), avant et après :
+
+| La moitié du temps en moins de (ms) | Avant | Après |
+| --- | --- | --- |
+| Calcul avant son vote | 2,93 à 3,37 | 2,33 |
+| Calcul avant son engagement | 2,68 | 1,42 |
+| Après le dernier vote attendu, son engagement part | 7,20 plus tard | 4,59 plus tard |
+
+Ces chiffres sont ceux de la machine de travail. Ce que la correction donne sur le serveur
+de Paris reste à mesurer, par un troisième essai.
+
+### Ce que cette partie ne dit pas
+
+- **Le gain sur le serveur n'est pas mesuré.** Il faut gagner 2 à 6 ms sur l'engagement
+  pour rejoindre les validateurs Python ; la correction en donne environ 2,5 sur la
+  machine de travail.
+- **Le nœud Rust copie toujours tout l'état à chaque bloc** (première partie). C'est la
+  prochaine correction, nécessaire avant tout validateur Rust sur le mainnet.
+- **L'écriture sur le disque n'est pas changée.** Réécrire sur place prendrait 1,1 ms au
+  lieu de 3,9 sur ce serveur, pour le nœud Rust comme pour le nœud Python. Mais ces
+  fichiers sont ce qui empêche le double vote : cela se décide à part, avec un plan écrit.
+- **Un point à étudier avec ce plan**, dans les deux programmes : le fichier est forcé sur
+  le disque avant d'être renommé, mais le renommage lui-même ne l'est pas. Après une
+  coupure de courant, l'ancien fichier pourrait revenir. Un arrêt du programme seul ne le
+  fait pas revenir. Rien de tel n'a été observé.
+- **Le testnet de Paris doit être recréé avant le troisième essai** : la règle
+  `DEPOSIT_SHARES` a été ajoutée entre-temps, et un réseau d'essai applique une règle
+  nouvelle depuis son premier bloc. Le script le dit et refuse de lancer le nœud avant.

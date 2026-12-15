@@ -144,7 +144,7 @@ etat() {
   since="$(cat "$HOME_RUST/depuis" 2>/dev/null || echo 1)"
   step "Le noeud Rust"
   if running; then echo "en marche (journal : $LOG)"; else echo "ARRETE (journal : $LOG)"; fi
-  grep -E "^(delais|numero|validateur|vote actif|ticket de minage|le fichier de signature|ALERTE|l'état de signature|ÉCHEC|RÉUSSI|pointe|vote_actif|finals|votes|tickets|ecartes)" "$LOG" 2>/dev/null | tail -n 14 || true
+  grep -E "^(delais|numero|validateur|vote actif|ticket de minage|le fichier de signature|ALERTE|l'état de signature|ÉCHEC|RÉUSSI|pointe|vote_actif|finals|votes|tickets|ecartes|signatures)" "$LOG" 2>/dev/null | tail -n 14 || true
   step "Ce que les validateurs Python en disent (adresse $addr)"
   (cd "$CODE_DIR" && python3 - "$TX_RPC" "$addr" "$FIRST_NODE/chain.db" "$since" "$(units "$DEPOT")" <<'PY'
 import json, sqlite3, sys, urllib.request

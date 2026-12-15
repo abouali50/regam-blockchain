@@ -6,6 +6,8 @@
 
 use ml_dsa::signature::{Keypair, Signer, Verifier};
 use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65, Signature, SigningKey, VerifyingKey};
+use std::collections::HashSet;
+use std::sync::Mutex;
 
 pub const HASH_LEN: usize = 32;
 pub const ADDR_LEN: usize = 32;
@@ -80,8 +82,74 @@ pub fn parse_address(text: &str) -> Result<Address, AddressError> {
     Ok(addr)
 }
 
+/// Signatures already found valid, each kept under the hash of the three things that
+/// make it valid: the key, the message and the signature itself.
+///
+/// A node meets the same signature several times: a vote when it arrives, again when
+/// the round counts it, again in the certificate of its block and in the next block,
+/// which carries it; a transaction when it enters the queue, again in its block.
+/// Checking it once is enough: the answer cannot change. On the test network of
+/// 15 December 2026 this second check was part of what made a Rust validator answer
+/// after the others (rust/README.md, step 6).
+///
+/// Only valid signatures are kept, and never under less than the three things
+/// together: a signature remembered by its message alone would let a false one pass.
+struct Verified {
+    known: HashSet<Hash>,
+    /// Signatures given to `verify`, and those among them that were already known.
+    asked: u64,
+    found: u64,
+}
+
+/// Beyond this many signatures the memory starts again from nothing (6 MB at most).
+const VERIFIED_MAX: usize = 200_000;
+
+impl Verified {
+    fn keep(&mut self, key: Hash) {
+        if self.known.len() >= VERIFIED_MAX {
+            self.known.clear();
+        }
+        self.known.insert(key);
+    }
+}
+
+static VERIFIED: Mutex<Option<Verified>> = Mutex::new(None);
+
+/// How many signatures were given to `verify` since the program started, and how many
+/// of them were known already and not checked again.
+pub fn verify_counts() -> (u64, u64) {
+    let guard = VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map_or((0, 0), |v| (v.asked, v.found))
+}
+
 /// True only for a valid signature under an accepted algorithm.
 pub fn verify(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    if public.len() != PUB_LEN || public[0] != ALG_MLDSA65 || sig.len() != SIG_LEN {
+        return false;
+    }
+    // (the key and the signature have a fixed length each, the message is what lies between)
+    let key = h(b"regam/verified", &[public, &(msg.len() as u64).to_be_bytes(), msg, sig]);
+    {
+        let mut guard = VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
+        let v = guard.get_or_insert_with(|| Verified { known: HashSet::new(), asked: 0, found: 0 });
+        v.asked += 1;
+        if v.known.contains(&key) {
+            v.found += 1;
+            return true;
+        }
+    }
+    if !verify_now(public, msg, sig) {
+        return false;
+    }
+    let mut guard = VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = guard.as_mut() {
+        v.keep(key);
+    }
+    true
+}
+
+/// The check itself, every time it is asked.
+pub fn verify_now(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     if public.len() != PUB_LEN || public[0] != ALG_MLDSA65 || sig.len() != SIG_LEN {
         return false;
     }
@@ -160,4 +228,21 @@ pub fn verify_merkle_proof(leaf: &[u8], proof: &[(Hash, bool)], root: &Hash) -> 
         cur = if *is_left { node_hash(sibling, &cur) } else { node_hash(&cur, sibling) };
     }
     &cur == root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_memory_of_checked_signatures_is_bounded() {
+        let mut v = Verified { known: HashSet::new(), asked: 0, found: 0 };
+        for i in 0..VERIFIED_MAX as u64 {
+            v.keep(h(b"essai", &[&i.to_be_bytes()]));
+        }
+        assert_eq!(v.known.len(), VERIFIED_MAX);
+        let last = h(b"essai", &[b"un de plus"]);
+        v.keep(last);
+        assert!(v.known.len() == 1 && v.known.contains(&last));
+    }
 }
