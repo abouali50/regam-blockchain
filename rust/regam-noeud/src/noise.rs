@@ -161,8 +161,22 @@ impl CipherState {
     }
 }
 
+/// The one-time values of a handshake, given instead of drawn from the system's random
+/// source. For the vectors of the protocol only (tests/hybride.rs,
+/// examples/vecteurs_hybrides.rs): a node never builds one.
+#[derive(Default)]
+pub struct Fixed {
+    /// The 64 bytes an ML-KEM-768 key is made from (d then z, FIPS 203).
+    pub kem_seed: Option<[u8; 64]>,
+    /// The 32 bytes an encapsulation draws (m, FIPS 203).
+    pub kem_m: Option<[u8; 32]>,
+    /// An encapsulation made elsewhere, taken as it is: (ciphertext, shared secret).
+    pub kem_out: Option<(Vec<u8>, Vec<u8>)>,
+}
+
 pub struct NoiseXX {
     pub initiator: bool,
+    fixed: Fixed,
     pattern: [&'static [Token]; 3],
     s: Option<StaticSecret>,
     e: Option<StaticSecret>,
@@ -189,6 +203,7 @@ impl NoiseXX {
         h[..name.len()].copy_from_slice(name);
         let mut hs = Self {
             initiator,
+            fixed: Fixed::default(),
             pattern: if hybrid { PATTERN } else { CLASSIC },
             s: Some(static_key),
             e: ephemeral,
@@ -209,6 +224,12 @@ impl NoiseXX {
     }
 
     // ------------------------------------------------------ symmetric state
+    /// For the vectors of the protocol only: see `Fixed`.
+    pub fn with_fixed(mut self, fixed: Fixed) -> Self {
+        self.fixed = fixed;
+        self
+    }
+
     fn mix_hash(&mut self, data: &[u8]) {
         self.h = hash(&[&self.h, data]);
     }
@@ -295,7 +316,14 @@ impl NoiseXX {
                     self.mix_hash(&public);
                 }
                 E1 => {
-                    let (dk, ek) = MlKem768::generate_keypair();
+                    let (dk, ek) = match self.fixed.kem_seed.take() {
+                        Some(seed) => {
+                            let dk = DecapsulationKey768::from_seed(seed.into());
+                            let ek = dk.encapsulation_key().clone();
+                            (dk, ek)
+                        }
+                        None => MlKem768::generate_keypair(),
+                    };
                     self.e1 = Some(dk);
                     out.extend(self.encrypt_and_hash(&ek.to_bytes())?);
                 }
@@ -303,7 +331,17 @@ impl NoiseXX {
                     let raw = self.re1.take().ok_or(NoiseError("handshake message out of order"))?;
                     let key = raw.as_slice().try_into().map_err(|_| NoiseError("invalid ML-KEM public key"))?;
                     let ek = EncapsulationKey768::new(key).map_err(|_| NoiseError("invalid ML-KEM public key"))?;
-                    let (ciphertext, secret) = ek.encapsulate();
+                    let (ciphertext, secret) = match (self.fixed.kem_out.take(), self.fixed.kem_m.take()) {
+                        (Some(given), _) => given,
+                        (None, Some(m)) => {
+                            let (ciphertext, secret) = ek.encapsulate_deterministic(&m.into());
+                            (ciphertext.to_vec(), secret.to_vec())
+                        }
+                        (None, None) => {
+                            let (ciphertext, secret) = ek.encapsulate();
+                            (ciphertext.to_vec(), secret.to_vec())
+                        }
+                    };
                     out.extend(self.encrypt_and_hash(&ciphertext)?);
                     self.mix_key(&secret);
                 }

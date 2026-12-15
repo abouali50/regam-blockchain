@@ -394,7 +394,7 @@ def test_a_rust_validator_and_python_validators_prove_their_post_quantum_keys(no
             proven = {line.split()[-1] for line in rust.said("pair ") if "cle post-quantique prouvee" in line}
             assert proven == {n.pq_id.hex() for n in nodes}
             kept = json.load(open(tmp_path / "rust" / "pq_pins.json"))
-            assert kept == {n.node_id.hex(): n.pq_id.hex() for n in nodes}
+            assert kept == {"version": 2, "fixed": {}, "learned": {n.node_id.hex(): n.pq_id.hex() for n in nodes}}
             # the Python node of the version before: refused by the Rust node, by name
             assert [line for line in rust.lines if f"127.0.0.1:{old.p2p.port}" in line and "refusé" in line
                     and "ne prouve aucune clé post-quantique" in line]

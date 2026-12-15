@@ -59,6 +59,12 @@ que plus des deux tiers des voix sont en ligne.
 - **Ne jamais copier** `/var/lib/regam-validator/key.json` sur un autre serveur qui tourne :
   deux machines avec la même clé signeraient deux fois, et le dépôt serait confisqué.
 - **Sauvegarder trois fichiers** de `/var/lib/regam-validator` : `key.json`, `node_key.json`
-  et, depuis la version 0.9.4, `node_pq_key.json` (créé au premier démarrage avec cette
-  version). Sans ce dernier, un serveur réinstallé serait refusé par les autres nœuds :
-  voir [AUTHENTIFICATION-PQ.md](AUTHENTIFICATION-PQ.md).
+  et, à partir de la version 0.9.5, `node_pq_key.json` (créé au premier démarrage avec
+  cette version). Sans ce dernier, un serveur réinstallé serait refusé par les autres
+  nœuds : voir [AUTHENTIFICATION-PQ.md](AUTHENTIFICATION-PQ.md).
+- **La preuve post-quantique de l'identité des nœuds ne protège pas toute seule.** Après
+  la mise à jour, les validateurs sont en `learn` : tout fonctionne comme avant, sans
+  protection de plus. La protection demande deux gestes de l'équipe, décrits dans
+  [AUTHENTIFICATION-PQ.md](AUTHENTIFICATION-PQ.md) : vérifier et fixer les empreintes des
+  cinq validateurs d'après leurs fiches signées (`regam pq --verifier`, `--fixer`), puis
+  régler chaque validateur sur `pinned`. Ne le faites que lorsque l'équipe l'annonce.

@@ -3,7 +3,7 @@
 # REGAM Blockchain
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
-**REGAM Coin** : une pièce s'appelle un REGAM, les montants s'écrivent en **RGC**. Version 0.9.4, **post-quantique** — le code applique les
+**REGAM Coin** : une pièce s'appelle un REGAM, les montants s'écrivent en **RGC**. Version 0.9.5, **post-quantique** — le code applique les
 règles du [white paper v0.4](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
@@ -42,7 +42,7 @@ suivre est dans le [guide du validateur](docs/GUIDE-VALIDATEUR.md).
 | Membre du comité qui ne vote plus | écarté du comité après 300 blocs manqués d'affilée (10 minutes), pour un jour, sans amende ; la durée double à chaque récidive, jusqu'à 30 jours |
 | Signatures, comptes | ML-DSA-65 (NIST FIPS 204, post-quantique), modèle à comptes, adresses de 32 octets |
 | Chiffrement entre nœuds | hybride X25519 + ML-KEM-768 (NIST FIPS 203) |
-| Identité des nœuds | hybride X25519 + ML-DSA-65 (depuis la 0.9.4, [docs/AUTHENTIFICATION-PQ.md](docs/AUTHENTIFICATION-PQ.md)) |
+| Identité des nœuds | X25519, plus une preuve ML-DSA-65 dont la garantie dépend du réglage du nœud et de la vérification des empreintes ([docs/AUTHENTIFICATION-PQ.md](docs/AUTHENTIFICATION-PQ.md)) |
 | Taille de bloc | 1 000 transactions au plus (≈ 5,3 Mo) |
 
 ### Répartition du milliard
@@ -105,8 +105,9 @@ fonds (`fonds/`) et un dossier par nœud : `key.json` (identité du validateur),
 (identité réseau), `config.json`. Chaque nœud y ajoute `chain.db` (blocs),
 `sign_state.json` (ce qu'il a déjà signé), `reprise.ckpt` (le point de reprise, voir
 « Redémarrage »), `node_pq_key.json` (sa seconde clé réseau, post-quantique : à sauvegarder
-avec les deux autres clés) et `pq_pins.json` (les clés post-quantiques qu'il a retenues de
-ses pairs). Sans `key.json`, un nœud est un observateur.
+avec les deux autres clés), `pq_pins.json` (les clés post-quantiques qu'il a retenues de
+ses pairs) et `pq_pins.json.lock` (le verrou pris pour écrire ce fichier). Sans `key.json`,
+un nœud est un observateur.
 
 Les montants s'écrivent à la française : `100`, `12,5` ou `1 040 030 RGC`.
 
@@ -503,7 +504,7 @@ un secret X25519 et un secret ML-KEM-768. Aucune primitive cryptographique n'est
 | Confidentialité | ChaCha20-Poly1305 sur chaque enregistrement ; un test relaie une connexion par un proxy espion et vérifie que ni la transaction, ni son mémo, ni les adresses n'apparaissent |
 | Intégrité | Un seul bit modifié, un enregistrement rejoué ou réordonné : la connexion est coupée |
 | Authentification mutuelle | Chaque nœud prouve qu'il possède sa clé réseau (X25519, `node_key.json`) |
-| Authentification post-quantique | Depuis la 0.9.4, chaque nœud prouve aussi une clé ML-DSA-65 (`node_pq_key.json`), par une signature liée à la poignée de main en cours ; ses pairs retiennent cette clé et refusent quiconque se présente ensuite sous le même nom avec une autre. Se faire passer pour un nœud demande de casser X25519 **et** ML-DSA. Un pair sans preuve (version d'avant) reste accepté tant que le réglage `pq_auth` vaut `learn` : voir [docs/AUTHENTIFICATION-PQ.md](docs/AUTHENTIFICATION-PQ.md) |
+| Authentification post-quantique | Chaque nœud prouve aussi une clé ML-DSA-65 (`node_pq_key.json`), par une signature liée à la poignée de main en cours. **Ce que cela garantit dépend du réglage `pq_auth` et de la vérification initiale des identités.** En `learn` (réglage par défaut), un pair sans preuve reste accepté : la preuve n'ajoute alors aucune protection. Se faire passer pour un nœud ne demande de casser X25519 **et** ML-DSA-65 que si le nœud est réglé sur `pinned` ou `required` **et** si l'empreinte du pair a été vérifiée d'après sa fiche signée (`regam pq --verifier`, `--fixer`) : voir [docs/AUTHENTIFICATION-PQ.md](docs/AUTHENTIFICATION-PQ.md) |
 | Anti-interception | Pairs épinglés `cléréseau@hôte:port` dans `config.json` : un serveur qui répond avec une autre clé est refusé |
 | Confidentialité persistante | Clés de session issues de clés jetables : voler une clé de nœud plus tard ne déchiffre pas le trafic enregistré |
 | Résistance au quantique | Échange ML-KEM-768 dans la poignée de main : le trafic enregistré aujourd'hui reste illisible pour un futur ordinateur quantique ; un seul octet modifié dans le chiffré ML-KEM fait échouer la connexion |
@@ -741,11 +742,14 @@ qu'un réseau réel atteindra.
   « Shards » pour ce qui manque.
 - **Post-quantique (version 0.9), avec deux réserves** : chaque transaction transporte encore
   sa clé publique de 1 953 octets ; et la preuve post-quantique de l'identité des nœuds
-  (0.9.4) n'est complète que lorsque tous les validateurs sont à jour et réglés sur
-  `pinned` — tant qu'ils sont en `learn`, un nœud accepte encore un pair qui ne présente que
-  sa clé X25519. Cette preuve n'a été essayée que sur une seule machine, pas entre serveurs,
-  et n'a pas été auditée. Voir [docs/AUTHENTIFICATION-PQ.md](docs/AUTHENTIFICATION-PQ.md) et
-  le chapitre 17 du white paper.
+  (0.9.5) ne protège que si deux conditions sont réunies : les validateurs sont à jour et
+  réglés sur `pinned`, et leurs empreintes ont été vérifiées d'après leurs fiches signées.
+  En `learn`, le réglage par défaut, un nœud accepte encore un pair qui ne présente que sa
+  clé X25519, et la preuve n'ajoute aucune protection. Sur le mainnet, aucune des deux
+  conditions n'est remplie aujourd'hui. Cette preuve n'a été essayée que sur une seule
+  machine, pas entre serveurs ; elle n'a fait l'objet ni d'une analyse formelle ni d'un audit
+  externe. Voir [docs/AUTHENTIFICATION-PQ.md](docs/AUTHENTIFICATION-PQ.md),
+  [docs/QUALIFICATION-0.9.5.md](docs/QUALIFICATION-0.9.5.md) et le chapitre 17 du white paper.
 - **Revue de sécurité interne** (décembre 2026, voir [SECURITY.md](SECURITY.md)) : deux failles corrigées, risques restants listés. Pas d'audit extérieur.
 
 ## Suite

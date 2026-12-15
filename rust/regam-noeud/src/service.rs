@@ -34,7 +34,7 @@ use regam_core::genesis::Genesis;
 use regam_core::rules::{reserved_number, Rules, NETWORK_NUMBERS};
 use regam_core::validator::{signed_up_to, Validator, DISK_NANOS};
 use regam_core::{beacon, exec, polw, Transaction};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -78,6 +78,10 @@ struct Shared {
     /// times they waited between the node and the wire (microseconds), and their count.
     /// Only read by `--mesure`.
     out_wait: [AtomicU64; 3],
+    /// When the node started, and when each kind of refusal of a caller's post-quantum
+    /// proof was last written in the log (seconds since then, plus 600).
+    started: Instant,
+    refused: [AtomicU64; 4],
 }
 
 /// What waits to be sent to a peer: the message, and when the node handed it over.
@@ -286,6 +290,8 @@ pub struct Service {
     pub voting: bool,
     waiting_for: Option<u64>,
     conns: Vec<Conn>,
+    /// What each node key last showed as post-quantum key: said in the log when it changes.
+    pq_seen: HashMap<[u8; 32], Option<[u8; 32]>>,
     seen: HashSet<Hash>,
     events: Receiver<Event>,
     to_events: SyncSender<Event>,
@@ -338,6 +344,8 @@ impl Service {
             inbound: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
             out_wait: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            started: Instant::now(),
+            refused: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
         });
         let measure = match &options.measure {
             Some(path) => {
@@ -365,7 +373,11 @@ impl Service {
             std::thread::spawn(move || {
                 let mut said = None;
                 while !shared.stop.load(Ordering::Relaxed) {
-                    match Link::connect(&addr, key.clone(), &prologue, expected, &pq) {
+                    let link = Link::connect(&addr, key.clone(), &prologue, expected, &pq);
+                    for note in pq.notes() {
+                        let _ = to_events.send(Event::Note(note));
+                    }
+                    match link {
                         Ok(link) => session(link, addr.clone(), &shared, &to_events),
                         // A peer refused for its post-quantum key is said once, not at every call.
                         Err(crate::wire::NetError::Pq(why)) if said.as_ref() != Some(&why) => {
@@ -394,8 +406,30 @@ impl Service {
                     let pq = pq.clone();
                     shared.inbound.fetch_add(1, Ordering::Relaxed);
                     std::thread::spawn(move || {
-                        if let Ok(link) = Link::accept(stream, key, &prologue, &pq) {
-                            session(link, label, &shared, &to_events);
+                        let link = Link::accept(stream, key, &prologue, &pq);
+                        for note in pq.notes() {
+                            let _ = to_events.send(Event::Note(note));
+                        }
+                        match link {
+                            Ok(link) => session(link, label, &shared, &to_events),
+                            // Said at most once every ten minutes for each reason: a caller
+                            // that comes back for ever does not fill the log.
+                            Err(crate::wire::NetError::Pq(why)) => {
+                                let slot = match why {
+                                    crate::pqauth::Refusal::BadProof(_) => 0,
+                                    crate::pqauth::Refusal::NoProof => 1,
+                                    crate::pqauth::Refusal::Withdrawn => 2,
+                                    crate::pqauth::Refusal::OtherKey => 3,
+                                };
+                                let now = shared.started.elapsed().as_secs() + 600;
+                                let last = shared.refused[slot].swap(now, Ordering::Relaxed);
+                                if now - last >= 600 {
+                                    let _ = to_events.send(Event::Note(format!("pair {label} (entrant) refusé : {why}")));
+                                } else {
+                                    shared.refused[slot].store(last, Ordering::Relaxed);
+                                }
+                            }
+                            Err(_) => {}
                         }
                         shared.inbound.fetch_sub(1, Ordering::Relaxed);
                     });
@@ -412,6 +446,7 @@ impl Service {
             voting: false,
             waiting_for: None,
             conns: Vec::new(),
+            pq_seen: HashMap::new(),
             seen: HashSet::new(),
             events,
             to_events,
@@ -500,10 +535,16 @@ impl Service {
             Event::Note(text) => (self.log)(text),
             Event::Up { id, remote, pq, height, out, hang_up, label } => {
                 (self.log)(format!("pair {label} cle {} hauteur {height}", hex::encode(remote)));
-                (self.log)(match pq {
-                    Some(pq) => format!("pair {label} cle post-quantique prouvee {}", hex::encode(pq)),
-                    None => format!("pair {label} sans preuve post-quantique"),
-                });
+                // Said when it is new for that node key, not at every connection.
+                if self.pq_seen.len() >= 4_096 {
+                    self.pq_seen.clear();
+                }
+                if self.pq_seen.insert(remote, pq) != Some(pq) {
+                    (self.log)(match pq {
+                        Some(pq) => format!("pair {label} cle post-quantique prouvee {}", hex::encode(pq)),
+                        None => format!("pair {label} sans preuve post-quantique"),
+                    });
+                }
                 self.conns.push(Conn { id, remote, height, out, hang_up, label });
                 self.sync_if_behind(ledger, now);
                 self.maybe_vote(ledger, now)?;

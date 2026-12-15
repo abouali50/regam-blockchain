@@ -308,6 +308,8 @@ fn valide(args: &[String]) -> Result<(), String> {
             auth
         }
     };
+    // The configured peers are always remembered, whatever strangers filled.
+    pq.prefer(peers.iter().filter_map(|(_, expected)| *expected));
     match pq.id() {
         Some(id) => println!("cle_pq {} mode {}", hex(&id), pq.mode.name()),
         None => println!("cle_pq aucune"),
@@ -429,6 +431,29 @@ fn empreinte() -> Result<(), String> {
     Ok(())
 }
 
+/// For the tests: learns `count` pins, numbered from `first`, in the pq_pins.json of a
+/// folder, as a node does one connection after another. Run at the same time as a Python
+/// node's command and other writers on the same file, it shows that they take turns
+/// (tests/test_pqauth.py).
+fn essai_empreintes(args: &[String]) -> Result<(), String> {
+    let (folder, first, count) = (&args[0], args[1].parse::<u64>().map_err(|e| e.to_string())?, args[2].parse::<u64>().map_err(|e| e.to_string())?);
+    let mut pins = pqauth::Pins::new(Some(format!("{folder}/pq_pins.json")), Default::default())?.patient(std::time::Duration::from_secs(30));
+    for i in first..first + count {
+        let mut node_key = [0u8; 32];
+        node_key[24..].copy_from_slice(&i.to_be_bytes());
+        let pin = [(i % 250 + 1) as u8; 32];
+        pins.refresh();
+        if !pins.learn(&node_key, &pin) {
+            return Err(format!("empreinte {i} non retenue"));
+        }
+    }
+    if pins.waiting() != 0 {
+        return Err(format!("{} empreinte(s) non écrite(s)", pins.waiting()));
+    }
+    println!("retenues {count}");
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let done = match args.get(1).map(String::as_str) {
@@ -436,6 +461,7 @@ fn main() {
         Some("valide") if args.len() >= 3 => valide(&args[2..]),
         Some("empreinte") if args.len() == 2 => empreinte(),
         Some("essai-reponse") if args.len() == 3 || args.len() == 4 => essai_reponse(&args[2..]),
+        Some("essai-empreintes") if args.len() == 5 => essai_empreintes(&args[2..]),
         _ => {
             eprintln!(
                 "usage : regam-noeud observe <genesis.json> <hôte:port> [--reprise f] [--pair clé] \

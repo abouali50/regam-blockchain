@@ -257,10 +257,12 @@ def test_a_rust_node_without_the_option_writes_no_measurement(noeud, tmp_path): 
             rust = await start_rust(noeud, tmp_path, genesis, vkeys[3], nodes, "--blocs", 12, duration=40)
             assert await rust.end() == 0 and not rust.said("mesure"), "\n".join(rust.lines[-30:])
             assert not [name for name in os.listdir(tmp_path) if name.endswith(".tsv")]
-            # its keys for the network (the second one and what it remembers of its peers'
-            # since 0.9.4, docs/AUTHENTIFICATION-PQ.md), what it signed, and nothing else
+            # its keys for the network (the second one, what it remembers of its peers' and
+            # the lock taken to write that file: docs/AUTHENTIFICATION-PQ.md), what it signed,
+            # and nothing else
             assert sorted(os.listdir(tmp_path / "rust")) == ["node_key.json", "node_pq_key.json", "pq_pins.json",
-                                                             "sign_state.json", "sign_state.json.block"]
+                                                             "pq_pins.json.lock", "sign_state.json",
+                                                             "sign_state.json.block"]
         finally:
             await stop_all(nodes, *([rust] if rust else []))
 
