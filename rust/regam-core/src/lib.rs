@@ -17,6 +17,7 @@ pub mod crypto;
 pub mod driver;
 pub mod exec;
 pub mod genesis;
+pub mod layered;
 pub mod mempool;
 pub mod params;
 pub mod polw;

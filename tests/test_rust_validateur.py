@@ -342,10 +342,12 @@ def test_a_rust_validator_goes_through_the_switch_to_mining_version_2(noeud, tmp
                 signed[new] += any(v.validator == me.address for v in commit.votes)
             assert tickets[0] >= 2 and tickets[1] >= 2, tickets
             assert min(proposed) >= 5 and min(signed) >= 30, (proposed, signed)
-            # the block of the switch itself and the one before bear its commitment
+            # the block of the switch itself and the one before bear its commitment: in their
+            # certificate, or, when it came fourth of four, among the votes the next block carries
             for h in (switch - 1, switch):
                 commit = Commit.decode(chain.store.get(h)[1])
-                assert commit.height == h and me.address in {v.validator for v in commit.votes}, h
+                carried = Block.decode(chain.store.get(h + 1)[0]).votes
+                assert commit.height == h and me.address in {v.validator for v in [*commit.votes, *carried]}, h
             assert me.address in chain.validators and rust.value("ecartes") == "0"
             assert chain.state.committed(me.address).ticket_epoch >= chain.mining_info()[0] - 1
             never_signed_twice(nodes, me)

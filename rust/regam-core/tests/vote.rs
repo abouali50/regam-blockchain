@@ -320,6 +320,9 @@ fn le_validateur_repond_comme_celui_de_python() {
                     let said = match w.me.on_commit(&mut w.chain, &mut w.queue, &block, &commit) {
                         Ok(()) => {
                             w.finals.push((block, commit));
+                            // (the block ran on a copy of the state, and that copy is now the state:
+                            // nothing is left on top of its tables, the next copy is cheap, layered.rs)
+                            assert_eq!(w.chain.state.waiting(), 0, "{at}");
                             String::new()
                         }
                         Err(CommitError::Certificate(why)) => format!("certificate: {why}"),

@@ -97,6 +97,8 @@ fn whole_chains_give_the_same_state_root_at_every_block() {
             c.commit_block(&block, &commit).unwrap_or_else(|e| panic!("{} block {height}: {e}", chain["name"]));
             assert_eq!(c.tip_hash, hash32(&case["hash"]));
             assert_eq!(c.tip.state_root, hash32(&case["state_root"]));
+            // nothing is left on top of the state's tables once a block is final (layered.rs)
+            assert_eq!(c.state.waiting(), 0, "{} block {height}", chain["name"]);
             let st = &c.state;
             assert!(st.check_supply(), "the coins add up at block {height}");
             assert_eq!(st.total_supply, big(&case["total_supply"]));
