@@ -64,6 +64,32 @@ Rules:
                 as they were before this rule existed. Needs CONTRACTS and TOKENS. Not
                 scheduled on the mainnet, like CONTRACTS (13 December 2026).
 
+  DEPOSIT_SHARES  The miners' pool of an epoch is shared by deposit, not by ticket:
+                each ticket of the epoch counts one share per whole `min_deposit`
+                its author still has locked when the epoch is paid (at the first
+                block of the next epoch), with no cap. Before this height every
+                ticket has one equal share, whatever the deposit behind it.
+
+                Why: the chain sees addresses, not people. With equal shares, one
+                person who splits a deposit between five addresses takes five
+                shares where an honest miner takes one (seen on the mainnet on
+                15 December 2026). With one share per `min_deposit`, five addresses
+                of 1 000 earn exactly what one address of 5 000 earns: splitting
+                brings nothing, to anyone. It is the rule the committee already
+                follows for its votes (one vote per `min_deposit`). No cap per
+                address, on purpose: a cap is what splitting gets round.
+
+                A ticket still needs the minimum deposit, the puzzle and the fee,
+                and there is still one ticket per identity and per epoch. A miner
+                whose deposit fell under `min_deposit` before the epoch is paid
+                (withdrawn, confiscated) has no share. What the division leaves
+                stays in the pool for the next epoch, as before.
+
+                The first pool shared this way is the one of the epoch that ends
+                just before this height. Not scheduled on the mainnet: written on
+                15 December 2026 at the request of Aziz Mernissi, who chooses the
+                height (docs/PARTS-SELON-DEPOT.md).
+
 Restart of a stopped chain (RECOVERIES, decided 13 December 2026). When a third of the
 votes or more stop voting for good (a server lost, a key lost), no block is final any
 more, the epoch never ends and the committee is never renewed: the chain stops and
@@ -96,8 +122,9 @@ CONTRACTS = "contracts"
 CONTRACT_RECEIPTS = "contract_receipts"
 POLW2 = "polw2"
 CALL_TOKENS = "call_tokens"
+DEPOSIT_SHARES = "deposit_shares"
 
-RULES = (MANDATE_LOCK, TOKENS, CONTRACTS, CONTRACT_RECEIPTS, POLW2, CALL_TOKENS)
+RULES = (MANDATE_LOCK, TOKENS, CONTRACTS, CONTRACT_RECEIPTS, POLW2, CALL_TOKENS, DEPOSIT_SHARES)
 NEVER = 1 << 62
 
 # Tickets a block may carry once POLW2 applies (before it: Params.max_block_tickets).
@@ -131,6 +158,8 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         # chosen here. CONTRACT_RECEIPTS (RSVM v0.1) is absent for the same reason.
         # CALL_TOKENS (tokens joined to a contract call) is absent: it has no meaning
         # without CONTRACTS, and follows the same path as it.
+        # DEPOSIT_SHARES (the miners' pool shared by deposit) is absent: on the mainnet
+        # every ticket still has one equal share, until a height is chosen here.
     },
 }
 

@@ -403,7 +403,9 @@ def test_epoch_helpers():
     assert Params().epoch_blocks * Params().block_time_ms == 3_600_000    # one hour
 
 
-def test_pool_is_shared_equally_and_light_miners_do_not_sit():
+def test_pool_is_shared_by_deposit_and_light_miners_do_not_sit():
+    """A new chain shares the pool by deposit (rule DEPOSIT_SHARES, tests/test_parts_depot.py):
+    ten shares for each validator of ten deposits, one for each light miner."""
     net, vkeys, (carol, dave, _), _ = make_net()
     chain = net.nodes[0].chain
     st = chain.state
@@ -419,10 +421,10 @@ def test_pool_is_shared_equally_and_light_miners_do_not_sit():
     pool = st.ticket_pool
     assert pool == P.epoch_blocks * (REWARD // 2)             # half of every reward of the epoch
     net.step()                                                # first block of epoch 1 pays epoch 0
-    share = pool // 6
+    share = pool // (4 * 10 + 2)
     for kp in (carol, dave):
         assert st.get(kp.address).balance == before[kp.address] + share
-    assert st.ticket_pool == pool - 6 * share + REWARD // 2   # remainder + the new block's half
+    assert st.ticket_pool == pool - 42 * share + REWARD // 2  # remainder + the new block's half
     assert st.tickets == () and st.check_supply()
     # the committee is drawn among the miners that run a node; light miners only earn
     assert set(chain.validators) == {k.address for k in vkeys}

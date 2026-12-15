@@ -86,6 +86,8 @@ def test_wallet_in_the_browser(tmp_path, procs):
 
         # mining needs the deposit first, and says so (the miner in the page, 9 December)
         page.click("button:text-is('Miner')")
+        # a new network shares the miners' pool by deposit, and the page says so (15 December)
+        page.wait_for_selector("text=Le pool de l’heure est partagé selon le dépôt")
         page.click("text=Miner le ticket de cette heure")
         page.wait_for_selector("text=il faut d’abord bloquer 1 000 RGC")
         assert laisse(page) == []

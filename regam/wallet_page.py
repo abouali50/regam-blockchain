@@ -860,10 +860,18 @@ function mineView() {
   };
   auto.addEventListener('change', () => { setAuto(auto.checked); });
   show();
+  // How the pool is shared: one equal share per ticket, or, where the network says so
+  // (rule DEPOSIT_SHARES, /status), one share per deposit still locked when the hour is paid.
+  const share = el('span', {}, 'Le pool de l’heure est partagé à parts égales entre tous les tickets.');
+  api('/status').then(s => {
+    if (s.deposit_shares) write(share, 'Le pool de l’heure est partagé selon le dépôt : une part par tranche de ' +
+      keep('1 000 RGC') + ' encore en dépôt quand l’heure est payée. Plusieurs portefeuilles ne rapportent ' +
+      'rien de plus qu’un seul avec le même dépôt.');
+  }, () => {});
   return el('div', {}, el('h2', {}, 'Miner'),
     el('p', {class: 'muted'}, 'Un ticket par heure et par identité : le puzzle prend quelques secondes à une minute, ' +
-       'sur un téléphone comme sur un ordinateur. Il faut un dépôt de ' + keep('1 000 RGC') + ' (onglet « Dépôt »). ' +
-       'Le pool de l’heure est partagé à parts égales entre tous les tickets.'),
+       'sur un téléphone comme sur un ordinateur. Il faut un dépôt de ' + keep('1 000 RGC') + ' (onglet « Dépôt »). ',
+       share),
     state, box, el('div', {class: 'row'}, go),
     el('label', {}, auto, ' Miner tout seul à chaque heure tant que cette page reste ouverte. ' +
        'Le portefeuille reste alors déverrouillé, même caché : ne coche cette case que sur ton propre appareil. ' +

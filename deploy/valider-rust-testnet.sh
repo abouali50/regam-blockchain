@@ -264,6 +264,23 @@ if running; then
   etat; exit $?
 fi
 
+# Les validateurs du testnet doivent connaitre toutes les regles de ce code. Un reseau
+# d'essai applique chaque regle depuis son premier bloc : si ses validateurs tournent avec
+# une version d'avant une regle, le noeud Rust compile ici ne calculerait pas la meme chaine
+# qu'eux. Dit ici, avant toute cle et toute transaction.
+MISSING="$(cd "$CODE_DIR" && python3 - "$TX_RPC" <<'PY'
+import json, sys, urllib.request
+from regam.upgrades import MANDATE_LOCK, RULES
+try:
+    with urllib.request.urlopen(sys.argv[1] + "/status", timeout=10) as r:
+        status = json.load(r)
+except Exception:
+    sys.exit(0)                      # the node does not answer: said further down
+print(" ".join(rule for rule in RULES if rule != MANDATE_LOCK and rule not in status))
+PY
+)"
+[ -z "$MISSING" ] || die "les validateurs de ce testnet tournent avec une version d'avant la regle « $MISSING » : un noeud Rust compile depuis ce code ne suivrait pas leur chaine. Recree d'abord le testnet avec ce code (RSVM_RESET=1 bash deploy/testnet-rsvm.sh), puis relance. Rien n'a ete modifie."
+
 step "1/5 Compilation du noeud Rust (deux a trois minutes la premiere fois)"
 recent() {   # ce cargo est-il assez recent pour le code (1.85 ou plus) ?
   local v

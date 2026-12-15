@@ -7,6 +7,12 @@ consomme presque rien. Chaque mineur résout **un** puzzle par heure (une époqu
 plus vite ou avec plus de machines ne rapporte pas plus. La moitié de chaque bloc va au pool
 des mineurs, partagé à parts égales entre tous les tickets de l'heure.
 
+> **Un portefeuille par personne.** Aujourd'hui chaque ticket a une part égale. Une règle
+> est écrite pour partager le pool selon le dépôt (une part par tranche de 1 000 RGC
+> bloqués) : avec elle, plusieurs portefeuilles ne rapportent rien de plus qu'un seul avec
+> le même dépôt. Elle n'est pas encore programmée sur le mainnet
+> (`docs/PARTS-SELON-DEPOT.md`).
+
 > **Avant le vendredi 18 décembre 2026 : télécharge le mineur de nouveau.** À partir du
 > bloc 523 801, le minage passe à la version 2 (`docs/MINAGE-V2.md`). Le mineur téléchargé
 > avant le 15 décembre s'arrête à ce bloc. La version 0.9.3 mine avant et après : remplace

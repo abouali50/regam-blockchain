@@ -53,7 +53,8 @@ genesis, leurs règles et tous leurs blocs. `tests/regles.rs` repart du genesis,
 chaque bloc (`Chain::apply`) et exige la racine d'état de chaque en-tête, la masse
 monétaire, et la liste de ceux qui peuvent voter le bloc suivant. Les réseaux
 couvrent : dépôts, retraits et leur libération, soldes bloqués du genesis, tickets des
-deux versions, part des mineurs (plusieurs, un seul, aucun), tirage du comité quand il y a
+deux versions, part des mineurs (plusieurs, un seul, aucun ; à parts égales, puis selon le
+dépôt à partir d'une hauteur, règle `DEPOSIT_SHARES`, sans le plafond des voix), tirage du comité quand il y a
 plus de candidats que de sièges, comité reconduit faute de candidats (et ramené au dépôt
 restant), membre mis à l'écart puis revenu, limite du tiers, double vote confisqué,
 jetons, pièces uniques, contrats et leur racine de reçus, jetons joints à un appel (la

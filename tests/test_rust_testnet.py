@@ -5,12 +5,14 @@ as on the server, then the script itself. The Rust node gets its deposit from th
 fund, mines its ticket, enters the committee, proposes and votes; the script says so,
 refuses a second node on the same key, and gives the deposit back only once the seat is
 left. Skipped where cargo is missing. Author: Aziz Mernissi."""
+import http.server
 import json
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -122,6 +124,48 @@ def test_the_script_keeps_away_from_the_mainnet(variable, folder, word):
     folder of another node."""
     code, out = said(dict(os.environ, RSVM_SANS_ROOT="1", **{variable: folder}))
     assert code == 1 and "ERREUR" in out and word in out, out
+
+
+def test_the_script_refuses_validators_older_than_a_rule_of_this_code(tmp_path):
+    """A test network applies every rule from its first block. Validators started before a
+    rule existed do not follow it, and do not name it in /status: a Rust node compiled from
+    this code would not compute their chain. The script says so before any key and any
+    transaction."""
+    data, home = tmp_path / "rsvm", tmp_path / "rsvm-rust"
+    base = free_base_port()
+    made = subprocess.run([sys.executable, "-m", "regam", "init", "--dir", str(data), "--validators", "4",
+                           "--host", "127.0.0.1", "--listen", "127.0.0.1", "--base-port", str(base)],
+                          cwd=ROOT, capture_output=True, text=True)
+    assert made.returncode == 0, made.stdout + made.stderr
+    port = json.loads((data / "node1" / "config.json").read_text())["rpc_port"]
+    answer = {"height": 7, "tokens": True, "contracts": True, "contract_receipts": True, "polw2": True,
+              "call_tokens": True}                      # what a node of 14 December 2026 says
+
+    class Old(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps(answer if self.path == "/status" else {}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Old)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        env = dict(os.environ, RSVM_SANS_ROOT="1", RSVM_DATA=str(data), REGAM_VALIDATEUR_RUST=str(home),
+                   REGAM_RUST_DIR=str(tmp_path / "outil"), REGAM_VALIDATEUR_LOG=str(tmp_path / "journal.log"))
+        code, out = said(env)
+        assert code == 1 and "d'avant la regle « deposit_shares »" in out and "Rien n'a ete modifie" in out, out
+        assert "RSVM_RESET=1 bash deploy/testnet-rsvm.sh" in out
+        assert not home.exists() and not (tmp_path / "outil").exists() and not (tmp_path / "journal.log").exists()
+        # (validators that name every rule of this code: the script goes on, as the trial above shows)
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_another_trial_folder_has_its_own_journal(tmp_path):
