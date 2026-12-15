@@ -29,6 +29,13 @@
 #   REGAM_DUREE=10800      duree de l'essai en secondes (defaut : trois heures, soit le temps
 #                          d'entrer au comite a la fin de l'epoque et d'y sieger deux epoques)
 #   REGAM_DEPOT=10000      le depot, en RGC d'essai (defaut : celui d'un validateur du testnet)
+#   REGAM_MESURE=1         noter ou passent ses votes (etape 6) : le noeud ecrit une ligne par
+#                          bloc dans mesure.tsv, dans son dossier, et « etat » en donne le
+#                          resume (deploy/lire-mesure-rust.py). Ne change rien a ce qu'il fait
+#   REGAM_VALIDATEUR_RUST=/var/lib/regam-rsvm-rust   le dossier de l'essai : un autre dossier
+#                          donne une autre cle et un autre journal, /var/log/regam-validateur-
+#                          <nom du dossier>.log (a redonner devant chaque commande)
+#   REGAM_VALIDATEUR_LOG=...   le journal, s'il doit etre ailleurs
 #
 # Auteur : Aziz Mernissi
 set -euo pipefail
@@ -38,9 +45,13 @@ CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA_DIR="${RSVM_DATA:-/var/lib/regam-rsvm}"
 HOME_RUST="${REGAM_VALIDATEUR_RUST:-/var/lib/regam-rsvm-rust}"
 TOOL="${REGAM_RUST_DIR:-/opt/regam-rust}"
-LOG="${REGAM_VALIDATEUR_LOG:-/var/log/regam-validateur-rust.log}"
+# Un autre dossier d'essai a son journal a lui : « etat » n'y lit que ses propres lancements.
+if [ "$HOME_RUST" = /var/lib/regam-rsvm-rust ]; then LOG_DEFAUT=/var/log/regam-validateur-rust.log
+else LOG_DEFAUT="/var/log/regam-validateur-$(basename "$HOME_RUST").log"; fi
+LOG="${REGAM_VALIDATEUR_LOG:-$LOG_DEFAUT}"
 DUREE="${REGAM_DUREE:-10800}"
 DEPOT="${REGAM_DEPOT:-10000}"
+MESURE="$HOME_RUST/mesure.tsv"
 RUN_USER=regam
 NOEUD="$TOOL/target-validateur/release/regam-noeud"
 
@@ -201,6 +212,10 @@ PY
       echo "API : pas de comparaison cette fois (aucune serie de questions sur un bloc stable) ; relancer « etat »"
     fi
   fi
+  if [ -s "$MESURE" ]; then
+    step "Ou passent ses votes (deploy/lire-mesure-rust.py, fichier $MESURE)"
+    python3 -I "$CODE_DIR/deploy/lire-mesure-rust.py" "$MESURE" || true
+  fi
 }
 
 case "$ACTION" in
@@ -347,6 +362,7 @@ print(json.load(urllib.request.urlopen(sys.argv[1] + '/status', timeout=10))['he
 ARGS=("$NOEUD" valide "$HOME_RUST/genesis.json")
 for pair in "${PAIRS[@]}"; do ARGS+=(--pair "$pair"); done
 ARGS+=(--cle "$HOME_RUST/key.json" --dossier "$HOME_RUST" --duree "$DUREE" --api 127.0.0.1:0)
+if [ "${REGAM_MESURE:-0}" = 1 ]; then ARGS+=(--mesure "$MESURE"); fi
 AS=()
 if [ "${RSVM_SANS_ROOT:-0}" != 1 ]; then          # sur le serveur : sous le compte des noeuds du testnet, jamais en root
   id "$RUN_USER" >/dev/null 2>&1 || die "l'utilisateur systeme '$RUN_USER' du testnet est absent : lance d'abord deploy/testnet-rsvm.sh"

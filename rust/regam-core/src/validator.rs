@@ -49,12 +49,22 @@ fn unhex32(text: &str) -> Option<Hash> {
     Some(out)
 }
 
+/// Time spent putting what a validator signs on disk, in nanoseconds since the program
+/// started. Only read by whoever measures where a vote spends its time (`regam-noeud
+/// valide --mesure`): it decides nothing.
+pub static DISK_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Write a file so that it is either the old one or the new one, never half of it.
 fn write_whole(path: &str, tmp: &str, data: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::File::create(tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    std::fs::rename(tmp, path)
+    let started = std::time::Instant::now();
+    let done = (|| {
+        let mut file = std::fs::File::create(tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        std::fs::rename(tmp, path)
+    })();
+    DISK_NANOS.fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    done
 }
 
 /// What signs for a validator: its key, or anything that holds the key for it.
