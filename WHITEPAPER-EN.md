@@ -564,6 +564,7 @@ A sufficiently powerful quantum computer, with Shor's algorithm, would recover a
 | Signing transactions | Ed25519 | ML-DSA-65 (NIST FIPS 204, security category 3) | finalised standard, quick to verify, based on lattices, with no elliptic curve |
 | Committee votes and proposals | Ed25519 | ML-DSA-65 | a quantum attacker cannot vote in place of a validator |
 | Encryption between nodes | X25519 alone | X25519 + ML-KEM-768 (NIST FIPS 203), Noise pattern "XXhfs" | recorded traffic stays secret; if ML-KEM fell one day, X25519 still protects |
+| Identity of the nodes on the network | X25519 alone | X25519 + ML-DSA-65, a signed proof inside the handshake (since 0.9.4) | passing oneself off as a node requires breaking both |
 | Hashing (blocks, Merkle, addresses) | BLAKE2b-256 | unchanged | 128 bits of security even against Grover |
 | Data encryption | ChaCha20-Poly1305 | unchanged | 256-bit key, resistant to quantum attacks |
 | Addresses | 20 bytes | 32 bytes | a quantum preimage search stays out of reach (2¹²⁸ attempts) |
@@ -596,7 +597,7 @@ The target of 1,000+ transactions per second of chapter 1 therefore goes through
 ### What remains to be done
 
 - **Public key only once per account.** Today, each transaction carries the sender's public key (1,953 bytes). The chain could keep it in the state after the first transaction, which would reduce the following transactions by about 36%.
-- **Network keys of the nodes.** They remain in X25519: they prove the identity of a node during the connection. A quantum attacker could one day pass itself off as a node during a live connection, but without being able to read past traffic or to falsify a block, a vote or a transaction, all signed in ML-DSA-65. To be replaced by ML-DSA authentication before the mainnet.
+- **Network keys of the nodes.** Up to version 0.9.3, a node proved its identity with its X25519 key alone: a quantum attacker could one day have passed itself off as that node during a live connection, without being able to read past traffic or to falsify a block, a vote or a transaction, all signed in ML-DSA-65. Since version 0.9.4, every node also proves an ML-DSA-65 key, with a signature bound to the handshake in progress; its peers remember that key (`docs/AUTHENTIFICATION-PQ.md`). What remains to be done: update all the mainnet validators, then set each of them to require this proof from the nodes it knows (`pinned`). Until then, a node still accepts a peer that presents only its X25519 key. The first meeting between two nodes relies on trust, unless the operator writes the fingerprints himself.
 - **Audit.** These algorithms are younger than elliptic curves. No security is guaranteed forever: this is the reason for the cryptographic agility above, and the external audit of phase 4 must cover this part.
 
 ## 18. Native tokens and unique pieces (v0.5)

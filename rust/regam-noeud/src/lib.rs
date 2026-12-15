@@ -17,5 +17,6 @@ pub mod json;
 pub mod ledger;
 pub mod noise;
 pub mod observer;
+pub mod pqauth;
 pub mod service;
 pub mod wire;

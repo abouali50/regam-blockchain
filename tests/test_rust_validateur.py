@@ -128,14 +128,20 @@ async def launch_watched(genesis, keys):
     (a message that does not decode or does not verify, a flood, a failed handshake)."""
     nodes = await launch(genesis, keys)
     for n in nodes:
-        n.faults = []
-        fault = n.p2p.guard.fault
-
-        def noted(ip, weight, reason="", fault=fault, faults=n.faults):
-            faults.append(reason)
-            return fault(ip, weight, reason)
-        n.p2p.guard.fault = noted
+        watch(n)
     return nodes
+
+
+def watch(n):
+    """Note every fault this Python node finds in what a peer sends it."""
+    n.faults = []
+    fault = n.p2p.guard.fault
+
+    def noted(ip, weight, reason="", fault=fault, faults=n.faults):
+        faults.append(reason)
+        return fault(ip, weight, reason)
+    n.p2p.guard.fault = noted
+    return n
 
 
 def epoch_of_height(height):
@@ -346,6 +352,75 @@ def test_a_rust_validator_goes_through_the_switch_to_mining_version_2(noeud, tmp
         finally:
             upgrades.ACTIVATIONS.pop(name, None)
             await stop_all(nodes, *([rust] if rust else []))
+
+    asyncio.run(scenario())
+
+
+def test_a_rust_validator_and_python_validators_prove_their_post_quantum_keys(noeud, tmp_path):
+    """Three Python validators that REQUIRE the post-quantum proof of every peer
+    (regam/pqauth.py), and a Rust validator that requires it too: each side checks the
+    proof made by the other implementation, the Rust node remembers the keys of the
+    nodes it calls, in the file a Python node writes, and votes as before.
+
+    Then what each side does with a node that proves nothing: the Rust node refuses a
+    Python node of the version before and goes on with the others; the Python nodes
+    refuse a Rust node told to prove nothing."""
+    async def scenario():
+        genesis, vkeys, _ = make_genesis(4, PARAMS)
+        nodes, rusts = [], []
+        try:
+            for key in vkeys[:3]:
+                svc = watch(NodeService(genesis, key, timing=FAST, pq_auth="required", log=[].append))
+                svc.said = svc.p2p.log.__self__
+                await svc.start()
+                for other in nodes:
+                    svc.p2p.add_peer("127.0.0.1", other.p2p.port, other.node_id)
+                nodes.append(svc)
+            # a fourth Python node, of the version before: it follows, it proves nothing
+            old = NodeService(genesis, None, timing=FAST, pq=False)
+            await old.start()
+
+            rust = await start_rust(noeud, tmp_path, genesis, vkeys[3], nodes + [old], "--pq", "required",
+                                    "--blocs", 40, duration=60)
+            rusts.append(rust)
+            assert await rust.end() == 0 and rust.said("RÉUSSI"), "\n".join(rust.lines[-30:])
+            mine, mode = rust.value("cle_pq").split(" mode ")
+            assert mode == "required" and len(bytes.fromhex(mine)) == 32
+            rust_id = bytes.fromhex(rust.value("noeud"))
+            # what the Rust node says of each Python validator is the key that validator has,
+            # and it kept them where a Python node keeps them
+            proven = {line.split()[-1] for line in rust.said("pair ") if "cle post-quantique prouvee" in line}
+            assert proven == {n.pq_id.hex() for n in nodes}
+            kept = json.load(open(tmp_path / "rust" / "pq_pins.json"))
+            assert kept == {n.node_id.hex(): n.pq_id.hex() for n in nodes}
+            # the Python node of the version before: refused by the Rust node, by name
+            assert [line for line in rust.lines if f"127.0.0.1:{old.p2p.port}" in line and "refusé" in line
+                    and "ne prouve aucune clé post-quantique" in line]
+            assert not [line for line in rust.lines if f"127.0.0.1:{old.p2p.port} cle" in line]
+            # it voted and proposed with the three others, which checked its proof
+            height = int(rust.value("pointe").split()[0])
+            assert height >= 40 and int(rust.value("propositions")) >= 5 and rust.value("ecartes") == "0"
+            never_signed_twice(nodes, vkeys[3])
+
+            # the same folder again: the same node, the same post-quantum key
+            again = await start_rust(noeud, tmp_path, genesis, vkeys[3], nodes, "--pq", "required", "--blocs", 5,
+                                     duration=60)
+            rusts.append(again)
+            await again.until("vote actif")
+            assert again.value("cle_pq") == rust.value("cle_pq") and again.value("noeud") == rust.value("noeud")
+            await wait_until(lambda: all(n.p2p.peers.get(rust_id) for n in nodes))
+            assert all(n.p2p.peers[rust_id][0].pq_id.hex() == mine for n in nodes)
+            assert await again.end() == 0
+
+            # a Rust node told to prove nothing: the Python validators refuse it
+            mute = await start_rust(noeud, tmp_path, genesis, None, nodes, "--pq", "non", name="muet", duration=4)
+            rusts.append(mute)
+            await mute.end()
+            assert mute.value("cle_pq") == "aucune" and not mute.said("pair ")
+            assert all([line for line in n.said if "refusé" in line and "required" in line] for n in nodes)
+            await old.stop()
+        finally:
+            await stop_all(nodes, *rusts)
 
     asyncio.run(scenario())
 

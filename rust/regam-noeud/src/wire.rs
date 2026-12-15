@@ -15,6 +15,7 @@
 //! is still verified on arrival.
 
 use crate::noise::{CipherState, NoiseError, NoiseXX, MAX_MESSAGE, TAG_LEN};
+use crate::pqauth::{Auth, Refusal};
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -49,6 +50,8 @@ pub enum NetError {
     WrongPeer,
     /// The peer is this very node.
     Myself,
+    /// The peer proved its node key but not the post-quantum key expected with it.
+    Pq(Refusal),
     BadFrame,
 }
 
@@ -61,6 +64,7 @@ impl std::fmt::Display for NetError {
             NetError::Timeout => f.write_str("le pair n'a pas répondu à temps"),
             NetError::WrongPeer => f.write_str("le serveur a répondu avec une autre clé de nœud que celle attendue"),
             NetError::Myself => f.write_str("connexion à soi-même"),
+            NetError::Pq(why) => write!(f, "{why}"),
             NetError::BadFrame => f.write_str("message mal formé"),
         }
     }
@@ -159,6 +163,8 @@ pub struct Link {
     inbox: Inbox,
     /// The node key the peer has proven.
     pub remote: [u8; 32],
+    /// The fingerprint of the post-quantum key it proved with it, if it proved one.
+    pub remote_pq: Option<[u8; 32]>,
     partial_since: Option<Instant>,
 }
 
@@ -180,16 +186,17 @@ impl Link {
     /// Dial a node and run the handshake. `expected`: the node key that must
     /// answer there; a server that answers with another one is dropped, which
     /// defeats a man in the middle.
-    pub fn connect(addr: &str, key: StaticSecret, prologue: &[u8], expected: Option<[u8; 32]>) -> Result<Self, NetError> {
+    /// `auth`: this node's post-quantum key and what it holds its peers to (pqauth.rs).
+    pub fn connect(addr: &str, key: StaticSecret, prologue: &[u8], expected: Option<[u8; 32]>, auth: &Auth) -> Result<Self, NetError> {
         use std::net::ToSocketAddrs;
         let target = addr.to_socket_addrs()?.next().ok_or(NetError::Closed)?;
         let stream = TcpStream::connect_timeout(&target, HANDSHAKE_TIMEOUT)?;
-        Self::handshake(stream, true, key, prologue, expected)
+        Self::handshake(stream, true, key, prologue, expected, auth)
     }
 
     /// The other side: a connection that was accepted.
-    pub fn accept(stream: TcpStream, key: StaticSecret, prologue: &[u8]) -> Result<Self, NetError> {
-        Self::handshake(stream, false, key, prologue, None)
+    pub fn accept(stream: TcpStream, key: StaticSecret, prologue: &[u8], auth: &Auth) -> Result<Self, NetError> {
+        Self::handshake(stream, false, key, prologue, None, auth)
     }
 
     fn handshake(
@@ -198,21 +205,26 @@ impl Link {
         key: StaticSecret,
         prologue: &[u8],
         expected: Option<[u8; 32]>,
+        auth: &Auth,
     ) -> Result<Self, NetError> {
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
         stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
         let mine = crate::noise::public_bytes(&key);
         let mut hs = NoiseXX::new(initiator, key, prologue, None, true);
-        if initiator {
+        // `theirs`: what the peer sent with its node key. The handshake is always played
+        // to its end, as before: a peer that is then not admitted sees a connection that
+        // closes, not a handshake cut short.
+        let theirs = if initiator {
             write_raw(&mut stream, &hs.write(b"")?)?;
-            hs.read(&read_raw(&mut stream)?)?;
-            write_raw(&mut stream, &hs.write(b"")?)?;
+            let theirs = hs.read(&read_raw(&mut stream)?)?;
+            write_raw(&mut stream, &hs.write_with(|transcript| auth.proof(true, transcript, &mine))?)?;
+            theirs
         } else {
             hs.read(&read_raw(&mut stream)?)?;
-            write_raw(&mut stream, &hs.write(b"")?)?;
-            hs.read(&read_raw(&mut stream)?)?;
-        }
+            write_raw(&mut stream, &hs.write_with(|transcript| auth.proof(false, transcript, &mine))?)?;
+            hs.read(&read_raw(&mut stream)?)?
+        };
         let remote = hs.remote_static.ok_or(NetError::Closed)?;
         if remote == mine {
             return Err(NetError::Myself);
@@ -220,8 +232,12 @@ impl Link {
         if expected.is_some_and(|k| k != remote) {
             return Err(NetError::WrongPeer);
         }
+        // The post-quantum key it proved with that node key; remembered for the nodes
+        // this one chose to reach.
+        let transcript = hs.payload_hash.ok_or(NetError::Closed)?;
+        let remote_pq = auth.admit(&remote, &theirs, !initiator, &transcript, initiator).map_err(NetError::Pq)?;
         let (tx, rx) = (hs.send_cipher.take().expect("complete"), hs.recv_cipher.take().expect("complete"));
-        Ok(Self { stream, tx, inbox: Inbox::new(rx), remote, partial_since: None })
+        Ok(Self { stream, tx, inbox: Inbox::new(rx), remote, remote_pq, partial_since: None })
     }
 
     pub fn send(&mut self, mtype: u8, payload: &[u8]) -> Result<(), NetError> {

@@ -229,8 +229,10 @@ Un second paquet Rust, `rust/regam-noeud`, parle le protocole des nœuds Python
 - **le transport chiffré** (`noise.rs`) : la poignée de main
   `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_BLAKE2b`, hybride post-quantique. Les clés de
   session mêlent un secret X25519 et un secret ML-KEM-768 ; chaque côté prouve sa clé de
-  nœud ; l'empreinte du genesis est liée à la poignée de main, si bien qu'un nœud d'un autre
-  réseau ne peut pas la terminer. Rien de cryptographique n'est inventé : X25519
+  nœud, et depuis la 0.9.4 une seconde clé, ML-DSA-65, par une signature liée à la poignée
+  de main (`pqauth.rs`, même preuve que `regam/pqauth.py` : voir
+  `docs/AUTHENTIFICATION-PQ.md`) ; l'empreinte du genesis est liée à la poignée de main, si
+  bien qu'un nœud d'un autre réseau ne peut pas la terminer. Rien de cryptographique n'est inventé : X25519
   (`x25519-dalek`), ML-KEM-768 (`ml-kem`), ChaCha20-Poly1305 (`chacha20poly1305`), BLAKE2b ;
 - **les enregistrements et les messages** (`wire.rs`) : enregistrements chiffrés de 64 Kio
   au plus, messages de 32 Mio au plus, les neuf types de messages du protocole ;
@@ -810,6 +812,14 @@ Sans `--cle`, le nœud suit par plusieurs pairs et ne signe jamais. Le fichier d
 fichier de signature (`sign_state.json`) sont ceux d'un nœud Python, au même format.
 **Une clé, un seul programme à la fois** : deux nœuds lancés avec la même clé, Python ou
 Rust, signeraient chacun de leur côté. Rien dans les fichiers ne l'empêche.
+
+**La preuve post-quantique de son identité** (`docs/AUTHENTIFICATION-PQ.md`). Avec
+`--dossier`, le nœud y garde sa clé ML-DSA de réseau (`node_pq_key.json`) et ce qu'il a
+retenu de ses pairs (`pq_pins.json`), aux mêmes formats qu'un nœud Python. Il affiche
+`cle_pq <empreinte> mode <réglage>` au démarrage. `--pq learn|pinned|required` dit quoi
+faire d'un pair sans preuve (`learn` par défaut) ; `--pq non` le fait se conduire comme un
+nœud d'avant, sans clé ; `--pq-pair <clé de nœud>=<empreinte>` fixe l'empreinte d'un pair.
+Un pair refusé est écrit une fois dans le journal, avec la raison.
 
 Autour, dans la bibliothèque : la recherche du ticket qu'on peut arrêter quand l'époque
 change (`polw::solve`, `polw::solve2_until`), la transaction du ticket

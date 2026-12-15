@@ -4,13 +4,19 @@ Layers, bottom to top:
   1. TCP.
   2. Noise XX handshake (noise.py): both nodes prove their node key and derive
      one-time session keys. The chain's genesis hash is bound into the handshake,
-     so nodes of another network cannot even complete it.
+     so nodes of another network cannot even complete it. Each node also proves a
+     post-quantum key (ML-DSA-65) bound to its node key (pqauth.py): to pose as a
+     node, both proofs must be forged.
   3. Encrypted records (ChaCha20-Poly1305, at most 64 KiB each).
   4. Frames inside the record stream: 4-byte length, 1-byte type, payload.
 
 Who may connect:
   - a dialled peer can be pinned to its node key ("key@host:port"): a server that
     answers with another key is dropped, which defeats man-in-the-middle attacks;
+  - a node key that has shown its post-quantum key once must show the same one for
+    ever; what happens to a peer that shows none (a node of an older version) is the
+    node's mode: `learn` (accepted), `pinned` (refused if that node key has shown
+    one before) or `required` (refused);
   - `allowed` (optional) restricts every connection to a list of node keys;
   - an address that floods, sends invalid messages or stalls handshakes is banned
     for a while (guard.py). Addresses of configured peers and loopback are never banned.
@@ -38,6 +44,7 @@ import time
 from .codec import CodecError, Reader, Writer
 from .guard import (FAULT_BAD_HANDSHAKE, FAULT_BAD_MESSAGE, FAULT_FLOOD, Guard, TokenBucket,
                     is_loopback)
+from . import pqauth
 from .noise import TAG_LEN, MAX_MESSAGE, NoiseXX, public_bytes
 
 (MSG_HELLO, MSG_STATUS, MSG_TX, MSG_PROPOSAL, MSG_VOTE, MSG_GET_BLOCKS, MSG_BLOCKS,
@@ -75,6 +82,7 @@ class Peer:
         self.writer = writer
         self.outbound = outbound
         self.node_id: bytes | None = None    # the peer's node public key, once proven
+        self.pq_id: bytes | None = None      # the fingerprint of its post-quantum key, if it proved one
         self.height = 0
         self.closed = False
         self._tx = None
@@ -231,12 +239,26 @@ class P2P:
                  allowed=None, max_conns: int = 64, redial: float = 1.0,
                  public_addr: tuple[str, int] | None = None, book_path: str | None = None,
                  target_peers: int = 8, discover: bool = True, discover_every: float = 5.0,
-                 guard: Guard | None = None) -> None:
+                 guard: Guard | None = None, pq_key=None, pq_mode: str = pqauth.LEARN,
+                 pq_pins: pqauth.Pins | None = None, log=None) -> None:
+        if pq_mode not in pqauth.MODES:
+            raise ValueError(f"pq_auth: {pq_mode!r} is not one of {', '.join(pqauth.MODES)}")
+        if pq_key is None and pq_mode != pqauth.LEARN:
+            raise ValueError("a node without a post-quantum key cannot ask its peers for theirs")
         self.service = service
         self.host = host
         self.port = port
         self.static_key = static_key
         self.node_id = public_bytes(static_key)
+        # The node's ML-DSA key (pqauth.py). None: the node behaves as one of a version
+        # that did not have it (it sends no proof and reads none); kept for the tests
+        # that put old and new nodes on one network.
+        self.pq_key = pq_key
+        self.pq_id = pqauth.fingerprint(pq_key.public) if pq_key is not None else None
+        self.pq_mode = pq_mode
+        self.pq_pins = pq_pins if pq_pins is not None else pqauth.Pins()
+        self.log = log
+        self._said: dict[tuple, float] = {}        # (node key, what) -> when it was last logged
         self.prologue = prologue
         self.allowed = set(allowed) if allowed else None
         self.max_conns = max_conns
@@ -294,6 +316,10 @@ class P2P:
     def peer_count(self) -> int:
         return len(self.peers)
 
+    def pq_peer_count(self) -> int:
+        """Peers whose every live connection proved a post-quantum key."""
+        return sum(1 for conns in self.peers.values() if all(c.pq_id is not None for c in conns))
+
     def broadcast(self, mtype: int, payload: bytes, exclude: Peer | None = None) -> None:
         skip = exclude.node_id if exclude is not None else None
         for node_id, conns in self.peers.items():
@@ -337,23 +363,78 @@ class P2P:
 
     async def _handshake(self, peer: Peer, expected: bytes | None) -> bool:
         hs = NoiseXX(peer.outbound, self.static_key, self.prologue)
+        proof = b""
+        if self.pq_key is not None:      # signed over this very handshake, when the message is written
+            proof = lambda transcript: pqauth.make_proof(self.pq_key, peer.outbound, transcript, self.node_id)
+        # `theirs`: what the peer sent with its node key. The handshake is always played
+        # to its end, as before: a peer that is then not admitted sees a connection that
+        # closes, not a handshake cut short (which the other side would count as a fault).
         if peer.outbound:
             peer.write_raw(hs.write())
-            hs.read(await peer.read_raw())
-            peer.write_raw(hs.write())
+            theirs = hs.read(await peer.read_raw())
+            peer.write_raw(hs.write(proof))
         else:
             hs.read(await peer.read_raw())
-            peer.write_raw(hs.write())
-            hs.read(await peer.read_raw())
-        remote = hs.remote_static
+            peer.write_raw(hs.write(proof))
+            theirs = hs.read(await peer.read_raw())
+        if not self._admit(peer, hs.remote_static, expected, theirs, hs.payload_hash):
+            return False
+        peer.node_id, peer._tx, peer._rx = hs.remote_static, hs.send_cipher, hs.recv_cipher
+        return True
+
+    def _admit(self, peer: Peer, remote: bytes, expected: bytes | None, payload: bytes,
+               transcript: bytes) -> bool:
+        """May the node that proved the node key `remote` be a peer? `payload`: what it
+        sent with that key (its post-quantum proof, or nothing); `transcript`: what a
+        proof must have signed."""
         if remote == self.node_id:
             return False                                    # connected to ourselves
         if expected is not None and remote != expected:
             return False                                    # not the node we meant to reach
         if self.allowed is not None and remote not in self.allowed:
             return False                                    # not on the allow-list
-        peer.node_id, peer._tx, peer._rx = remote, hs.send_cipher, hs.recv_cipher
+        if self.pq_key is None:
+            return True                                     # as a node of an older version
+        # A payload that is not a valid proof raises (pqauth.ProofError): a failed handshake.
+        public = pqauth.check_proof(payload, not peer.outbound, transcript, remote)
+        pinned = self.pq_pins.get(remote)
+        if public is None:
+            if self.pq_mode == pqauth.REQUIRED:
+                self._say(remote, "aucune", "refusé : il ne prouve aucune clé post-quantique (pq_auth : required)")
+                return False
+            if pinned is not None:
+                if self.pq_mode == pqauth.PINNED:
+                    self._say(remote, "retirée", "refusé : il ne prouve plus la clé post-quantique qu'il "
+                              "prouvait avant (pq_auth : pinned)")
+                    return False
+                self._say(remote, "retirée", "attention : il ne prouve plus la clé post-quantique qu'il "
+                          "prouvait avant (une version plus ancienne ?). Accepté : pq_auth vaut learn")
+            return True
+        found = pqauth.fingerprint(public)
+        if pinned is not None and pinned != found:
+            pinned = self.pq_pins.refresh(remote)           # did the operator remove that pin?
+        if pinned is not None and pinned != found:
+            self._say(remote, "autre", f"refusé : il prouve une autre clé post-quantique ({found.hex()[:16]}…) "
+                      f"que celle retenue pour lui ({pinned.hex()[:16]}…)")
+            return False
+        # Remembered for the nodes this one chose to reach or was told to accept: a
+        # stranger that connects once does not fill the file.
+        if pinned is None and (peer.outbound or remote in self._pinned or remote in self.book
+                               or (self.allowed is not None and remote in self.allowed)):
+            if self.pq_pins.learn(remote, found):
+                self._say(remote, "retenue", f"clé post-quantique retenue (empreinte {found.hex()})")
+        peer.pq_id = found
         return True
+
+    def _say(self, node_key: bytes, what: str, text: str) -> None:
+        """One line in the node's log about a peer, at most once every ten minutes."""
+        now = time.monotonic()
+        if self.log is None or now - self._said.get((node_key, what), -600.0) < 600.0:
+            return
+        if len(self._said) > 4_096:
+            self._said.clear()
+        self._said[(node_key, what)] = now
+        self.log(f"pair {node_key.hex()[:16]}… : {text}")
 
     async def _run(self, peer: Peer, expected: bytes | None) -> bool:
         self._conns.add(peer)

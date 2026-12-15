@@ -93,7 +93,10 @@ struct Job {
 }
 
 enum Event {
-    Up { id: u64, remote: [u8; 32], height: u64, out: SyncSender<Outgoing>, hang_up: TcpStream, label: String },
+    /// `pq`: the fingerprint of the post-quantum key the peer proved, if it proved one.
+    Up { id: u64, remote: [u8; 32], pq: Option<[u8; 32]>, height: u64, out: SyncSender<Outgoing>, hang_up: TcpStream, label: String },
+    /// A line for the log, from a thread that is not the node's.
+    Note(String),
     /// `at`: when the thread that listens had the whole message.
     Frame { id: u64, mtype: u8, payload: Vec<u8>, at: Instant },
     Down { id: u64, why: String },
@@ -103,6 +106,7 @@ enum Event {
 /// One connection, from the handshake on: HELLO both ways, then everything the
 /// peer says goes to the node, until one side hangs up.
 fn session(mut link: Link, label: String, shared: &Arc<Shared>, events: &SyncSender<Event>) {
+    let remote_pq = link.remote_pq;
     let hello = hello_payload(shared.chain_id, &shared.genesis_hash, shared.height.load(Ordering::Relaxed));
     if link.send(MSG_HELLO, &hello).is_err() {
         return;
@@ -132,7 +136,7 @@ fn session(mut link: Link, label: String, shared: &Arc<Shared>, events: &SyncSen
         }
         sending.close();
     });
-    if events.send(Event::Up { id, remote: listening.remote, height, out, hang_up, label }).is_err() {
+    if events.send(Event::Up { id, remote: listening.remote, pq: remote_pq, height, out, hang_up, label }).is_err() {
         return;
     }
     let why = loop {
@@ -175,6 +179,8 @@ pub struct Options {
     /// written first. None: this node follows and never signs.
     pub validator: Option<([u8; 32], String)>,
     pub node_key: StaticSecret,
+    /// The node's post-quantum key and what it holds its peers to (pqauth.rs).
+    pub pq: crate::pqauth::Auth,
     /// Peers to call: address, and the node key that must answer there if known.
     pub peers: Vec<(String, Option<[u8; 32]>)>,
     pub listener: Option<TcpListener>,
@@ -355,10 +361,18 @@ impl Service {
         driver.start(&mut Node { chain: &mut ledger.chain, mempool: &mut ledger.mempool, me: &mut me, now: 0.0, wall_ms: wall_ms() });
         for (addr, expected) in options.peers {
             let (key, prologue, shared, to_events) = (options.node_key.clone(), prologue.clone(), shared.clone(), to_events.clone());
+            let pq = options.pq.clone();
             std::thread::spawn(move || {
+                let mut said = None;
                 while !shared.stop.load(Ordering::Relaxed) {
-                    if let Ok(link) = Link::connect(&addr, key.clone(), &prologue, expected) {
-                        session(link, addr.clone(), &shared, &to_events);
+                    match Link::connect(&addr, key.clone(), &prologue, expected, &pq) {
+                        Ok(link) => session(link, addr.clone(), &shared, &to_events),
+                        // A peer refused for its post-quantum key is said once, not at every call.
+                        Err(crate::wire::NetError::Pq(why)) if said.as_ref() != Some(&why) => {
+                            let _ = to_events.send(Event::Note(format!("pair {addr} refusé : {why}")));
+                            said = Some(why);
+                        }
+                        Err(_) => {}
                     }
                     std::thread::sleep(REDIAL);
                 }
@@ -366,6 +380,7 @@ impl Service {
         }
         if let Some(listener) = options.listener {
             let (key, prologue, shared, to_events) = (options.node_key.clone(), prologue.clone(), shared.clone(), to_events.clone());
+            let pq = options.pq.clone();
             std::thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
                     if shared.stop.load(Ordering::Relaxed) {
@@ -376,9 +391,10 @@ impl Service {
                     }
                     let label = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
                     let (key, prologue, shared, to_events) = (key.clone(), prologue.clone(), shared.clone(), to_events.clone());
+                    let pq = pq.clone();
                     shared.inbound.fetch_add(1, Ordering::Relaxed);
                     std::thread::spawn(move || {
-                        if let Ok(link) = Link::accept(stream, key, &prologue) {
+                        if let Ok(link) = Link::accept(stream, key, &prologue, &pq) {
                             session(link, label, &shared, &to_events);
                         }
                         shared.inbound.fetch_sub(1, Ordering::Relaxed);
@@ -481,8 +497,13 @@ impl Service {
     fn handle(&mut self, ledger: &mut Ledger, event: Event) -> Result<(), String> {
         let now = self.now();
         match event {
-            Event::Up { id, remote, height, out, hang_up, label } => {
+            Event::Note(text) => (self.log)(text),
+            Event::Up { id, remote, pq, height, out, hang_up, label } => {
                 (self.log)(format!("pair {label} cle {} hauteur {height}", hex::encode(remote)));
+                (self.log)(match pq {
+                    Some(pq) => format!("pair {label} cle post-quantique prouvee {}", hex::encode(pq)),
+                    None => format!("pair {label} sans preuve post-quantique"),
+                });
                 self.conns.push(Conn { id, remote, height, out, hang_up, label });
                 self.sync_if_behind(ledger, now);
                 self.maybe_vote(ledger, now)?;

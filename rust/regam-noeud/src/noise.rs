@@ -16,6 +16,11 @@
 //! keys mix an X25519 secret AND an ML-KEM-768 secret. The classic pattern
 //! (`hybrid = false`) is kept only to check this code against the Python one byte
 //! for byte: it has nothing random but the keys.
+//!
+//! A handshake message may carry a payload, encrypted and bound to everything
+//! exchanged before it. `payload_hash` is the hash of that "everything" for the last
+//! message read, and `write_with` hands it to a function that builds the payload:
+//! this is where a node adds its post-quantum proof of identity (pqauth.rs).
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::ChaCha20Poly1305;
@@ -58,7 +63,7 @@ impl std::fmt::Display for NoiseError {
 
 impl std::error::Error for NoiseError {}
 
-type Hash64 = [u8; HASH_LEN];
+pub type Hash64 = [u8; HASH_LEN];
 
 fn hash(parts: &[&[u8]]) -> Hash64 {
     let mut state = blake2b_simd::Params::new().hash_length(HASH_LEN).to_state();
@@ -172,6 +177,8 @@ pub struct NoiseXX {
     step: usize,
     pub send_cipher: Option<CipherState>,
     pub recv_cipher: Option<CipherState>,
+    /// What the payload of the last message read is bound to.
+    pub payload_hash: Option<Hash64>,
 }
 
 impl NoiseXX {
@@ -195,6 +202,7 @@ impl NoiseXX {
             step: 0,
             send_cipher: None,
             recv_cipher: None,
+            payload_hash: None,
         };
         hs.mix_hash(prologue);
         hs
@@ -269,6 +277,12 @@ impl NoiseXX {
 
     // ------------------------------------------------------------- messages
     pub fn write(&mut self, payload: &[u8]) -> Result<Vec<u8>, NoiseError> {
+        self.write_with(|_| payload.to_vec())
+    }
+
+    /// `payload` receives the hash of everything exchanged so far, this message's
+    /// keys included, and returns the bytes to send with it.
+    pub fn write_with(&mut self, payload: impl FnOnce(&Hash64) -> Vec<u8>) -> Result<Vec<u8>, NoiseError> {
         let mut out = Vec::new();
         for token in self.expect(true)? {
             match token {
@@ -300,7 +314,8 @@ impl NoiseXX {
                 dh_token => self.mix_dh(*dh_token)?,
             }
         }
-        out.extend(self.encrypt_and_hash(payload)?);
+        let payload = payload(&self.h);
+        out.extend(self.encrypt_and_hash(&payload)?);
         self.finish();
         Ok(out)
     }
@@ -343,6 +358,7 @@ impl NoiseXX {
             }
         }
         let rest = &message[pos..];
+        self.payload_hash = Some(self.h);
         let payload = self.decrypt_and_hash(rest)?;
         self.finish();
         Ok(payload)

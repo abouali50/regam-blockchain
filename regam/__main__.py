@@ -31,7 +31,7 @@ from dataclasses import replace
 
 from . import (DECIMALS, UNIT, SYMBOL, BlockError, Genesis, GenesisFormatError, KeyPair,
                LocalNetwork, Params, format_address, parse_address, transfer)
-from . import noise, polw
+from . import noise, polw, pqauth
 from .block import PREVOTE
 from .config import YEAR_BLOCKS, block_reward
 from .consensus import make_vote
@@ -1120,6 +1120,16 @@ def run_node(home: str, genesis_path: str | None) -> None:
         host, _, port = addr.rpartition(":")
         peers.append((host, int(port), bytes.fromhex(pinned) if pinned else None))
     allowed = [bytes.fromhex(k) for k in cfg.get("allowed_peers", [])] or None
+    # Post-quantum proof of the peers' identity (pqauth.py): what to do with a peer that
+    # shows none, and the fingerprints the operator wrote down himself.
+    pq_auth = cfg.get("pq_auth", pqauth.LEARN)
+    if pq_auth not in pqauth.MODES:
+        raise SystemExit(f"config.json : pq_auth vaut {pq_auth!r} ; valeurs possibles : "
+                         + ", ".join(pqauth.MODES))
+    try:
+        pq_pins = pqauth.parse_pins(cfg.get("pq_pins"))
+    except ValueError as e:
+        raise SystemExit(f"config.json : {e}")
     public_addr = None
     if cfg.get("public_addr"):      # "host:port" other servers can dial; announced to the network
         pub_host, _, pub_port = cfg["public_addr"].rpartition(":")
@@ -1141,7 +1151,7 @@ def run_node(home: str, genesis_path: str | None) -> None:
                           target_peers=int(cfg.get("target_peers", 8)),
                           discover=cfg.get("discover", True),
                           public_gateway=cfg.get("public_gateway", False),
-                          faucet=cfg.get("faucet"))
+                          faucet=cfg.get("faucet"), pq_auth=pq_auth, pq_pins=pq_pins)
         chain = svc.node.chain
         if chain.resumed_at:
             log(f"reprise rapide : état repris au bloc {chain.resumed_at}, "
@@ -1154,6 +1164,7 @@ def run_node(home: str, genesis_path: str | None) -> None:
         log(f"nœud démarré ({role}) hauteur={svc.node.chain.height} "
             f"p2p={svc.p2p.port} (chiffré) rpc=http://{svc.rpc.host}:{svc.rpc.port}")
         log(f"identité réseau : {svc.node_id.hex()}")
+        log(f"clé post-quantique du nœud : empreinte {svc.pq_id.hex()} (pq_auth : {pq_auth})")
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -1162,7 +1173,87 @@ def run_node(home: str, genesis_path: str | None) -> None:
         await svc.stop()
         log("nœud arrêté proprement")
 
-    asyncio.run(serve())
+    try:
+        asyncio.run(serve())
+    except pqauth.FileError as e:      # a damaged file of the folder: one clear line, no start
+        raise SystemExit(f"le nœud ne démarre pas : {e}")
+
+
+def pq_cmd(home: str, mode: str | None = None, forget: str | None = None) -> None:
+    """The post-quantum proof of identity of a node (pqauth.py): its own fingerprint, what
+    it does with a peer that shows none, and which of its configured peers it already
+    knows. With `mode`: writes pq_auth in config.json (the node reads it when it starts).
+    With `forget` (a node key): removes what this node remembers of that node, for a
+    node whose ML-DSA key was lost and made again."""
+    cfg_path = os.path.join(home, "config.json")
+    if not os.path.exists(cfg_path):
+        raise SystemExit(f"aucun nœud dans {home} (config.json absent)")
+    with open(cfg_path) as f:
+        cfg = json.load(f)
+    try:
+        fixed = pqauth.parse_pins(cfg.get("pq_pins"))
+        pins = pqauth.Pins(os.path.join(home, "pq_pins.json"), fixed)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    key_path = os.path.join(home, "node_pq_key.json")
+    if os.path.exists(key_path):
+        with open(key_path) as f:
+            own = pqauth.fingerprint(bytes.fromhex(json.load(f)["public_key"])).hex()
+    else:
+        own = "pas encore créée (elle l'est au premier démarrage du nœud avec cette version)"
+    current = cfg.get("pq_auth", pqauth.LEARN)
+    if forget is not None:
+        try:
+            node_key = bytes.fromhex(forget)
+        except ValueError:
+            node_key = b""
+        if len(node_key) != 32:
+            raise SystemExit("--oublier attend la clé de nœud du pair : 64 caractères hexadécimaux "
+                             "(ce qui précède @ dans « peers »)")
+        if node_key in pins.fixed:
+            raise SystemExit("l'empreinte de ce pair est écrite dans config.json (pq_pins) : retire-la là, "
+                             "puis relance le nœud. Rien n'a été modifié.")
+        try:
+            removed = pins.forget(node_key)
+        except OSError as e:
+            raise SystemExit(f"pq_pins.json : {e}. Rien n'a été modifié.")
+        if not removed:
+            print(f"aucune clé post-quantique retenue pour le pair {forget[:16]}… : rien n'a été modifié")
+        else:
+            print(f"pair {forget[:16]}… : sa clé post-quantique est oubliée. Ce nœud retiendra celle qu'il "
+                  "montrera à sa prochaine connexion (pas besoin de le relancer).")
+        return
+    print(f"clé post-quantique de ce nœud : empreinte {own}")
+    print(f"pq_auth : {current}")
+    known = missing = 0
+    for entry in cfg.get("peers", []):
+        node_key, _, addr = entry.rpartition("@")
+        if not node_key:
+            print(f"pair {addr} : sans clé de nœud dans config.json, rien n'est retenu pour lui")
+            continue
+        pin = pins.get(bytes.fromhex(node_key))
+        known, missing = known + (pin is not None), missing + (pin is None)
+        print(f"pair {node_key[:16]}… ({addr}) : " + (f"clé post-quantique connue, empreinte {pin.hex()}"
+              if pin is not None else "pas encore de clé post-quantique connue"))
+    others = len(pins.learned) + len(pins.fixed) - known
+    print(f"pairs configurés : {known} connu(s), {missing} pas encore ; autres nœuds retenus : {max(others, 0)}")
+    if mode is None:
+        return
+    if mode != pqauth.LEARN and missing:
+        raise SystemExit(f"refusé : {missing} pair(s) configuré(s) n'ont pas encore montré de clé post-quantique. "
+                         "Avec pq_auth : " + mode + ", ce nœud "
+                         + ("les refuserait" if mode == pqauth.REQUIRED else "ne serait pas protégé pour eux")
+                         + ". Mets d'abord ces nœuds à jour, laisse-les se connecter, puis relance. "
+                         "Rien n'a été modifié.")
+    if mode == current:
+        print(f"pq_auth vaut déjà {mode} : rien n'a été modifié")
+        return
+    cfg["pq_auth"] = mode
+    tmp = cfg_path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2)
+    pqauth.replace_keeping_owner(tmp, cfg_path)
+    print(f"pq_auth : {current} -> {mode}, écrit dans {cfg_path}. Relance le nœud pour qu'il le lise.")
 
 
 def _submit(rpc: str, tx: Transaction) -> str:
@@ -2098,6 +2189,14 @@ def main() -> None:
     n = sub.add_parser("node", help="lance un nœud")
     n.add_argument("--home", required=True)
     n.add_argument("--genesis")
+    pq = sub.add_parser("pq", help="preuve post-quantique de l'identité des nœuds : état, ou réglage")
+    pq.add_argument("--home", required=True)
+    pq.add_argument("--mode", choices=pqauth.MODES,
+                    help="learn : un pair sans preuve est accepté ; pinned : refusé s'il en a déjà "
+                         "montré une ; required : refusé")
+    pq.add_argument("--oublier", metavar="CLE_DE_NOEUD",
+                    help="oublie la clé post-quantique retenue pour ce pair (s'il a perdu la sienne et "
+                         "en a une nouvelle)")
     s = sub.add_parser("send", help="envoie des REGAM")
     s.add_argument("--rpc", default=DEFAULT_RPC)
     s.add_argument("--key", required=True, help="fichier de clé (ex. testnet/faucet.json)")
@@ -2278,6 +2377,10 @@ def main() -> None:
         join(args.home, args.token, args.p2p_port, args.rpc_port, args.late)
     elif args.cmd == "node":
         run_node(args.home, args.genesis)
+    elif args.cmd == "pq":
+        if args.mode and args.oublier:
+            raise SystemExit("--mode et --oublier : une chose à la fois")
+        pq_cmd(args.home, args.mode, args.oublier)
     elif args.cmd == "send":
         send(args.rpc, args.key, args.to, args.amount)
     elif args.cmd in ("stake", "unstake"):
