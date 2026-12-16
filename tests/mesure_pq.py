@@ -181,8 +181,9 @@ async def one_handshake(port, prologue, kind, host="127.0.0.1"):
 
 
 async def rain(port, prologue, kind, seconds, per_second, host="127.0.0.1"):
-    """Callers at `per_second` for `seconds`, to the node at `host`:`port` (another server
-    in the multi-site trial, deploy/essai_multisite.py). Returns what happened to each."""
+    """Callers at `per_second` for `seconds`, to the node at `host`:`port` (another machine
+    of a dedicated load test, never one that carries a mainnet validator). Returns what
+    happened to each."""
     tasks, begun, sent = [], time.monotonic(), 0
     while time.monotonic() - begun < seconds:
         due = int((time.monotonic() - begun) * per_second) + 1
