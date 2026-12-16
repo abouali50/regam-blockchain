@@ -1,0 +1,43 @@
+# REGAM Blockchain - le validateur Rust du testnet RSVM, comme service (etape 6 de la v1).
+# Ecrit par « bash deploy/valider-rust-testnet.sh service », jamais a la main.
+# JAMAIS LE MAINNET : le noeud Rust refuse de lui-meme le numero d'un reseau reel.
+# REGAM_VALIDATEUR_RUST=@HOME_RUST@
+#
+# Auteur : Aziz Mernissi
+
+[Unit]
+Description=REGAM Blockchain - testnet RSVM, validateur Rust
+After=network-online.target rsvm-node@1.service rsvm-node@2.service rsvm-node@3.service rsvm-node@4.service
+Wants=network-online.target
+
+[Service]
+User=@RUN_USER@
+Group=@RUN_USER@
+WorkingDirectory=@HOME_RUST@
+# --duree 0 : sans limite. systemctl stop envoie SIGTERM : le noeud finit l'etape en cours
+# et dit ou il s'arrete. Ce qu'il signe est sur le disque avant de partir : un arret brutal
+# ou une panne ne le fait jamais voter deux fois. Un seul noeud par dossier (noeud.lock).
+ExecStart=@EXEC@
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+Nice=5
+
+# Isolation, comme les validateurs Python : il ne peut ecrire que dans son dossier et ne voit
+# ni /root ni /home. Un coeur au plus, pour que le calcul du ticket de minage ne retarde pas
+# ses votes ; le reste du serveur garde les sept autres.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=@HOME_RUST@
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=1G
+CPUQuota=100%
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target
