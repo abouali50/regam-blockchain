@@ -2,9 +2,11 @@
 
 Auteur : Aziz Mernissi · 15 décembre 2026 · règle `DEPOSIT_SHARES` (`regam/upgrades.py`)
 
-**État : écrite et testée, pas programmée sur le mainnet.** Sur le mainnet, chaque ticket
-garde sa part égale tant qu'un bloc d'activation n'est pas choisi et écrit dans
-`upgrades.py`.
+**État : programmée sur le mainnet au bloc 682 201**, premier bloc de l'époque 379, le
+mardi 22 décembre 2026 vers 12 h 40 UTC au rythme de la chaîne (2,14 s par bloc, mesuré le
+16 décembre ; l'heure réelle peut varier d'une heure). Décision d'Aziz Mernissi du
+16 décembre 2026. Le premier pool partagé selon le dépôt est celui de l'époque 378, payé à
+ce bloc. Avant ce bloc, chaque ticket garde sa part égale.
 
 ## Ce qui a été constaté
 
@@ -74,15 +76,33 @@ dépôt, ils gagnent la même chose.
 
 ## Sur le mainnet
 
-Rien n'est programmé. Pour l'activer, il faudra, comme pour le minage version 2 :
+**Bloc 682 201.** Il est écrit dans `regam/upgrades.py` et dans
+`rust/regam-core/src/rules.rs`, après le passage au minage version 2 (bloc 523 801,
+vendredi 18 décembre) : une seule règle change à la fois.
 
-1. choisir un bloc, le premier d'une époque, et l'écrire dans `regam/upgrades.py` et dans
-   `rust/regam-core/src/rules.rs` ;
-2. vérifier la version sur une copie du mainnet (`deploy/verifier-rejeu.sh`) ;
-3. mettre à jour les cinq validateurs et la passerelle avant ce bloc (`docs/MISE-A-JOUR.md`).
+**La version à installer : 0.9.3.1.** Les validateurs tournent aujourd'hui avec la 0.9.3.
+La branche principale porte aussi la preuve post-quantique de l'identité des nœuds
+(0.9.4, 0.9.5), qui n'est pas qualifiée pour le mainnet. La 0.9.3.1 est donc la 0.9.3,
+plus cette règle (déjà dans le code, fusionnée le 15 décembre) et son bloc, et rien
+d'autre : branche `mainnet/0.9.3.1`, partie du commit `997a32de`, la dernière version
+sans la preuve post-quantique. La branche principale porte le même bloc : une version
+qui en sortira plus tard suivra la même chaîne.
 
-Le premier pool partagé selon le dépôt est celui de l'époque qui se termine juste avant
-ce bloc. Les mineurs n'ont rien à télécharger : le ticket ne change pas.
+Avant le bloc, dans cet ordre :
+
+1. une relecture indépendante de la version 0.9.3.1 ;
+2. vérifier cette version sur une copie du mainnet (`deploy/verifier-rejeu.sh`) : tous les
+   blocs déjà écrits doivent se relire à l'identique, puisque la règle ne joue qu'à partir
+   du bloc 682 201 ;
+3. après le passage au minage version 2 du vendredi 18 décembre, mettre à jour les cinq
+   validateurs et la passerelle, un serveur à la fois (`docs/MISE-A-JOUR.md`), avec le
+   commit de la 0.9.3.1. Au moins quatre validateurs sur cinq doivent l'avoir avant le
+   bloc : un validateur resté en 0.9.3 paierait le pool par ticket et quitterait la
+   chaîne à ce bloc.
+
+Les mineurs n'ont rien à télécharger : le ticket ne change pas. La page du portefeuille
+lit la règle dans `/status` et dit d'elle-même, à partir du bloc, que le pool est partagé
+selon le dépôt.
 
 ## Sur un réseau d'essai
 
