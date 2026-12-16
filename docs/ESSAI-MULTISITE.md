@@ -201,20 +201,37 @@ avance avec le temps.
 Les résultats réels (nombre d'essais, durées, rapports) sont dans le dossier de relecture
 qui accompagne ce commit.
 
+### Version 5 : répétition sur cinq machines sous systemd
+
+`tests/repetition_systemd/repetition.sh` : cinq conteneurs Ubuntu 24.04 (aucun n'est un
+serveur du mainnet), chacun avec **systemd comme premier processus**, sa propre adresse
+(172.30.0.11 à 15), sa propre identité de machine, ses utilisateurs, son pare-feu nftables
+et les vraies limites systemd ; un validateur du mainnet **simulé**, lancé par systemd sous
+le nom `regam-validator`. Le pilote tourne sans changement ; seul `ssh` est remplacé par
+`docker exec`. Ce que cette répétition a montré :
+
+- l'installation, le filtrage (vérifié par l'outil lui-même), les limites systemd
+  réellement appliquées (512 Mo et 50 % pour le nœud, 96 Mo et 10 % pour le gardien, lues
+  dans les cgroups), l'utilisateur `regam-essai`, le nettoyage complet et le contrôle final
+  des cinq mainnets ;
+- depuis une **sixième machine** (172.30.0.20) : 28600 et 28601 filtrés ; depuis un des
+  quatre autres : 28600 ouvert, 28601 filtré ;
+- un mainnet arrêté au moment du nettoyage : « ALERTE MAINNET », échec ;
+- cinq machines copiées d'une même image (même identité) : l'installation est refusée ;
+- **deux défauts trouvés** et traités : la mémoire et le calcul n'étaient pas mesurés
+  quand systemd ne les compte pas (cgroup v1) : corrigé (`usage_processus`) ; deux
+  « poignées de main ratées » venues de srv2 pendant une mesure, sans arrêt de srv2 :
+  le verdict a correctement donné ÉCHEC. Elles ne sont pas revenues dans les répétitions
+  suivantes ; leur cause n'est pas établie (hypothèse : cinq nœuds limités à 50 % sur les
+  deux mêmes cœurs ; la poignée de main a 5 s). Point ouvert, laissé visible.
+
 **Limites honnêtes, encore vraies :**
 
-1. **Pas de répétition sous systemd, avec des utilisateurs séparés et cinq machines
-   indépendantes** : la machine de test n'a pas systemd comme premier processus. Ce qui a
-   été fait à la place : `systemd-analyze verify` des deux services (aucune remarque), la
-   vraie table nftables chargée et son filtrage constaté sur la machine de test. Ce qui
-   reste à voir sur une machine qui n'est pas un serveur du mainnet (par exemple une machine
-   virtuelle Ubuntu sur l'ordinateur de l'opérateur, avec cinq conteneurs) : le démarrage
-   des services, les limites lues par l'action `limites`, l'utilisateur `regam-essai`,
-   `systemd-run --scope`, `ufw`.
-2. Les cinq « serveurs » de la répétition partagent une adresse (127.0.0.1) : le lien entre
-   une faute et l'arrêt du pair dont elle vient y est moins strict que sur cinq adresses.
-3. Le filtrage « une adresse qui n'est pas des quatre n'obtient aucune réponse » est vérifié
-   depuis la machine elle-même (son adresse publique) ; il ne remplace pas un essai depuis
-   une sixième machine.
-4. Le pilote est écrit pour le bash du Mac (3.2) mais n'a été essayé que sous Linux.
+1. Les cinq machines de la répétition systemd partagent le même processeur, le même noyau
+   (cgroup v1) et la même mémoire ; ce n'est pas un réseau entre centres éloignés.
+2. Le validateur du mainnet y est simulé ; `ssh` y est remplacé par `docker exec` ; `ufw`
+   n'y est pas installé.
+3. Le pilote est écrit pour le bash du Mac (3.2) mais n'a été essayé que sous Linux.
+4. Le gardien tourne en `root` (il doit pouvoir arrêter le nœud) ; le nœud tourne en
+   `regam-essai`.
 5. Le minage automatique produit des tickets et transactions fictives sur le réseau d'essai.
