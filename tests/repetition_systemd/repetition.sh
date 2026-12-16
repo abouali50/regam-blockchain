@@ -31,6 +31,9 @@ preparer() {
       --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
       -v "$TRAVAIL/depot:/depot:ro" -v "$ICI/mainnet_simule.py:/usr/local/sbin/mainnet_simule.py:ro" \
       "$image" /lib/systemd/systemd >/dev/null
+    # each machine its own identity (an image copied five times has one machine-id: the
+    # trial rightly refuses two lines that name the same machine)
+    docker exec "essai-$n" sh -c 'cat /proc/sys/kernel/random/uuid | tr -d "-" > /etc/machine-id'
   done
   sleep 8
   for n in $MACHINES; do
