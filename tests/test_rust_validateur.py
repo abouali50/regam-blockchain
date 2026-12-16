@@ -9,6 +9,7 @@ import gc
 import json
 import os
 import shutil
+import signal
 import subprocess
 
 import pytest
@@ -905,3 +906,56 @@ def test_the_rust_node_waits_as_long_as_a_python_node_started_on_the_same_networ
     assert delays(2000) == ["delais 2,4,1,1,1"]                  # the mainnet, the Paris testnet
     assert delays(500) == ["delais 0.5,2,1,1,1"]
     assert delays(50, "--delais", DELAYS) == ["delais 0.05,0.4,0.2,0.2,0.2"]
+
+
+def test_one_node_per_folder_and_a_clean_stop_without_a_time_limit(noeud, tmp_path):
+    """As a service (step 6): --duree 0, no end of its own. A second node on the same folder,
+    so with the same key, refuses to start before it reads anything. SIGTERM (systemctl
+    stop) and SIGINT (Ctrl+C) end it cleanly; it comes back on its folder, its lock gone
+    with the program, and never signs twice."""
+    async def scenario():
+        genesis, vkeys, _ = make_genesis(4, PARAMS)
+        nodes = await launch_watched(genesis, vkeys[:3])
+        rusts = []
+        folder, key = os.path.join(str(tmp_path), "rust"), os.path.join(str(tmp_path), "rust-cle.json")
+
+        def in_certificates():
+            return sum(vkeys[3].address in {v.validator for v in c.votes} for _, c in certificates(nodes[0]))
+        try:
+            rust = await start_rust(noeud, tmp_path, genesis, vkeys[3], nodes, duration=0)
+            rusts.append(rust)
+            await rust.until("vote actif")
+            await wait_until(lambda: in_certificates() >= 5)
+            # the same folder, the same key: refused before the node key, the signing file, a peer
+            peer = f"127.0.0.1:{nodes[0].p2p.port}@{nodes[0].node_id.hex()}"
+            said = refuses(noeud, tmp_path, genesis, "--pair", peer, "--cle", key, "--dossier", folder,
+                           "--duree", 5)
+            assert "est déjà tenu par un autre nœud en marche" in said and "Rien n'a été signé" in said, said
+            assert "noeud " not in said and "vote actif" not in said, said
+            assert rust.proc.returncode is None                    # the first one goes on
+            # with no time limit it is still there; SIGTERM: it finishes the step, says where it stops
+            rust.proc.send_signal(signal.SIGTERM)
+            assert await rust.end(timeout=20) == 0, "\n".join(rust.lines[-30:])
+            assert rust.said("arrêt demandé : le nœud s'arrête proprement") and rust.said("RÉUSSI")
+            assert rust.value("vote_actif") == "oui" and int(rust.value("finals").split()[0]) >= 5
+            # back on the same folder: the lock went with the program
+            before = in_certificates()
+            again = await start_rust(noeud, tmp_path, genesis, vkeys[3], nodes, duration=0)
+            rusts.append(again)
+            await again.until("vote actif")
+            await wait_until(lambda: in_certificates() >= before + 5)
+            again.proc.send_signal(signal.SIGINT)
+            assert await again.end(timeout=20) == 0 and again.said("arrêt demandé : le nœud s'arrête proprement")
+            # killed, the lock goes too: nothing is left behind for the next start
+            third = await start_rust(noeud, tmp_path, genesis, vkeys[3], nodes, duration=0)
+            rusts.append(third)
+            await third.until("vote actif")
+            await third.kill()
+            fourth = await start_rust(noeud, tmp_path, genesis, vkeys[3], nodes, duration=0)
+            rusts.append(fourth)
+            await fourth.until("vote actif")
+            never_signed_twice(nodes, vkeys[3])
+        finally:
+            await stop_all(nodes, *rusts)
+
+    asyncio.run(scenario())

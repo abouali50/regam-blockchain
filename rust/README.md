@@ -18,7 +18,7 @@ mêmes octets et les mêmes empreintes ; aucune règle de la chaîne ne change p
 | 5a | Le réseau : transport chiffré hybride, messages pair à pair, un nœud qui observe (`regam-noeud`) | mêmes octets que Python pour le transport ; poignée de main en direct dans les deux sens ; un nœud Rust suit un réseau de nœuds Python, bloc après bloc ; **le nœud Rust a suivi le mainnet en direct** (13 décembre 2026) | **fait** |
 | 5b | La file des transactions (`regam-core/src/mempool.rs`) et l'API du nœud (`regam-noeud`) | tout ce qui est présenté à la file d'un nœud Python, rejoué par Rust : mêmes acceptations, mêmes refus mot pour mot, même ordre de sortie ; mêmes réponses de l'API qu'un nœud Python, octet pour octet | **fait** ; les deux API comparées sur le testnet de Paris et sur le mainnet (13 décembre 2026) |
 | 5c | Le consensus : proposer et voter. Premier temps : ce que répond un validateur (`regam-core/src/validator.rs`). Deuxième temps : les tours et leurs délais (`regam-core/src/driver.rs`), puis le nœud qui vote (`regam-noeud/src/service.rs`) | tout ce qu'on demande à un validateur Python, rejoué par Rust avec la même clé : mêmes votes, mêmes blocs proposés octet pour octet, même état, mêmes fichiers de signature ; tout ce qui arrive au pilote des tours d'un nœud Python, rejoué par Rust aux mêmes instants : mêmes votes et propositions émis, mêmes délais armés, même état ; un validateur Rust et des validateurs Python en direct sur un réseau local : blocs proposés par Rust rendus finals par Python, votes de Rust dans les certificats, arrêt brutal et retour sans double vote | premier temps **fait** ; deuxième temps **fait** : les tours dans la bibliothèque, puis un nœud Rust qui vote avec des validateurs Python **sur un réseau local seulement** ; troisième temps, le testnet : **fait**. Écrit et répété sur une machine (`deploy/valider-rust-testnet.sh`), puis essayé sur le testnet du serveur de Paris le 15 décembre 2026 : trois heures au comité, 1 132 blocs proposés et rendus finals par les validateurs Python, aucun double vote. Le mainnet n'a pas été touché |
-| 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | commencée : la mesure est écrite, le second essai sur le testnet est fait (15 décembre 2026) et le retard du vote est expliqué (plus bas) ; deux corrections sont écrites (une signature n'est plus vérifiée deux fois ; l'état n'est plus copié en entier à chaque bloc). Restent : un troisième essai sur le testnet, puis le validateur installé comme un service |
+| 6 | Le validateur | testnet d'abord, puis un seul validateur du mainnet | commencée : la mesure est écrite, le second essai sur le testnet est fait (15 décembre 2026) et le retard du vote est expliqué (plus bas) ; deux corrections sont écrites (une signature n'est plus vérifiée deux fois ; l'état n'est plus copié en entier à chaque bloc) ; le troisième essai est fait (16 décembre 2026) : sa voix est dans 63 % des certificats, contre 38 % ; le validateur comme service est écrit (`deploy/valider-rust-testnet.sh service`). Restent : le service installé sur le testnet de Paris et observé, puis, sur décision et avec un plan écrit, un seul validateur du mainnet |
 
 L'étape 4c est prouvée sur tout le mainnet. Aucun nœud Rust ne vote pour autant : celui de
 l'étape 5a observe, il n'a ni clé de validateur ni portefeuille. Le vote n'arrive qu'à
@@ -1553,3 +1553,116 @@ bascule vers le minage version 2 exigeait que l'engagement du nœud Rust soit da
 certificat de deux blocs précis. Quand il arrive quatrième sur quatre, il est porté par le
 bloc suivant, ce que l'essai accepte maintenant. Il avait échoué une fois sur quatre
 lancements pour cette seule raison.
+
+## Étape 6, quatrième partie : le troisième essai sur le serveur de Paris, 16 décembre 2026
+
+Le testnet RSVM recréé le matin avec le code de `main` (numéro 613445444, quatre
+validateurs Python, blocs de 2 secondes), une clé d'essai neuve (`/var/lib/regam-rsvm-rust3`),
+la mesure allumée. Le nœud Rust porte les deux corrections des deuxième et troisième parties.
+Le mainnet, sur le même serveur, n'a pas été touché.
+
+- 14 h 43 : lancement ; le nœud relit la chaîne et vote à partir du bloc 537.
+- Bloc 1 801, vers 15 h 25 : il entre au comité avec 10 voix sur 50.
+- 16 h 36, bloc 3 812, époque 2 : depuis le bloc 536, **391 blocs proposés par lui et rendus
+  finals par les validateurs Python** ; tickets de minage des époques 0, 1 et 2 ; aucune
+  preuve de double vote ; dépôt entier ; 44 réponses de l'API comparées au bloc 3 812, les
+  mêmes pour le nœud Python et le nœud Rust.
+- Sa voix est dans **1 275 certificats** sur les 2 011 blocs où il avait ses deux votes,
+  **soit 63 %**. Premier essai : un tiers ; deuxième : 38 %.
+
+Ce que dit la mesure, comparée au deuxième essai (la moitié du temps en moins de, en ms) :
+
+| | 15 décembre | 16 décembre |
+| --- | --- | --- |
+| Depuis la proposition : son vote, son engagement, le bloc final | 11,33 ; 30,96 ; 36,59 | 10,77 ; 30,78 ; 35,65 |
+| Arrivée des votes des quatre autres, depuis la proposition | 6,59 ; 8,16 ; 9,79 ; 12,15 | 7,09 ; 9,01 ; 10,97 ; 13,58 |
+| De la proposition à son vote : attente avant la boucle, **calcul**, disque | 0,13 ; **4,07** ; 6,49 | 0,16 ; **3,00** ; 6,69 |
+| Du dernier vote attendu à son engagement : attente, **calcul**, disque | 0,00 ; **5,27** ; 12,32 | 0,06 ; **3,29** ; 13,37 |
+| Après ce dernier vote, son engagement part | 18,29 plus tard | 17,69 plus tard |
+| Après ce dernier vote, les engagements des autres arrivent | 12,72 ; 14,73 ; 16,71 plus tard | 14,63 ; 17,12 ; 19,55 plus tard |
+| Écriture sur le disque avant le vote : la moitié du temps, neuf fois sur dix | 6,71 ; 14,14 | 6,92 ; 14,54 |
+| Écriture sur le disque avant l'engagement : la moitié du temps, neuf fois sur dix | 12,32 ; 24,44 | 13,37 ; 28,70 |
+| Attente entre le fil qui écoute et la boucle, en moyenne | 7,88 | 5,50 |
+| Attente entre la boucle et le fil qui envoie, en moyenne | 0,70 | 0,73 |
+
+### Ce que cela dit
+
+- **Les deux corrections se voient sur le serveur** : le calcul avant le vote baisse de
+  1,07 ms, celui avant l'engagement de 1,98 ms.
+- **Son engagement n'arrive plus le dernier** : il part 17,69 ms après le dernier vote
+  attendu, avant le troisième engagement Python (19,55 ms). Un validateur Python garde les
+  quatre premiers engagements : celui du nœud Rust en est presque deux fois sur trois.
+- **Une partie du gain n'est pas de lui** : ce jour-là, les engagements des validateurs
+  Python arrivent environ 2 ms plus tard qu'au deuxième essai. La cause n'est pas connue.
+- **Le disque est maintenant presque toute la différence** : 6,7 ms avant le vote, 13,4 ms
+  avant l'engagement, la moitié du temps. Ce sont les fichiers qui empêchent le double
+  vote ; les changer se décide à part, avec un plan écrit (deuxième partie).
+- **Sans conséquence pour la chaîne**, comme aux essais précédents : un engagement arrivé
+  après les quatre premiers est porté par le bloc suivant.
+
+## Étape 6, cinquième partie : le validateur Rust comme service
+
+Le nœud des essais s'arrête de lui-même au bout de `REGAM_DUREE` secondes et ne repart pas
+après une panne ou un redémarrage du serveur. Un validateur doit tourner sans fin et
+repartir seul, comme les validateurs Python (`rsvm-node@N`, `regam-validator`).
+
+### Ce qui est écrit
+
+**Le nœud (`regam-noeud/src/main.rs`)** :
+
+- `--duree 0` : pas de fin à lui ; il s'arrête quand on le lui demande.
+- **SIGTERM** (`systemctl stop`, `kill`) et **SIGINT** (Ctrl+C) : il finit l'étape en
+  cours, raccroche, écrit `arrêt demandé : le nœud s'arrête proprement`, puis où il
+  s'arrête, comme à la fin d'un essai. Coupé net, il ne signe rien deux fois non plus : ce
+  qu'il signe est sur le disque avant de partir.
+- **Un seul nœud par dossier.** Ce qu'un validateur a signé est dans son dossier : deux
+  programmes avec la même clé, chacun lisant le fichier puis allant son chemin, pourraient
+  voter deux fois. Le nœud prend un verrou sur `<dossier>/noeud.lock` avant de lire quoi
+  que ce soit, et le garde tant qu'il tourne. Un second nœud sur le même dossier refuse de
+  démarrer, sans avoir rien lu ni signé. Le système rend le verrou à la fin du programme,
+  même tué : il ne reste jamais derrière lui. Jusqu'ici, seul le fichier `pid` du script
+  empêchait deux lancements ; avec un service, systemd lance aussi.
+
+**Le service (`deploy/rsvm-rust.service`)**, écrit par le script, jamais à la main : le
+compte `regam`, jamais root ; écriture dans son dossier seulement, rien d'autre ; relancé
+5 secondes après une panne ; démarré avec le serveur, après les validateurs Python ;
+un cœur au plus, pour que le calcul du ticket de minage ne retarde pas ses votes, et
+1 Go de mémoire. Son journal est celui de systemd : `journalctl -u rsvm-rust`.
+
+**Le script (`deploy/valider-rust-testnet.sh service`)** : prépare ce qui manque
+(compilation, clé, dépôt), comme pour un essai ; arrête l'essai lancé à la main sur le même
+dossier, s'il tourne, pour que le service prenne le relais avec la même clé ; copie le
+programme compilé à part (`/opt/regam-rust/regam-noeud-service`), remplacé d'un seul coup,
+jamais réécrit sous un programme qui tourne ; écrit le service, le démarre, attend qu'il
+vote. Relancée après `git pull`, la même commande met le service à jour : le nœud
+s'arrête proprement, puis repart sur le nouveau code. Un seul service par serveur :
+un second dossier est refusé tant que le premier a le sien. `etat` dit s'il tourne comme
+service et combien de fois systemd l'a relancé après une panne ; `arreter` l'arrête et le
+retire ; `lancer` refuse un dossier qui a un service installé, même arrêté.
+
+### Ce qui le prouve
+
+- `tests/test_rust_validateur.py`, sur un réseau local avec trois validateurs Python : le
+  nœud lancé avec `--duree 0` vote ; un second nœud sur le même dossier est refusé avant
+  d'avoir rien lu, le premier continue ; SIGTERM, puis SIGINT : arrêt propre, code 0 ;
+  relancé, puis tué, puis relancé : il revote chaque fois ; aucun double vote. Sans le
+  verrou, l'essai échoue : le second nœud démarre avec la même clé (vérifié en le retirant
+  à la main).
+- `tests/test_rust_testnet.py`, le script entier sur une machine, avec à la place de
+  systemd un petit programme qui lit le fichier du service, lance sa ligne `ExecStart` et
+  envoie SIGTERM à l'arrêt : le service s'installe, siège, propose et vote ; `lancer` ne
+  lance rien à côté ; un second `service` l'arrête proprement et le relance ; tué puis
+  relancé, il revote sans double vote ; un second dossier est refusé ; `arreter` le
+  retire ; le dépôt revient comme après un essai. `systemd-analyze verify` ne trouve rien
+  à redire au fichier du service.
+
+### Ce que cette partie ne dit pas
+
+- **Rien n'est installé sur le serveur.** La suite : sur le testnet de Paris, une
+  commande, puis le laisser tourner un jour ou deux et lire `etat`.
+- **Le mainnet n'est pas concerné.** Le nœud Rust refuse toujours le numéro d'un réseau
+  réel et tout pair hors de la machine. Un validateur Rust sur le mainnet demandera un
+  plan écrit, une relecture et une décision à part.
+- **Le nœud Python n'a pas ce verrou** : deux `regam node` sur un même dossier ne sont
+  arrêtés que par systemd, qui ne lance qu'un service par dossier. À étudier à part.
+- **L'écriture sur le disque n'est pas changée** (quatrième partie).

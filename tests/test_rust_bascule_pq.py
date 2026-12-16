@@ -104,8 +104,8 @@ def test_a_rust_validator_of_this_version_sits_among_python_validators_of_the_ve
     # each Python node of the version before is a peer without proof for it, said once
     assert "cle_pq " in said() and "mode learn" in said()
     assert said().count("sans preuve post-quantique") == len(four) and "refusé" not in said()
-    assert sorted(os.listdir(folder)) == ["journal.txt", "node_key.json", "node_pq_key.json", "sign_state.json",
-                                          "sign_state.json.block"]
+    assert sorted(os.listdir(folder)) == ["journal.txt", "node_key.json", "node_pq_key.json", "noeud.lock",
+                                          "sign_state.json", "sign_state.json.block"]
     assert pqauth.read_small(os.path.join(folder, "pq_pins.json")) is None       # nothing to remember
     # no node of the version before counted a fault against it
     assert {i: net.against_a_peer(i) for i in four} == {i: [] for i in four}

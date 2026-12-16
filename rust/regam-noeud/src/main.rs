@@ -31,7 +31,9 @@
 //!   --cle <fichier>           la clé du validateur (le fichier d'un nœud Python) ; sans elle
 //!                             le nœud suit sans jamais signer
 //!   --dossier <dossier>       où sont gardés ce que le validateur a signé (sign_state.json,
-//!                             écrit avant que le vote ne parte) et la clé de nœud ; exigé avec --cle
+//!                             écrit avant que le vote ne parte) et la clé de nœud ; exigé avec --cle.
+//!                             Un seul nœud par dossier : un second, lancé sur le même dossier
+//!                             (donc la même clé), refuse de démarrer avant d'avoir rien lu
 //!   --ecoute <hôte:port>      accepter aussi les connexions (port 0 : un port libre)
 //!   --delais <a,b,c,d,e>      en secondes : pause entre deux blocs, attente d'une proposition,
 //!                             des votes, des engagements, période des échos ; sans cela,
@@ -43,7 +45,9 @@
 //!                             les siens, le temps passé sur le disque, les attentes entre
 //!                             ses fils (étape 6 ; lu par deploy/lire-mesure-rust.py). Ne
 //!                             change rien à ce que fait le nœud
-//!   --duree <secondes>        s'arrêter après cette durée (défaut : 60)
+//!   --duree <secondes>        s'arrêter après cette durée (défaut : 60 ; 0 : sans limite, comme
+//!                             un service). Arrêté par SIGTERM (systemctl stop) ou Ctrl+C, il
+//!                             finit l'étape en cours et dit où il s'arrête
 //!   --pq <mode>               preuve post-quantique de l'identité des pairs (pqauth.rs) : ce que
 //!                             fait le nœud d'un pair qui n'en montre pas. learn (défaut) : accepté ;
 //!                             pinned : refusé s'il en a déjà montré une ; required : refusé ;
@@ -194,6 +198,61 @@ fn read_key(path: &str) -> Result<[u8; 32], String> {
     unhex32(seed).map_err(|_| format!("fichier de clé {path} : clé illisible"))
 }
 
+/// One node per folder. What a validator has signed lives in its folder (sign_state.json):
+/// two programs signing with the same key, each reading the file then going its own way,
+/// could vote twice for one step. An advisory lock on <dossier>/noeud.lock, taken before
+/// anything else is read and held as long as the program runs; the system releases it
+/// when the program ends, however it ends (a kill included), so it is never left behind.
+fn hold_folder(folder: &str) -> Result<std::fs::File, String> {
+    let name = format!("{folder}/noeud.lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(&name).map_err(|e| format!("{name} : {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: flock on a descriptor this function owns; the lock lives as long as the file.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(format!(
+                "le dossier {folder} est déjà tenu par un autre nœud en marche : une clé, un seul programme à la fois. Rien n'a été signé"
+            ));
+        }
+    }
+    Ok(file)
+}
+
+/// Set by SIGTERM (`systemctl stop`, `kill`) and SIGINT (Ctrl+C).
+static STOP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_stop_signal(_: libc::c_int) {
+    STOP_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A node asked to stop finishes the step under way, hangs up on its peers and says where
+/// it stopped, instead of being cut short. (Cut short it signs nothing twice either: what
+/// it signs is on the disk before it leaves.)
+fn catch_stop_signals() -> Result<(), String> {
+    for sig in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: the handler only stores into an atomic, which a signal handler may do.
+        let done = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_stop_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(sig, &action, std::ptr::null_mut())
+        };
+        if done != 0 {
+            return Err(format!("signal {sig} : {}", std::io::Error::last_os_error()));
+        }
+    }
+    Ok(())
+}
+
 /// The node key kept in the folder of the node, made at the first start
 /// (the file of a Python node: node_key.json, readable by its owner only).
 fn node_key(folder: &str) -> Result<x25519_dalek::StaticSecret, String> {
@@ -285,11 +344,16 @@ fn valide(args: &[String]) -> Result<(), String> {
         (Some(_), None) => return Err("--cle exige --dossier : ce que le validateur signe est écrit sur disque avant de partir".into()),
         (None, _) => None,
     };
-    let node_key = match &folder {
+    // held until this function returns: before the node key, the signing file, anything
+    let _folder_lock = match &folder {
         Some(folder) => {
             std::fs::create_dir_all(folder).map_err(|e| format!("{folder} : {e}"))?;
-            node_key(folder)?
+            Some(hold_folder(folder)?)
         }
+        None => None,
+    };
+    let node_key = match &folder {
+        Some(folder) => node_key(folder)?,
         None => regam_noeud::noise::generate_key(),
     };
     println!("noeud {}", hex(&regam_noeud::noise::public_bytes(&node_key)));
@@ -348,14 +412,22 @@ fn valide(args: &[String]) -> Result<(), String> {
         println!("api {} ({})", listener.local_addr().map_err(|e| e.to_string())?, if accept_tx { "lecture et transactions" } else { "lecture seule" });
         regam_noeud::api::serve(listener, node.ledger.clone());
     }
+    catch_stop_signals()?;
     let _ = std::io::stdout().flush();
     let started = Instant::now();
     let mut failure = None;
-    while started.elapsed() < Duration::from_secs(duration) && want.is_none_or(|n| node.counts.finals < n) {
+    // --duree 0: no end of its own, as a service; it stops when it is asked to
+    while (duration == 0 || started.elapsed() < Duration::from_secs(duration))
+        && want.is_none_or(|n| node.counts.finals < n)
+        && !STOP_ASKED.load(std::sync::atomic::Ordering::Relaxed)
+    {
         if let Err(e) = node.step(Duration::from_millis(200)) {
             failure = Some(e);
             break;
         }
+    }
+    if STOP_ASKED.load(std::sync::atomic::Ordering::Relaxed) {
+        println!("arrêt demandé : le nœud s'arrête proprement");
     }
     node.stop();
     let ledger = node.ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
