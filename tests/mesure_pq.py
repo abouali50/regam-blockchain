@@ -138,10 +138,10 @@ KINDS = {"preuve": "inconnus qui prouvent une clé", "sans": "inconnus sans preu
          "fausse": "preuves fausses", "inachevee": "poignées de main jamais finies"}
 
 
-async def one_handshake(port, prologue, kind):
+async def one_handshake(port, prologue, kind, host="127.0.0.1"):
     """One caller nobody knows: a new node key, a new ML-DSA key. Returns what happened."""
     try:
-        reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 5)
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 5)
     except (OSError, asyncio.TimeoutError):
         return "pas de connexion"
     peer, key = Peer(reader, writer, True), noise.generate_key()
@@ -180,13 +180,14 @@ async def one_handshake(port, prologue, kind):
         writer.close()
 
 
-async def rain(port, prologue, kind, seconds, per_second):
-    """Callers at `per_second` for `seconds`. Returns what happened to each."""
+async def rain(port, prologue, kind, seconds, per_second, host="127.0.0.1"):
+    """Callers at `per_second` for `seconds`, to the node at `host`:`port` (another server
+    in the multi-site trial, deploy/essai_multisite.py). Returns what happened to each."""
     tasks, begun, sent = [], time.monotonic(), 0
     while time.monotonic() - begun < seconds:
         due = int((time.monotonic() - begun) * per_second) + 1
         while sent < due:
-            tasks.append(asyncio.ensure_future(one_handshake(port, prologue, kind)))
+            tasks.append(asyncio.ensure_future(one_handshake(port, prologue, kind, host)))
             sent += 1
         await asyncio.sleep(0.005)
     done = await asyncio.gather(*tasks)

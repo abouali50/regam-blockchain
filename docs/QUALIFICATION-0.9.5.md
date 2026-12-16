@@ -386,9 +386,14 @@ remplacer ce qui n'est pas un fichier.
 
 ## 8. Avant toute installation
 
-1. Une seconde relecture indépendante de cette branche.
-2. Un essai sur le testnet, entre des serveurs éloignés : mise à jour un par un, fiches,
-   `pinned`, retour arrière, rotation.
+1. Une seconde relecture indépendante de cette branche. *Faite le 16 décembre 2026 :
+   oui sous conditions pour un essai sur un réseau d'essai isolé entre plusieurs sites ;
+   non pour le mainnet, en `learn` comme en `pinned`, tant que les points suivants ne
+   sont pas démontrés.*
+2. Un essai sur un réseau d'essai, entre des serveurs éloignés : mise à jour un par un,
+   fiches, `pinned`, retour arrière, rotation, restauration. *Le plan, les commandes, les
+   seuils et ce qui arrête l'essai : [ESSAI-MULTISITE.md](ESSAI-MULTISITE.md). Pas encore
+   lancé.*
 3. Le rejeu d'une copie du mainnet.
 4. La sauvegarde de `node_pq_key.json` prévue dans la procédure de chaque validateur.
 5. Sur le mainnet : rester en `learn` tant que les vingt associations ne sont pas
