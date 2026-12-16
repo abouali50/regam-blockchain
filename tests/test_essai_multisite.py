@@ -87,7 +87,10 @@ def test_the_whole_trial_on_five_servers_of_one_machine(trial):
     assert "1 différente(s) comme attendu" in said
     assert "refusé : il prouve une autre clé post-quantique" in said and "refusé : il ne prouve plus" in said
     # the mainnet stand-ins, read and compared at each phase
-    assert said.count("même chaîne officielle sur les cinq serveurs, même bloc à la hauteur commune") == 7
+    assert said.count("même chaîne officielle sur les cinq serveurs, même bloc à la hauteur commune") == 8
+    # after the clean-up, the five read again at the same moment (version 5)
+    assert said.count("après le nettoyage, le validateur du mainnet suit sa chaîne") == 5
+    assert "ALERTE MAINNET" not in said
     # the measures: complete, on each server, once each, 32 blocks counted for a window of 32
     for name in ("reference-1", "reference-2", "apres-mise-a-jour-learn", "pinned"):
         for n in range(1, 6):

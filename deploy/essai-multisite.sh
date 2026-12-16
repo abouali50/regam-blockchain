@@ -150,7 +150,8 @@ arret() {
   printf 'Tout ce qui est de cette tentative est enleve des serveurs.\n' >&2
   PHASE=nettoyage
   if nettoyer_partout; then rm -f "$DOSSIER/courante"
-  else printf 'AU MOINS UN SERVEUR N EST PAS REVENU A SON ETAT D AVANT L ESSAI : voir ci-dessus, puis : bash essai-multisite.sh nettoyer %s\n' "$TENTATIVE" >&2; fi
+  else printf 'AU MOINS UN SERVEUR N EST PAS REVENU A SON ETAT D AVANT L ESSAI, OU SON MAINNET EST EN ALERTE : voir ci-dessus, puis : bash essai-multisite.sh nettoyer %s\n' "$TENTATIVE" >&2; fi
+  mainnet_final || true
   local code=0
   faire_rapport || code=$?
   [ "$code" != 0 ] || code=1
@@ -355,8 +356,8 @@ installer() {
   [ "$(printf '%s\n' "${IDENTITES[@]}" | sort -u | wc -l | tr -d ' ')" = "$SERVEURS" ] \
     || { echo "ARRET : deux lignes de $LISTE designent la meme machine. Rien n'a ete installe." >&2; exit 1; }
   pilote="$(empreinte "$0")"
-  printf 'RESULTAT {"debut": {"tentative": "%s", "pilote": "%s", "outil": "%s", "avant": "%s", "apres": "%s", "serveurs": [%s]}, "serveur": "ordinateur", "tentative": "%s", "phase": "%s", "quand": %s}\n' \
-    "$TENTATIVE" "$pilote" "$OUTIL" "$AVANT" "$APRES" "${serveurs#,}" "$TENTATIVE" "$PHASE" "$(date +%s)" >> "$JOURNAL"
+  printf 'RESULTAT {"debut": {"tentative": "%s", "pilote": "%s", "outil": "%s", "avant": "%s", "apres": "%s", "blocs": %s, "tenir": %s, "epoque": %s, "serveurs": [%s]}, "serveur": "ordinateur", "tentative": "%s", "phase": "%s", "quand": %s}\n' \
+    "$TENTATIVE" "$pilote" "$OUTIL" "$AVANT" "$APRES" "$BLOCS" "$TENIR" "$EPOQUE" "${serveurs#,}" "$TENTATIVE" "$PHASE" "$(date +%s)" >> "$JOURNAL"
   { echo "TENTATIVE=$TENTATIVE"; echo "OUTIL=$OUTIL"; echo "AVANT=$AVANT"; echo "APRES=$APRES"
     for i in $INDICES; do echo "IDENTITE_$i=${IDENTITES[$i]}"; done; } > "$ICI/versions.txt"
   printf '%s' "$TENTATIVE" > "$DOSSIER/courante"
@@ -556,11 +557,45 @@ phase_6() {
   etape "Essai termine"
 }
 
+# nettoyer_partout: removes the trial from the five servers; on each, the tool then reads its
+# mainnet validator again (service, role, network, genesis, peers, progress). Any anomaly fails
+# and is shown as an alert; the verdict also compares the five readings with each other.
 nettoyer_partout() {
   local i rate=0
+  : > "$TMP/nettoyage.txt"
   for i in $INDICES; do
-    sur_outil "$i" nettoyer 2>&1 | tee -a "$JOURNAL" | grep -v '^RESULTAT ' || rate=1
+    sur_outil "$i" nettoyer 2>&1 | tee -a "$JOURNAL" "$TMP/nettoyage.txt" | grep -v '^RESULTAT ' || rate=1
   done
+  if grep -q 'ALERTE MAINNET' "$TMP/nettoyage.txt"; then
+    printf '\n!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n' >&2
+    printf '!!! ALERTE MAINNET : apres le nettoyage, au moins un validateur du mainnet n est pas\n' >&2
+    printf '!!! ce qu il doit etre (voir les lignes ALERTE MAINNET ci-dessus). A regarder TOUT DE SUITE.\n' >&2
+    printf '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n\n' >&2
+    rate=1
+  fi
+  return $rate
+}
+# mainnet_final: after the clean-up, the five mainnet validators read again at the same
+# moment (tool of this attempt, sent with the command: nothing of the trial is left there),
+# then compared with each other. Any anomaly: a loud alert and a failure.
+mainnet_final() {
+  local i pids="" rate=0 fichier
+  PHASE=final
+  for i in $INDICES; do sur_outil "$i" controle-mainnet > "$TMP/final.$i" 2>&1 & pids="$pids $!"; done
+  for i in $pids; do wait "$i" || rate=1; done
+  : > "$TMP/finals"
+  for i in $INDICES; do tee -a "$JOURNAL" < "$TMP/final.$i" | grep -v '^RESULTAT ' || true; cat "$TMP/final.$i" >> "$TMP/finals"; done
+  fichier="/tmp/regam-essai-mainnet-$TENTATIVE.txt"
+  if $SSH "${CIBLES[0]}" "env ESSAI_NOM=${NOMS[0]} sh -c 'umask 077; cat > $fichier'" < "$TMP/finals"; then
+    sur_outil 0 comparer-mainnet --fichier "$fichier" 2>&1 | tee -a "$JOURNAL" | grep -v '^RESULTAT ' || rate=1
+    $SSH "${CIBLES[0]}" "env ESSAI_NOM=${NOMS[0]} rm -f $fichier" < /dev/null || true
+  else rate=1; fi
+  if [ "$rate" != 0 ]; then
+    printf '\n!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n' >&2
+    printf '!!! ALERTE MAINNET : apres le nettoyage, les cinq validateurs du mainnet ne sont pas tous\n' >&2
+    printf '!!! ce qu ils doivent etre, ou pas d accord entre eux. A regarder TOUT DE SUITE.\n' >&2
+    printf '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n\n' >&2
+  fi
   return $rate
 }
 # faire_rapport: the verdict of the LAST attempt, from its transcription; exit code 0/1/2
@@ -612,7 +647,9 @@ cmd_essai() {
   PHASE=nettoyage
   etape "Nettoyage des cinq serveurs"
   if nettoyer_partout; then rm -f "$DOSSIER/courante"
-  else dire "AU MOINS UN SERVEUR N'EST PAS REVENU A SON ETAT D'AVANT L'ESSAI : voir ci-dessus"; fi
+  else dire "AU MOINS UN SERVEUR N'EST PAS REVENU A SON ETAT D'AVANT L'ESSAI, OU SON MAINNET EST EN ALERTE : voir ci-dessus"; fi
+  etape "Controle final des cinq validateurs du mainnet"
+  mainnet_final || true
   code=0; faire_rapport || code=$?
   exit "$code"
 }
@@ -638,9 +675,9 @@ cmd_nettoyer() {
   fi
   ouvrir "$t"
   PHASE=nettoyage
-  if nettoyer_partout; then
+  if nettoyer_partout && mainnet_final; then
     [ "$(cat "$DOSSIER/courante" 2>/dev/null)" != "$t" ] || rm -f "$DOSSIER/courante"
-    echo; echo "La tentative $t est enlevee des $SERVEURS serveurs ; chacun est revenu a son etat d'avant l'essai."
+    echo; echo "La tentative $t est enlevee des $SERVEURS serveurs ; chacun est revenu a son etat d'avant l'essai et son validateur du mainnet a ete reverifie."
   else
     echo; echo "Au moins un serveur n'a pas pu etre nettoye : voir ci-dessus." >&2; exit 1
   fi

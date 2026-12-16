@@ -17,7 +17,9 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "deploy", "essai-multisite.sh")
-TOOL = os.path.join(ROOT, "deploy", "essai_multisite.py")
+# Another file of the tool may be put to the test (to reproduce a defect of an earlier
+# version): REGAM_ESSAI_OUTIL_A_TESTER=<path>.
+TOOL = os.environ.get("REGAM_ESSAI_OUTIL_A_TESTER") or os.path.join(ROOT, "deploy", "essai_multisite.py")
 FAUX_SSH = os.path.join(ROOT, "tests", "faux_ssh.sh")
 BEFORE = "997a32de344e14ed701914c670e5596ed49a40ee"
 NAMES = [f"srv{n}" for n in range(1, 6)]
@@ -161,6 +163,7 @@ def complete_attempt(tool, tentative="t2", names=NAMES):
     lines, clock = [], [1000.0]
     machine = {n: f"id{i}" for i, n in enumerate(names)}
     start = {"tentative": tentative, "pilote": "p" * 64, "outil": "a" * 40, "avant": "b" * 40, "apres": "a" * 40,
+             "blocs": 160, "tenir": 20, "epoque": 150,
              "serveurs": [{"nom": n, "adresse": f"10.0.0.{i + 1}:28600", "identite": machine[n]} for i, n in enumerate(names)]}
 
     def r(phase, serveur, **fields):
@@ -180,18 +183,21 @@ def complete_attempt(tool, tentative="t2", names=NAMES):
             if name.startswith("retour"):
                 r(phase, server, arret={"brutal": False, "debut": clock[0] + 1, "fin": clock[0] + 1.5})
                 clock[0] += 10
-                r(phase, server, attente={"nom": name, "secondes": 11.0, "chronometre": True, "limite": 240})
+                r(phase, server, attente={"nom": name, "secondes": 11.0, "pairs": 4, "attendus": 4, "chronometre": True,
+                                          "limite": 240})
             else:
-                r(phase, server, attente={"nom": name, "secondes": 5.0, "chronometre": False})
+                r(phase, server, attente={"nom": name, "secondes": 5.0, "pairs": 3, "attendus": 3, "chronometre": False})
         elif kind == "mesure":
-            r(phase, server, mesure={"nom": name, "blocs": 160, "blocs_comptes": 160, "complete": True,
-                                     "arrivee_p95_ms": 2100, "tours_manques": 0, "memoire_max_mo": 180.0})
+            r(phase, server, mesure={"nom": name, "de": 1000, "a": 1160, "blocs": 160, "blocs_comptes": 160, "attentes": 160,
+                                     "complete": True, "hauteurs_ambigues": 0, "hauteurs_manquantes": 0,
+                                     "arrivee_mediane_ms": 2000, "arrivee_p95_ms": 2100, "tours_manques": 0,
+                                     "memoire_max_mo": 180.0})
         elif kind == "associations":
             same = 3 if name == "rotation-avant" else 4
             r(phase, server, associations={"nom": name, "ok": True, "identiques": same, "garanties": same,
                                            "differentes": 4 - same, "erreurs": []})
         elif kind == "isolement":
-            r(phase, server, isolement={"nom": name, "tenu": True})
+            r(phase, server, isolement={"nom": name, "tenu": True, "secondes": 20, "releves": 60})
         elif kind == "journal":
             r(phase, server, journal={"motif": name, "vu": True})
         elif kind == "mode":
@@ -213,9 +219,12 @@ def complete_attempt(tool, tentative="t2", names=NAMES):
         elif kind == "restauration":
             r(phase, server, restauration={"sans_cle_pq": phase == "4c", "signe_jusqu_a": 500})
         elif kind == "reprise":
-            r(phase, server, reprise={"hauteur": 600, "signe_jusqu_a": 500, "bloc_commun": 598})
+            r(phase, server, reprise={"hauteur": 600, "signe_jusqu_a": 500, "bloc_commun": 598, "blocs_sans_sa_signature": 100})
         elif kind == "nettoye":
-            r(phase, server, nettoye={"enleve": [], "reste": [], "etat_initial": True, "alarmes": []})
+            r(phase, server, nettoye={"enleve": [], "reste": [], "etat_initial": True, "alarmes": [],
+                                      "mainnet": {"present": True, "ok": True, "defauts": [], "service": True, "siege": True,
+                                                  "numero": 7342, "genese": tool.MAINNET_GENESE, "hauteur": 2000,
+                                                  "recents": {"1999": "h1999", "2000": "h2000"}}})
         else:
             raise AssertionError(f"preuve inconnue du banc : {kind}")
     k = names[4]

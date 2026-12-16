@@ -11,8 +11,22 @@ démontrés. Ce document est le plan de cet essai. Il est écrit **avant** l'ess
 relu avant tout lancement : ce qui est mesuré, ce qui est attendu, ce qui arrête tout.
 
 **État.** Rien n'a été lancé sur un serveur. Le lancement sur les cinq serveurs attend une
-nouvelle relecture indépendante de cette version 4. L'essai ne se lance qu'à la main, par
+nouvelle relecture indépendante de cette version 5. L'essai ne se lance qu'à la main, par
 l'opérateur, depuis son ordinateur.
+
+## 0 bis. Version 5 du plan (16 décembre 2026)
+
+La relecture de la version 4 (ChatGPT Codex, commit `fc47738da15a`) a refusé le lancement
+pour trois défauts. Chacun a d'abord été **reproduit sur la version 4** : les essais de
+`tests/test_essai_multisite_v5.py`, lancés contre l'outil de la version 4
+(`REGAM_ESSAI_OUTIL_A_TESTER=<fichier>`), échouent dans 21 cas sur 26 ; les 5 autres sont
+des cas qui doivent réussir. Ils passent tous sur la version 5.
+
+| # | Défaut (reproduit sur la V4) | Correction | Où | Essai |
+| --- | --- | --- | --- | --- |
+| B1 | Reprise de signature : la clé était rendue quand le champ `is_validator` de `/status` ou `signers` d'un bloc manquait | Une réponse n'est une preuve que si elle est **complète et de la bonne forme** : `/status` doit donner une hauteur entière et `is_validator` booléen, et la clé n'est rendue que si `is_validator` vaut exactement `false` ; chaque bloc doit donner une empreinte et une **liste** de signataires (texte). Champ absent, illisible ou d'un autre type : la clé reste de côté | outil : `statut_complet`, `bloc_complet`, `a_reprendre_signature` | `test_b1_…` (champ absent ×4, mauvais type ×3, signataires qui ne sont pas une liste ; et le cas complet qui rend toujours la clé) |
+| B2 | Après le nettoyage, un mainnet arrêté donnait « vérifié, le serveur est revenu à son état d'avant l'essai » | Le nettoyage relit le validateur du mainnet du serveur (service, rôle, réseau, genèse, pairs, progression) et **échoue avec « ALERTE MAINNET »** s'il n'est pas ce qu'il doit être (l'essai est quand même enlevé). Puis le pilote relit **les cinq au même moment** (action `controle-mainnet`, avec l'outil de la tentative, sans rien de l'essai sur le serveur) et les compare (même chaîne officielle, hauteurs proches, même bloc) : phase `final`. Toute anomalie : grande alerte à l'écran, et le verdict ne peut pas être RÉUSSI (preuve `final` absente : INCOMPLET ; anomalie : ÉCHEC avec « ALERTE MAINNET ») | outil : `controle_mainnet_final`, `a_nettoyer`, `a_controle_mainnet`, `a_comparer_mainnet --fichier`, `plan`, `verdict` ; pilote : `nettoyer_partout`, `mainnet_final` | `test_b2_…` |
+| B3 | Le verdict croyait les résultats sur parole : mesure dite complète avec 1 bloc compté sur 160 ; reprise sans bloc de preuve et bloc commun incohérent | Le verdict **recalcule** les conditions à partir des données : nombre de blocs prévu figé au début (`blocs`, `tenir`, `epoque` dans la ligne de début) ; une mesure n'est acceptée que si fenêtre, blocs comptés, attentes et blocs prévus sont égaux, sans hauteur ambiguë ou manquante, avec des grandeurs positives et une médiane au plus égale au p95 ; une reprise exige au moins 5 blocs de preuve et un bloc commun entre la dernière hauteur signée et la hauteur atteinte ; un isolement exige la durée prévue et au moins un relevé par seconde ; une attente, autant de pairs qu'attendu ; une association hors rotation, zéro différente. Une mesure incohérente n'entre pas dans les seuils | outil : `mesure_incoherente`, `reprise_incoherente`, `verdict` ; pilote : ligne de début | `test_b3_…` (15 cas) |
 
 ## 0. Version 4 du plan (16 décembre 2026)
 
@@ -151,9 +165,13 @@ horloge déréglée ; le chargement réel du mainnet.
 Seule compte **la dernière tentative**. Le verdict dérive du plan la liste complète des
 preuves (installation, gardiens, filtrage, limites, chaque phase, chaque accord et ses
 états, chaque retour, mise à jour, réglage, mesure, association, isolement, refus écrit,
-sauvegarde, restauration, reprise, relevé du mainnet et sa cohérence, fautes, nettoyage),
+sauvegarde, restauration, reprise, relevé du mainnet et sa cohérence, fautes, nettoyage,
+relevé final des cinq validateurs du mainnet après le nettoyage),
 chacune attendue d'un serveur précis à une phase précise, venant de la machine figée pour
 ce serveur. Preuve absente : **INCOMPLET** ; violation : **ÉCHEC** ; toutes listées.
+Depuis la version 5, le verdict ne croit plus un résultat sur parole : il recalcule chaque
+condition (mesure, reprise, isolement, attente, association) à partir des données
+mesurées et contrôle leur cohérence avec les réglages figés au début.
 
 | Grandeur | Seuil |
 | --- | --- |
@@ -170,7 +188,7 @@ avec l'outil utilisé, la transcription complète et le rapport.
 
 ## 10. Quand le lancer
 
-Seulement après une nouvelle relecture indépendante de cette version 4 ; pas le vendredi
+Seulement après une nouvelle relecture indépendante de cette version 5 ; pas le vendredi
 18 décembre 2026 autour du bloc 523 801 ; pas pendant une mise à jour ; l'ordinateur allumé
 et connecté pendant toute la tentative.
 

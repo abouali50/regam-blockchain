@@ -1311,7 +1311,7 @@ def a_attendre(a):
                 took = now - clock
                 dit(f"{nom_serveur()} : {status['peers']} pair(s), hauteur {status['height']}, retour stable confirmé ; "
                     + (f"{took:.1f} s depuis le premier arrêt du nœud" if timed else f"{took:.1f} s d'attente"))
-                resultat(attente=dict(nom=a.nom, secondes=round(took, 1), pairs=status["peers"], hauteur=status["height"],
+                resultat(attente=dict(nom=a.nom, secondes=round(took, 1), pairs=status["peers"], attendus=a.pairs, hauteur=status["height"],
                                       chronometre=timed, limite=RETOUR_MAX if timed else None))
                 if timed:
                     os.remove(RELANCE)
@@ -1412,11 +1412,29 @@ def a_mainnet(a):
               "serveur vient d'être arrêté.")
 
 
+def a_controle_mainnet(a):
+    """After the clean-up, when the trial is gone: the mainnet validator of this server read
+    again, all of it, and its progress. Read only; nothing of the trial is needed here."""
+    seen, ok, wrong = mainnet_avance()
+    if seen["present"] and seen.get("hauteur"):
+        seen["recents"] = mainnet_recents(seen["hauteur"])
+    if not seen["present"]:
+        dit(f"{nom_serveur()} : pas de validateur du mainnet attendu ici (répétition sans mainnet)")
+    elif ok:
+        dit(f"{nom_serveur()} : après le nettoyage, le validateur du mainnet suit sa chaîne (hauteur {seen['hauteur']}, "
+            f"réseau {seen['numero']}, genèse officielle, validateur, avec des pairs)")
+    resultat(mainnet=dict(seen, avance=ok, defauts=wrong))
+    if not ok:
+        echec("ALERTE MAINNET : après le nettoyage, le validateur du mainnet de ce serveur n'est pas ce qu'il doit "
+              "être : " + "; ".join(wrong))
+
+
 def a_comparer_mainnet(a):
-    """From the mainnet readings of the five servers (standard input), taken now: the same
-    official chain, close heights, the same block at their highest common height."""
+    """From the mainnet readings of the five servers (standard input, or a file), taken now:
+    the same official chain, close heights, the same block at their highest common height."""
     seen = {}
-    for line in sys.stdin:
+    source = open(a.fichier, encoding="utf-8") if getattr(a, "fichier", None) else sys.stdin
+    for line in source:
         if line.startswith("RESULTAT "):
             data = json.loads(line[9:])
             if "mainnet" in data and data.get("tentative") == TENTATIVE and data.get("phase") == PHASE:
@@ -1440,7 +1458,7 @@ def a_comparer_mainnet(a):
             problems.append(f"les cinq validateurs du mainnet n'ont pas le même bloc à la hauteur {max(common, key=int)}")
     resultat(mainnet_accord=dict(ok=not problems, serveurs=sorted(seen), problemes=problems, simule=not present))
     if problems:
-        echec("mainnet : " + " ; ".join(problems))
+        echec(("ALERTE MAINNET : " if PHASE == "final" else "mainnet : ") + " ; ".join(problems))
     dit("mainnet : " + ("même chaîne officielle sur les cinq serveurs, même bloc à la hauteur commune" if present
                         else "aucun mainnet attendu (répétition sans mainnet)"))
 
@@ -1781,6 +1799,31 @@ def a_seuil_reprise(a):
     dit(f"SEUIL {seuil_reprise(manifest)}")
 
 
+def statut_complet():
+    """The node's state, only if it says, in the right form, its height and whether it is a
+    validator. An answer missing either, or giving another kind of value, is no evidence."""
+    status = rpc(PORT + 1, "/status")
+    if not isinstance(status, dict):
+        return None
+    height, seat = status.get("height"), status.get("is_validator")
+    if not isinstance(height, int) or isinstance(height, bool) or height < 0 or not isinstance(seat, bool):
+        return None
+    return status
+
+
+def bloc_complet(h):
+    """A block of the node, only if it gives its hash and the list of its signers."""
+    block = rpc(PORT + 1, f"/block/{h}")
+    if not isinstance(block, dict):
+        return None
+    if not isinstance(block.get("hash"), str) or not block["hash"]:
+        return None
+    signers = block.get("signers")
+    if not isinstance(signers, list) or not all(isinstance(x, str) for x in signers):
+        return None
+    return block
+
+
 def a_reprendre_signature(a):
     """The restored node caught up as an observer. Its validator key comes back only if ALL
     of this holds; otherwise it stays an observer:
@@ -1824,8 +1867,8 @@ def a_reprendre_signature(a):
     wanted = max(seuil_reprise(manifest), a.hauteur_min, ref_height)
     garde, limit = Garde(), time.monotonic() + a.delai
     while True:
-        status = rpc(PORT + 1, "/status")
-        mine = (rpc(PORT + 1, f"/block/{ref_height}") or {}).get("hash") if status else None
+        status = statut_complet()
+        mine = (bloc_complet(ref_height) or {}).get("hash") if status else None
         if status is not None and status["height"] >= wanted and mine == ref_hash:
             break
         if time.monotonic() > limit:
@@ -1833,9 +1876,9 @@ def a_reprendre_signature(a):
         garde()
         time.sleep(0.5)
     if status is None:
-        echec("le nœud ne répond pas : sa clé reste de côté")
-    if status.get("is_validator"):
-        echec("le nœud restauré n'est pas observateur : rien n'est fait")
+        echec("le nœud ne donne pas un état complet et lisible (hauteur, rôle) : sa clé reste de côté")
+    if status["is_validator"] is not False:
+        echec("le nœud restauré ne se dit pas observateur : sa clé reste de côté")
     height = status["height"]
     if height <= top or height < a.hauteur_min:
         echec(f"le nœud n'a pas rattrapé la chaîne (hauteur {height}, dernière hauteur signée {top}, les autres à "
@@ -1847,10 +1890,10 @@ def a_reprendre_signature(a):
         echec("trop peu de blocs depuis la sauvegarde pour savoir que personne d'autre ne signe avec sa clé : elle "
               "reste de côté")
     for h in range(since, height + 1):
-        signed = rpc(PORT + 1, f"/block/{h}")
+        signed = bloc_complet(h)
         if signed is None:
-            echec(f"bloc {h} illisible : sa clé reste de côté")
-        if address in signed.get("signers", []):
+            echec(f"bloc {h} illisible ou incomplet (empreinte, signataires) : sa clé reste de côté")
+        if address in signed["signers"]:
             echec(f"le bloc {h} porte une signature de SA clé de validateur alors qu'il est observateur : quelqu'un "
                   "d'autre signe avec elle. Sa clé reste de côté")
     arrete()
@@ -1890,11 +1933,11 @@ def plan(names):
     servers in the frozen order; the incidents are on the fifth, seen from the first."""
     k, first, others = names[4], names[0], names[:4]
     out = [("etape", None, "ordinateur", s) for s in ["installation du reseau d'essai"] + [f"phase {p}" for p in PHASES]
-           + ["essai termine", "nettoyage des cinq serveurs"]]
+           + ["essai termine", "nettoyage des cinq serveurs", "controle final des cinq validateurs du mainnet"]]
     for n in names:
         out += [("gardien", "installation", n, "demarre"), ("filtrage", "installation", n, None),
                 ("limites", "installation", n, None), ("attente", "installation", n, "depart")]
-        for p in ("installation", "0", "1", "2", "3", "4e", "6"):
+        for p in ("installation", "0", "1", "2", "3", "4e", "6", "final"):
             out.append(("mainnet", p, n, None))
         for p in ("1", "3", "4e", "6"):
             out.append(("fautes", p, n, None))
@@ -1906,7 +1949,7 @@ def plan(names):
         for name, p in (("reference-1", "0"), ("reference-2", "0"), ("apres-mise-a-jour-learn", "1"), ("pinned", "3")):
             out.append(("mesure", p, n, name))
         out.append(("nettoye", "nettoyage", n, None))
-    for p in ("installation", "0", "1", "2", "3", "4e", "6"):
+    for p in ("installation", "0", "1", "2", "3", "4e", "6", "final"):
         out.append(("mainnet_accord", p, first, None))
     accords = [("installation", "depart"), ("0", "reference"), ("0", "entre-references"), ("0", "apres-reference"),
                ("1", "avant-mise-a-jour")] + [("1", f"mise-a-jour-{i}-sur-5") for i in range(1, 6)] + \
@@ -1944,6 +1987,46 @@ def _nom(kind, r):
         return v.get("demande")
     if kind in ("gardien", "etape"):
         return v
+    return None
+
+
+def nombre(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def mesure_incoherente(m, blocs):
+    """Why a measure said complete contradicts its own data, or None. Recomputed from what
+    it measured: the window, the blocks counted, the waits, the heights, the memory."""
+    if blocs is None or not nombre(blocs) or blocs <= 0:
+        return "le nombre de blocs prévu n'est pas figé au début"
+    for key in ("de", "a", "blocs", "blocs_comptes", "attentes", "tours_manques", "hauteurs_ambigues",
+                "hauteurs_manquantes", "arrivee_mediane_ms", "arrivee_p95_ms", "memoire_max_mo"):
+        if not nombre(m.get(key)):
+            return f"« {key} » manque ou n'est pas un nombre"
+    if not (m["blocs"] == blocs == m["a"] - m["de"] == m["blocs_comptes"] == m["attentes"]):
+        return (f"{m['blocs_comptes']} bloc(s) compté(s), {m['attentes']} attente(s), fenêtre de {m['a'] - m['de']} pour "
+                f"{blocs} prévus")
+    if m["hauteurs_ambigues"] or m["hauteurs_manquantes"]:
+        return f"{m['hauteurs_ambigues']} hauteur(s) ambiguë(s), {m['hauteurs_manquantes']} manquante(s)"
+    if m["memoire_max_mo"] <= 0 or m["arrivee_p95_ms"] <= 0 or m["arrivee_mediane_ms"] <= 0 or m["tours_manques"] < 0:
+        return "une grandeur mesurée est nulle ou négative"
+    if m["arrivee_mediane_ms"] > m["arrivee_p95_ms"]:
+        return "la médiane dépasse le p95"
+    return None
+
+
+def reprise_incoherente(g):
+    """Why a key given back contradicts its own evidence, or None."""
+    for key in ("hauteur", "signe_jusqu_a", "bloc_commun", "blocs_sans_sa_signature"):
+        if not nombre(g.get(key)):
+            return f"« {key} » manque"
+    if g["blocs_sans_sa_signature"] < BLOCS_PREUVE:
+        return f"{g['blocs_sans_sa_signature']} bloc(s) de preuve, {BLOCS_PREUVE} exigés"
+    if not g["signe_jusqu_a"] < g["bloc_commun"] <= g["hauteur"]:
+        return (f"le bloc commun {g['bloc_commun']} n'est pas entre la dernière hauteur signée {g['signe_jusqu_a']} et "
+                f"la hauteur {g['hauteur']}")
+    if g["hauteur"] - g["signe_jusqu_a"] < g["blocs_sans_sa_signature"]:
+        return "plus de blocs de preuve que de blocs depuis la sauvegarde"
     return None
 
 
@@ -2004,6 +2087,10 @@ def verdict(all_lines):
                 missing.append(f"{who}mesure « {name} » en {len(found)} exemplaires")
             elif not v.get("complete"):
                 missing.append(f"{who}mesure « {name} » incomplète")
+            else:
+                wrong = mesure_incoherente(v, start.get("blocs"))
+                if wrong:
+                    failures.append(f"{who}mesure « {name} » dite complète mais {wrong}")
         elif kind == "associations":
             for f in found:
                 c = f["associations"]
@@ -2011,13 +2098,19 @@ def verdict(all_lines):
                     good = c.get("ok") and c.get("identiques") == 3 and c.get("garanties") == 3 and c.get("differentes") == 1 \
                         and not c.get("erreurs")
                 else:
-                    good = c.get("ok") and c.get("garanties") == VALIDATEURS - 1 and c.get("identiques") == VALIDATEURS - 1
+                    good = c.get("ok") and c.get("garanties") == VALIDATEURS - 1 and c.get("identiques") == VALIDATEURS - 1 \
+                        and c.get("differentes") == 0 and not c.get("erreurs")
                 if not good:
                     failures.append(f"{who}associations « {name} » non conformes")
                     break
             if name == "rotation-avant" and len(found) != 1:
                 failures.append(f"{who}rotation attestée {len(found)} fois")
         elif kind == "attente":
+            if v.get("secondes") is not None and not (nombre(v.get("secondes")) and v["secondes"] >= 0
+                                                      and nombre(v.get("attendus")) and v["attendus"] >= 1
+                                                      and nombre(v.get("pairs")) and v["pairs"] >= v["attendus"]):
+                failures.append(f"{where}{who}« {name} » dit confirmé avec {v.get('pairs')} pair(s) pour "
+                                f"{v.get('attendus')} attendu(s) en {v.get('secondes')} s")
             if v.get("secondes") is None:
                 failures.append(f"{where}{who}« {name} » : jamais confirmé")
             elif v.get("chronometre") and v["secondes"] > RETOUR_MAX:
@@ -2029,6 +2122,11 @@ def verdict(all_lines):
                 failures.append(f"{where}{who}« {name} » : le nœud a été admis")
             elif v.get("tenu") is not True:
                 missing.append(f"{where}{who}« {name} » : observation incomplète")
+            else:
+                held, count, wanted = v.get("secondes"), v.get("releves"), start.get("tenir")
+                if not nombre(wanted) or not nombre(held) or not nombre(count) or held < wanted or count < held:
+                    failures.append(f"{where}{who}« {name} » dit tenu, mais {count} relevé(s) sur {held} s "
+                                    f"(exigé : {start.get('tenir')} s, au moins un relevé par seconde)")
         elif kind == "journal":
             if not v.get("vu"):
                 missing.append(f"{where}{who}refus « {name} » non écrit")
@@ -2059,6 +2157,12 @@ def verdict(all_lines):
                 failures.append(f"{who}le nettoyage n'a pas rendu l'état d'avant : {v.get('reste')}")
             if v.get("alarmes"):
                 failures.append(f"{who}alarme du gardien : " + " | ".join(v["alarmes"])[:300])
+            m = v.get("mainnet")
+            if not isinstance(m, dict):
+                missing.append(f"{who}mainnet non revérifié après le nettoyage")
+            elif not m.get("ok") or (not rehearsal and not m.get("present")):
+                failures.append(f"{who}ALERTE : après le nettoyage, le mainnet n'est pas ce qu'il doit être : "
+                                + "; ".join(m.get("defauts") or ["non relevé"]))
     back = [r["version"] for r in lines if "version" in r and r.get("phase") == "4e" and r.get("serveur") == names[4]]
     if [(v.get("avant"), v.get("apres")) for v in back] != [(start.get("apres"), start.get("avant")),
                                                           (start.get("avant"), start.get("apres"))]:
@@ -2069,6 +2173,15 @@ def verdict(all_lines):
         if saved and given and not all(g.get("signe_jusqu_a") == saved[-1].get("signe_jusqu_a")
                                        and g.get("hauteur", 0) > saved[-1].get("signe_jusqu_a", 10 ** 18) for g in given):
             failures.append(f"phase {phase} : clé rendue sans dépasser la dernière hauteur signée de la sauvegarde")
+        for g in given:
+            wrong = reprise_incoherente(g)
+            if wrong:
+                failures.append(f"phase {phase} : clé rendue mais {wrong}")
+    # the five mainnet validators after the clean-up (phase "final", read at the same moment and
+    # compared by the plan's entries above): any failure there is an alert
+    if any("phase final" in f or "ALERTE" in f for f in failures):
+        failures.insert(0, "ALERTE MAINNET : après le nettoyage, un validateur du mainnet n'est pas ce qu'il doit être, "
+                           "ou les cinq ne sont pas d'accord entre eux : à regarder tout de suite")
     for r in lines:
         if "attente" in r and r["attente"].get("chronometre") and r["attente"].get("secondes") is not None:
             stops = []
@@ -2095,7 +2208,7 @@ def verdict(all_lines):
     measures = [r for r in lines if "mesure" in r]
     for name in names:
         refs = [m["mesure"] for m in measures if m["serveur"] == name and m["mesure"]["nom"] in ("reference-1", "reference-2")
-                and m["mesure"].get("complete")]
+                and m["mesure"].get("complete") and not mesure_incoherente(m["mesure"], start.get("blocs"))]
         if sorted(m["nom"] for m in refs) != ["reference-1", "reference-2"]:
             continue
         p95 = max(m["arrivee_p95_ms"] for m in refs)
@@ -2103,8 +2216,8 @@ def verdict(all_lines):
         memory = max(m["memoire_max_mo"] for m in refs)
         for m in (x["mesure"] for x in measures if x["serveur"] == name and x["mesure"]["nom"] in ("apres-mise-a-jour-learn",
                                                                                                     "pinned")):
-            if not m.get("complete"):
-                continue
+            if not m.get("complete") or mesure_incoherente(m, start.get("blocs")):
+                continue                           # already counted as a failure above
             if m["arrivee_p95_ms"] > 1.25 * p95 + 250:
                 failures.append(f"{name}, « {m['nom']} » : p95 {m['arrivee_p95_ms']} ms > seuil {int(1.25 * p95 + 250)} ms")
             if m["tours_manques"] > rounds + 2:
@@ -2238,6 +2351,21 @@ def processus_de_l_essai():
     return sorted(procs)
 
 
+def controle_mainnet_final():
+    """After the clean-up: the mainnet validator of this server read again, all of it (its
+    service, role, network, genesis, peers) and its progress, with its recent blocks for the
+    comparison of the five in the verdict."""
+    seen, ok, wrong = mainnet_avance()
+    if not seen["present"]:
+        dit(f"  mainnet : pas de validateur du mainnet attendu ici (répétition sans mainnet)")
+        return {"present": False, "ok": True, "defauts": []}
+    if seen.get("hauteur"):
+        seen["recents"] = mainnet_recents(seen["hauteur"])
+    dit(f"  mainnet après le nettoyage : " + ("ce qu'il doit être, hauteur " + str(seen["hauteur"]) if ok
+                                              else "ALERTE : " + "; ".join(wrong)))
+    return dict(seen, ok=ok, defauts=wrong)
+
+
 def alarmes_gardees():
     """Every alarm of the watchdog, kept for the verdict before anything is removed."""
     out = []
@@ -2263,7 +2391,10 @@ def a_nettoyer(a):
         if left:
             echec("pas d'inventaire de l'essai, mais " + ", ".join(left) + " existe : rien n'est enlevé, à regarder à la main")
         dit(f"{nom_serveur()} : pas d'essai installé ici")
-        resultat(nettoye=dict(enleve=[], reste=[], etat_initial=True, alarmes=[]))
+        main = controle_mainnet_final()
+        resultat(nettoye=dict(enleve=[], reste=[], etat_initial=True, alarmes=[], mainnet=main))
+        if not main["ok"]:
+            echec("ALERTE MAINNET après le nettoyage : " + "; ".join(main["defauts"]))
         return
     if inventaire_valide() is None:
         echec("l'inventaire est abîmé ou n'est pas celui de cette machine : rien n'est enlevé")
@@ -2351,13 +2482,17 @@ def a_nettoyer(a):
     dit(f"{nom_serveur()} : essai enlevé ({', '.join(removed) or 'rien à enlever'})")
     for line in alarms:
         dit(f"  ALARME GARDÉE POUR LE VERDICT : {line}")
-    seen = mainnet()
-    if seen["present"]:
-        dit(f"  mainnet : {'en marche' if seen['service'] else 'SERVICE ARRÊTÉ'}, hauteur {seen['hauteur']}")
-    resultat(nettoye=dict(enleve=removed, reste=left, etat_initial=not left, alarmes=alarms))
+    main = controle_mainnet_final()
+    resultat(nettoye=dict(enleve=removed, reste=left, etat_initial=not left, alarmes=alarms, mainnet=main))
+    problems = []
     if left:
-        echec("le serveur n'est pas revenu à son état d'avant l'essai (l'inventaire est gardé) : " + " ; ".join(left))
-    dit(f"{nom_serveur()} : vérifié, le serveur est revenu à son état d'avant l'essai")
+        problems.append("le serveur n'est pas revenu à son état d'avant l'essai (l'inventaire est gardé) : " + " ; ".join(left))
+    if not main["ok"]:
+        problems.append("ALERTE MAINNET après le nettoyage : " + "; ".join(main["defauts"]))
+    if problems:
+        echec(" ; ".join(problems))
+    dit(f"{nom_serveur()} : vérifié, le serveur est revenu à son état d'avant l'essai, et son validateur du mainnet "
+        "est ce qu'il doit être et suit sa chaîne")
 
 
 def main():
@@ -2400,7 +2535,9 @@ def main():
            (("--comite",), dict(required=True)), (("--ecart",), dict(type=int, default=15)),
            (("--participation",), dict(action="store_true")))
     action("mainnet", a_mainnet)
-    action("comparer-mainnet", a_comparer_mainnet, (("--serveurs",), dict(type=int, default=VALIDATEURS)))
+    action("comparer-mainnet", a_comparer_mainnet, (("--serveurs",), dict(type=int, default=VALIDATEURS)),
+           (("--fichier",), dict(default=None)))
+    action("controle-mainnet", a_controle_mainnet)
     action("fiche", a_fiche)
     action("verifier", a_verifier, nom, (("--attendu",), dict(type=int, default=VALIDATEURS - 1)),
            (("--differentes",), dict(type=int, default=0)), (("--fixees",), dict(action="store_true")))
