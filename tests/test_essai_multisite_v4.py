@@ -728,3 +728,15 @@ def test_3_a_wait_left_behind_stops_with_the_trial(monkeypatch):
         with pytest.raises(SystemExit):
             fn(args)
         assert len(calls) == 3, fn.__name__
+
+
+def test_5_the_reference_block_is_chosen_above_the_height_the_restored_node_gives(restored, capsys):
+    tool, data, node, chain, R = restored
+    tool.a_seuil_reprise(None)
+    seuil = int(capsys.readouterr().out.split("SEUIL ")[1])
+    assert seuil == 506                                       # above 501 signed, 5 blocks since 502
+    R.hauteur_min, R.bloc = 501, ["501:bloc501"] * 4          # a reference at or below the height signed
+    assert not key_given_back(tool, R, node)
+    assert "n'est pas au-dessus de la dernière hauteur signée" in capsys.readouterr().err
+    pilot = open(SCRIPT).read()
+    assert 'seuil-reprise' in pilot and '[ "$h" -lt $((seuil + 2)) ] || break' in pilot

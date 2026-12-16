@@ -1767,6 +1767,20 @@ def a_restaurer(a):
     resultat(restauration=dict(fichiers=names, sans_cle_pq=a.sans_cle_pq, signe_jusqu_a=manifest["signe_jusqu_a"]))
 
 
+def seuil_reprise(manifest):
+    """The height the chain must reach before a restored node may get its key back: above
+    the last height signed in the backup, with BLOCS_PREUVE blocks made since it."""
+    since = max(manifest["signe_jusqu_a"], int(manifest.get("hauteur") or 0)) + 1
+    return max(manifest["signe_jusqu_a"] + 1, since + BLOCS_PREUVE - 1)
+
+
+def a_seuil_reprise(a):
+    """Read only: the height the pilot waits for before choosing the reference block."""
+    garde_fous()
+    manifest, _ = manifeste_strict()
+    dit(f"SEUIL {seuil_reprise(manifest)}")
+
+
 def a_reprendre_signature(a):
     """The restored node caught up as an observer. Its validator key comes back only if ALL
     of this holds; otherwise it stays an observer:
@@ -1807,7 +1821,7 @@ def a_reprendre_signature(a):
               "reste de côté")
     # wait (at most --delai) for the evidence to be there: the chain past all of it, enough
     # blocks made since the backup, and the same block as the four others; then decide
-    wanted = max(top + 1, a.hauteur_min, ref_height, since + BLOCS_PREUVE - 1)
+    wanted = max(seuil_reprise(manifest), a.hauteur_min, ref_height)
     garde, limit = Garde(), time.monotonic() + a.delai
     while True:
         status = rpc(PORT + 1, "/status")
@@ -2405,6 +2419,7 @@ def main():
     action("reprendre-signature", a_reprendre_signature, (("--hauteur-min",), dict(type=int, default=0)),
            (("--delai",), dict(type=float, default=120)),
            (("--bloc",), dict(action="append", default=[])))
+    action("seuil-reprise", a_seuil_reprise)
     action("remettre-cle-pq", a_remettre_cle_pq)
     action("rapport", a_rapport, (("--fichier",), dict(required=True)))
     action("nettoyer", a_nettoyer)

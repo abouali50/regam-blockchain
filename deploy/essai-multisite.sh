@@ -460,10 +460,19 @@ phase_3() {
   mainnet_partout
 }
 # rendre_cle <k>: the restored node caught up as an observer; its validator key comes back
-# only with the same recent final block from each of the four others
+# only with the same recent final block from each of the four others, chosen above the
+# height the restored node gives (its last height signed, and enough blocks since)
 rendre_cle() {
-  local k=$1 h j b blocs=""
-  h="$(hauteur 0)" || arret "${NOMS[0]} : son noeud d'essai ne repond pas"
+  local k=$1 h j b blocs="" seuil debut
+  seuil="$(sur "$k" seuil-reprise 2>/dev/null | sed -n 's/^SEUIL //p' | tail -1)"
+  [ -n "$seuil" ] || arret "${NOMS[$k]} ne donne pas la hauteur a depasser avant de rendre sa cle"
+  debut=$(date +%s)
+  while :; do
+    h="$(hauteur 0)" || arret "${NOMS[0]} : son noeud d'essai ne repond pas"
+    [ "$h" -lt $((seuil + 2)) ] || break
+    [ $(( $(date +%s) - debut )) -lt "$ATTENTE" ] || arret "la chaine n'a pas atteint la hauteur $seuil en $ATTENTE s"
+    sleep 2
+  done
   h=$((h - 2))
   for j in $(sauf "$k"); do
     b="$(sur "$j" bloc --hauteur "$h" 2>/dev/null | sed -n 's/^BLOC //p' | tail -1)"
