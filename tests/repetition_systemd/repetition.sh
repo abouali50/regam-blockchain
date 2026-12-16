@@ -67,6 +67,7 @@ EOM
 
 essai() {
   local commit="$1"
+  git --git-dir="$TRAVAIL/depot" fetch -q --prune        # the copy the machines clone, up to date
   # the tool of that commit, taken from the repository (the repository may be private)
   git -C "$RACINE" show "$commit:deploy/essai_multisite.py" > "$TRAVAIL/outil-$commit.py"
   REGAM_SERVEURS="$TRAVAIL/serveurs.txt" REGAM_SSH="bash $ICI/ssh_docker.sh" REGAM_DEPOT=/depot \
