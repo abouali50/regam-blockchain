@@ -137,6 +137,8 @@ arret() {
   printf 'RESULTAT {"interruption": {"raison": "%s", "operateur": %s}, "serveur": "ordinateur", "tentative": "%s", "phase": "%s", "quand": %s}\n' \
     "$(json_texte "$why")" "$([ -n "$op" ] && echo true || echo false)" "$TENTATIVE" "$PHASE" "$(date +%s)" >> "$JOURNAL"
   taire
+  # what this pilot still has running (a measure, a wait) stops with it
+  for p in $(jobs -p); do kill "$p" 2>/dev/null || true; done
   if [ "$INSTALLE" != 1 ]; then
     printf 'Rien n a ete installe : rien a enlever.\n' >&2
     exit 1
@@ -163,7 +165,7 @@ partout() { local i; for i in $INDICES; do va "$i" "$@"; done; }
 # ensemble <indices> <action...>   the same action on several servers at the same time
 ensemble() {
   local liste=$1 i pids="" rate=0; shift
-  for i in $liste; do ( sur "$i" "$@" > "$TMP/par.$i" 2>&1 ) & pids="$pids $!"; done
+  for i in $liste; do sur "$i" "$@" > "$TMP/par.$i" 2>&1 & pids="$pids $!"; done
   for i in $pids; do wait "$i" || rate=1; done
   for i in $liste; do tee -a "$JOURNAL" < "$TMP/par.$i"; done
   [ "$rate" = 0 ] || arret "$*"
@@ -171,7 +173,7 @@ ensemble() {
 # mainnet_partout: the five mainnet validators read at the same moment, then compared
 mainnet_partout() {
   local i pids="" rate=0
-  for i in $INDICES; do ( sur "$i" mainnet > "$TMP/mainnet.$i" 2>&1 ) & pids="$pids $!"; done
+  for i in $INDICES; do sur "$i" mainnet > "$TMP/mainnet.$i" 2>&1 & pids="$pids $!"; done
   for i in $pids; do wait "$i" || rate=1; done
   : > "$TMP/mainnets"
   for i in $INDICES; do tee -a "$JOURNAL" < "$TMP/mainnet.$i" | grep -v '^RESULTAT ' || true; cat "$TMP/mainnet.$i" >> "$TMP/mainnets"; done
@@ -205,7 +207,7 @@ accord() {
   : > "$TMP/etats"
   for i in $liste; do
     [ -n "$premier" ] || premier=$i
-    ( sur "$i" etat --pour "$nom" > "$TMP/etat.$i" 2>&1 ) & pids="$pids $!"
+    sur "$i" etat --pour "$nom" > "$TMP/etat.$i" 2>&1 & pids="$pids $!"
     n=$((n + 1))
   done
   for i in $pids; do wait "$i" || rate=1; done

@@ -286,8 +286,16 @@ def test_4_an_attempt_changes_nothing_of_another_attempt(tmp_path):
                               text=True)
         assert done.returncode != 0 and "rien n'est" in done.stderr, (action, done.stderr)
     assert (root / "opt/regam-essai").exists() and (root / "var/lib/regam-essai").exists()
-    done = subprocess.run(["python3", TOOL, "nettoyer"], env=dict(env, ESSAI_TENTATIVE="t3"), capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
+    # a wait of the tool left behind by a stopped attempt: the clean-up stops it too
+    left = subprocess.Popen(["python3", "-c", "import time; time.sleep(120)",
+                             str(root / "opt/regam-essai/outil/deploy/essai_multisite.py"), "mesurer"])
+    try:
+        done = subprocess.run(["python3", TOOL, "nettoyer"], env=dict(env, ESSAI_TENTATIVE="t3"), capture_output=True,
+                              text=True)
+        assert done.returncode == 0, done.stderr
+        assert left.wait(timeout=10) != 0
+    finally:
+        left.kill()
     assert not (root / "opt/regam-essai").exists()
 
 
@@ -692,3 +700,28 @@ def test_12_the_whole_trial_with_the_full_profile(tmp_path):
         if (tmp_path / "ordinateur" / "courante").exists():
             subprocess.run(["bash", SCRIPT, "nettoyer"], env=env, capture_output=True, timeout=600)
         mainnet.close()
+
+
+def test_3_a_wait_left_behind_stops_with_the_trial(monkeypatch):
+    """A measure or a wait whose attempt was stopped (alarm, clean-up) checks the guards
+    again every few seconds, also while the node no longer answers, and ends there."""
+    from types import SimpleNamespace
+    tool = load_tool()
+    calls = []
+
+    def guards(**kw):
+        calls.append(1)
+        if len(calls) > 2:
+            raise SystemExit(1)
+    monkeypatch.setattr(tool, "GARDE_PAS", 0.0)
+    monkeypatch.setattr(tool, "garde_fous", guards)
+    monkeypatch.setattr(tool, "rpc", lambda *a, **k: None)
+    monkeypatch.setattr(tool.time, "sleep", lambda s: None)
+    for fn, args in ((tool.a_mesurer, SimpleNamespace(nom="x", de=10, a=20, delai=1800)),
+                     (tool.a_attendre, SimpleNamespace(nom="depart", isole=False, pairs=4, hauteur_min=0, delai=1800,
+                                                       tenir=20)),
+                     (tool.a_attend_journal, SimpleNamespace(motif="autre-cle", delai=1800))):
+        calls.clear()
+        with pytest.raises(SystemExit):
+            fn(args)
+        assert len(calls) == 3, fn.__name__

@@ -90,6 +90,7 @@ VOLUME_CODE_MO, VOLUME_DONNEES_MO = 600, 2000
 RETOUR_MAX = 240                     # seconds, from the first stop of the node to a confirmed stable return
 TROU_MAX = 2.0                       # seconds without an answer that break an observation
 TENUE = 5.0                          # seconds a return must hold, height growing
+GARDE_PAS = 5.0                      # every long wait checks the guards this often: it stops with the trial
 INTERDITS = ("/opt/regam", "/var/lib/regam", "/var/lib/regam-validator", "/opt/regam-rsvm",
              "/var/lib/regam-rsvm", "/var/lib/regam-rsvm-public", "/var/lib/regam-rsvm-rust")
 PORTS_PRIS = set(range(26600, 26608)) | set(range(27600, 27622))
@@ -1262,11 +1263,24 @@ def isole(samples, hold, gap=TROU_MAX):
     return None
 
 
+class Garde:
+    """In a long wait: the guards again every GARDE_PAS seconds. A wait left behind by a
+    stopped attempt (alarm, clean-up, another attempt) ends there."""
+    def __init__(self):
+        self.last = time.monotonic()
+
+    def __call__(self):
+        if time.monotonic() - self.last >= GARDE_PAS:
+            self.last = time.monotonic()
+            garde_fous()
+
+
 def a_attendre(a):
     """Wait for the node to come back (retour-*: timed from the FIRST stop of the incident
     to the confirmation of a stable return, at most RETOUR_MAX), or, with --isole, to stay
     without any peer, observed without a break: kept out by the others."""
     garde_fous()
+    garde = Garde()
     port, begun = PORT + 1, time.monotonic()
     timed = a.nom.startswith("retour")
     went_down = (lit_json(RELANCE, {}) or {}) if timed else {}
@@ -1275,6 +1289,7 @@ def a_attendre(a):
     clock = float(went_down.get("monotone", begun))
     samples = []
     while time.monotonic() - begun < a.delai:
+        garde()
         status = rpc(port, "/status", timeout=1.5)
         now = time.monotonic()
         if a.isole:
@@ -1533,9 +1548,11 @@ def a_repere(a):
 def a_attend_journal(a):
     """Wait for a line of the node's log, written since the last mark. Required."""
     garde_fous()
+    garde = Garde()
     wanted, begun = MOTIFS[a.motif], time.monotonic()
     mark = (lit_json(DONNEES + "/repere.json", {}) or {}).get("journal", 0)
     while time.monotonic() - begun < a.delai:
+        garde()
         if wanted in journal_depuis(mark):
             dit(f"{nom_serveur()} : a écrit « {wanted} »")
             resultat(journal=dict(motif=a.motif, vu=True))
@@ -1578,14 +1595,17 @@ def a_mesurer(a):
     it wrote and counted. A window with a missing or ambiguous height, or with no memory
     reading, is incomplete: never zero."""
     garde_fous()
+    garde = Garde()
     port, limit = PORT + 1, time.monotonic() + a.delai
     while (rpc(port, "/status") or {}).get("height", -1) < a.de - 1:
+        garde()
         if time.monotonic() > limit:
             echec(f"mesure « {a.nom} » : la hauteur {a.de - 1} n'est pas atteinte")
         time.sleep(0.05)
     use0, log0, faults0, t0 = usage(), taille_journal(), len(fautes()), time.monotonic()
     observations, peak, readings, last_check = [], 0, 0, 0.0
     while True:
+        garde()
         status = rpc(port, "/status", timeout=2)
         observations.append((time.monotonic(), status.get("height") if status else None))
         if status and status["height"] >= a.a:
@@ -2177,6 +2197,17 @@ def a_rapport(a):
 
 # ================================================================= clean-up
 
+def processus_de_l_essai():
+    """Every process of the trial on this machine: its node, its watchdog, any action of
+    its installed tool still running (this clean-up itself excepted)."""
+    procs = set()
+    for pattern in (f"lanceur_fautes.py {NOEUD}", f"{OUTIL}/deploy/essai_multisite.py"):
+        procs |= {int(p) for p in lance(["pgrep", "-f", pattern], check=False).stdout.split()}
+    procs.discard(os.getpid())
+    procs.discard(os.getppid())
+    return sorted(procs)
+
+
 def alarmes_gardees():
     """Every alarm of the watchdog, kept for the verdict before anything is removed."""
     out = []
@@ -2216,6 +2247,11 @@ def a_nettoyer(a):
             if item["genre"] == "unite":
                 path = f"/etc/systemd/system/{item['nom']}.service"
                 units[item["nom"]] = os.path.exists(path) and f"{MARQUE} {TENTATIVE}" in open(path).read()
+        for pid in processus_de_l_essai():                # waits and measures left behind by a stopped attempt
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
         if SANS_SYSTEMD:
             for name in ("gardien", "noeud"):
                 pid = _pid(name)
@@ -2275,10 +2311,8 @@ def a_nettoyer(a):
         for key in ("unites", "utilisateur", "ufw", "nft", "ports_libres", "dossiers"):
             if now.get(key) != before.get(key):
                 left.append(f"{key} : avant {before.get(key)}, maintenant {now.get(key)}")
-        procs = set()
-        for pattern in (f"lanceur_fautes.py {NOEUD}", f"{OUTIL}/deploy/essai_multisite.py gardien"):
-            procs |= {p for p in lance(["pgrep", "-f", pattern], check=False).stdout.split() if int(p) != os.getpid()}
-        left += [f"processus {p} de l'essai" for p in sorted(procs)]
+        time.sleep(0.3)
+        left += [f"processus {p} de l'essai" for p in processus_de_l_essai()]
         if not left:
             os.remove(INVENTAIRE)
         else:
