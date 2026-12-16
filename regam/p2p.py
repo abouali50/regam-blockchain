@@ -13,10 +13,12 @@ Layers, bottom to top:
 Who may connect:
   - a dialled peer can be pinned to its node key ("key@host:port"): a server that
     answers with another key is dropped, which defeats man-in-the-middle attacks;
-  - a node key that has shown its post-quantum key once must show the same one for
-    ever; what happens to a peer that shows none (a node of an older version) is the
-    node's mode: `learn` (accepted), `pinned` (refused if that node key has shown
-    one before) or `required` (refused);
+  - a peer may prove a post-quantum key (pqauth.py). An invalid proof fails the
+    handshake in every mode. What happens to a peer that proves none (a node of an
+    older version), or proves another key than the one kept for its node key, is the
+    node's mode: `learn` accepts both, with a line in the log, and refuses nobody;
+    `pinned` refuses both when a fingerprint is kept for that node key (nothing kept:
+    accepted); `required` refuses a peer without proof, and one with another key;
   - `allowed` (optional) restricts every connection to a list of node keys;
   - an address that floods, sends invalid messages or stalls handshakes is banned
     for a while (guard.py). Addresses of configured peers and loopback are never banned.

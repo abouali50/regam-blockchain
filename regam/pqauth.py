@@ -20,15 +20,26 @@ as a node one must now break BOTH.
   - A node remembers which ML-DSA key each node key came with (its fingerprint, 32
     bytes), in `pq_pins.json`: the pins the operator fixed (`regam pq --fixer`, from the
     identity cards of the nodes) and the pins the node learned at a first connection.
-    From then on, a peer that shows another ML-DSA key under that node key is refused,
-    in every mode. The file is the reference: the node looks at it at every connection.
-  - A node that runs an older version sends no payload and ignores the one it receives:
-    old and new nodes connect to each other as before. What a node does with a peer that
-    sends no proof is its mode:
-        learn     accepted (the default while a network is being updated);
-        pinned    refused if that node key has already shown a proof: an attacker cannot
-                  strip the proof of a node that is known;
-        required  refused, whoever it is.
+    The file is the reference: the node looks at it at every connection.
+  - Three cases must not be confused:
+        an INVALID proof (a payload of the wrong size, a key that does not decode, a
+            signature that does not verify): the handshake fails, in every mode. No
+            honest node sends one;
+        NO proof (an empty payload, as a node of an older version sends);
+        a VALID proof of ANOTHER key than the one kept for that node key.
+  - What a node does in the last two cases is its mode (`decide`, the same table in
+    Python and in Rust):
+        learn     accepted, both. A line in the log when it proves another key or no
+                  longer proves the one kept; what is kept does not change. `learn`
+                  refuses nobody and therefore protects nothing: an attacker has only
+                  to send no proof. It is the mode for updating a network;
+        pinned    refused when a fingerprint is kept for that node key and the peer
+                  sends no proof or another key. A node key for which nothing is kept
+                  is still accepted without proof: `pinned` protects the peers whose
+                  fingerprint is kept, and only them;
+        required  refused without proof, whoever it is; refused with another key than
+                  the one kept. A first proof from an unknown node key is accepted: it
+                  says that this node holds that key, not WHO it is.
 
 What this gives depends on two things the operator decides (docs/AUTHENTIFICATION-PQ.md):
 the mode, and how the first fingerprint of a node was obtained. A pin learned at a first

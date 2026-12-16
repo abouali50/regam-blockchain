@@ -42,10 +42,13 @@ def test_blocks_keep_their_pace_while_a_validator_is_called_by_strangers(tmp_pat
     target, port, seconds, rate = 2, net.base + 4, 8, 40
     calm = mesure_pq.watch(net, target, seconds)
     assert calm["blocs_par_s"] > 2.5, calm
-    for kind, outcome in (("preuve", "acceptée"), ("sans", "acceptée"), ("fausse", "refusée")):
+    accepted = "acceptée (HELLO reçu)"          # the node's first encrypted message arrived and reads
+    for kind, outcome in (("preuve", accepted), ("sans", accepted), ("fausse", "refusée")):
         wet = mesure_pq.watch(net, target, seconds, mesure_pq.rain(port, prologue, kind, seconds, rate))
-        # every caller was answered, and each was told what the node thinks of it
-        assert wet["pluie"].get(outcome, 0) >= 0.9 * seconds * rate, (kind, wet["pluie"])
+        # every caller was answered, and each was told what the node thinks of it: nothing
+        # else happened (no caller left without an answer, none counted as accepted on silence)
+        assert set(wet["pluie"]) == {outcome}, (kind, wet["pluie"])
+        assert wet["pluie"][outcome] >= 0.9 * seconds * rate, (kind, wet["pluie"])
         # the blocks kept their pace, and nothing waited
         assert wet["blocs_par_s"] >= 0.8 * calm["blocs_par_s"], (kind, calm, wet)
         assert wet["attente_max_ms"] < 2_000, (kind, wet)

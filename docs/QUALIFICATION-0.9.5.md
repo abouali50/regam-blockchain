@@ -24,10 +24,14 @@ appartient à une seconde relecture indépendante.
 (`Noise_XXhfs_25519+MLKEM768_ChaChaPoly_BLAKE2b`, preuves ML-DSA-65 comprises) :
 
 - `rust/regam-noeud/tests/vecteurs-hybrides-python.json` : trois poignées de main faites
-  par le nœud Python, avec toutes les clés, tous les aléas, les trois messages, et les
-  quatorze états intermédiaires (h, ck) ;
+  par le nœud Python, avec toutes les clés, les trois messages, les quatorze états
+  intermédiaires (`etapes` : h, ck) et les clés de trafic (`cles`). Le champ `kem_m`
+  (l'aléa d'où sort le chiffré ML-KEM) y est vide : la bibliothèque Python n'offre pas
+  d'encapsulation à aléa imposé. Le chiffré est vérifié par décapsulation ;
 - `rust/regam-noeud/tests/vecteurs-hybrides-rust.json` : trois autres, faites par le nœud
-  Rust (`examples/vecteurs_hybrides.rs`) ;
+  Rust (`examples/vecteurs_hybrides.rs`). Ceux-là donnent `kem_m`, donc le chiffré
+  ML-KEM se refait à l'identique ; ils ne contiennent ni `etapes` ni `cles`, qui se
+  recalculent ;
 - chaque implémentation rejoue les six, **dans les deux rôles**, octet pour octet :
   `tests/test_poignee_hybride.py`, `rust/regam-noeud/tests/hybride.rs` ;
 - `rust/verifier_poignee_hybride.py` : un programme qui **n'importe rien du dépôt**. Il
@@ -141,7 +145,8 @@ Linux.
 `pq_pins.json.lock` (Python, Rust, commande) ; toute écriture part de ce que le fichier
 contient à ce moment, et le remplace en entier ou pas du tout ; le nœud relit le fichier
 avant chaque décision ; un fichier illisible au démarrage arrête le nœud ; en cours de
-route le nœud garde sa mémoire, l'écrit au journal, et réessaie toutes les 30 secondes ;
+route le nœud garde sa mémoire, l'écrit au journal, et réessaie à la connexion suivante,
+au plus une fois toutes les 30 secondes (pas de nouvel essai sans connexion) ;
 rotation par `--nouvelle-cle`, puis `--fixer --rotation` sur les autres, sans les relancer.
 
 *Vérifié par* `test_several_programs_write_the_file_at_once` (plusieurs processus, dont
@@ -177,8 +182,13 @@ un nœud d'essai, qui refuse de voter sur le mainnet.
 cela coûte » ; elles se relancent (`tests/mesure_pq.py`, `tests/mesure_continuite.py`,
 `examples/mesure_pq.rs`). En résumé : environ 1 ms de calcul et 10,5 Ko de plus par
 connexion, une fois, à l'ouverture ; rien sur les blocs ni les votes ; un validateur qui
-reçoit 60 poignées de main par seconde garde son rythme de blocs (4,20 puis 4,13 par
-seconde), 22 % d'un cœur, mémoire inchangée, aucune ligne de journal. Deux bornes
+reçoit 60 poignées de main par seconde garde son rythme de blocs (4,13 puis 4,27 par
+seconde, autant de variation qu'au calme), 19 % d'un cœur, mémoire inchangée, aucune
+ligne de journal ; les 900 poignées de main comptées comme acceptées le sont parce que le
+premier message chiffré du validateur est arrivé (correction après la deuxième
+relecture : une première version du programme comptait aussi comme acceptée une absence
+de réponse ; aucune ne s'est produite). Cette pluie vient de 127.0.0.1, que le nœud ne
+limite pas : elle mesure le coût, pas les limites. Deux bornes
 nouvelles : 50 nouvelles connexions entrantes par seconde toutes adresses inconnues
 confondues, et un plafond global des lignes de journal.
 
