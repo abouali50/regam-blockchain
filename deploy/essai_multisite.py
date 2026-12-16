@@ -1792,13 +1792,27 @@ def a_reprendre_signature(a):
         echec("l'état de signature du nœud restauré est illisible ou montre une signature après la sauvegarde : "
               "sa clé reste de côté")
     since = max(top, int(manifest.get("hauteur") or 0)) + 1
-    # wait (at most --delai) for the chain to be past all of it, with enough blocks made
-    # since the backup to see that nobody else signs with its key; then decide
-    wanted = max(top + 1, a.hauteur_min, since + BLOCS_PREUVE - 1)
+    refs = [b for b in a.bloc if b]
+    pairs = {tuple(r.split(":", 1)) for r in refs}
+    if len(refs) != VALIDATEURS - 1 or len(pairs) != 1 or len(next(iter(pairs))) != 2:
+        echec(f"il faut le même bloc récent des {VALIDATEURS - 1} autres validateurs, {len(refs)} donné(s), "
+              f"{len(pairs)} différent(s) : sa clé reste de côté")
+    ref_height, ref_hash = next(iter(pairs))
+    try:
+        ref_height = int(ref_height)
+    except ValueError:
+        echec("bloc de référence illisible : sa clé reste de côté")
+    if ref_height <= top:
+        echec(f"le bloc de référence {ref_height} n'est pas au-dessus de la dernière hauteur signée {top} : sa clé "
+              "reste de côté")
+    # wait (at most --delai) for the evidence to be there: the chain past all of it, enough
+    # blocks made since the backup, and the same block as the four others; then decide
+    wanted = max(top + 1, a.hauteur_min, ref_height, since + BLOCS_PREUVE - 1)
     garde, limit = Garde(), time.monotonic() + a.delai
     while True:
         status = rpc(PORT + 1, "/status")
-        if status is not None and status["height"] >= wanted:
+        mine = (rpc(PORT + 1, f"/block/{ref_height}") or {}).get("hash") if status else None
+        if status is not None and status["height"] >= wanted and mine == ref_hash:
             break
         if time.monotonic() > limit:
             break
@@ -1812,19 +1826,9 @@ def a_reprendre_signature(a):
     if height <= top or height < a.hauteur_min:
         echec(f"le nœud n'a pas rattrapé la chaîne (hauteur {height}, dernière hauteur signée {top}, les autres à "
               f"{a.hauteur_min}) : sa clé reste de côté")
-    refs = [b for b in a.bloc if b]
-    pairs = {tuple(r.split(":", 1)) for r in refs}
-    if len(refs) != VALIDATEURS - 1 or len(pairs) != 1 or len(next(iter(pairs))) != 2:
-        echec(f"il faut le même bloc récent des {VALIDATEURS - 1} autres validateurs, {len(refs)} donné(s), "
-              f"{len(pairs)} différent(s) : sa clé reste de côté")
-    ref_height, ref_hash = next(iter(pairs))
-    try:
-        ref_height = int(ref_height)
-    except ValueError:
-        echec("bloc de référence illisible : sa clé reste de côté")
-    block = rpc(PORT + 1, f"/block/{ref_height}") or {}
-    if ref_height <= top or block.get("hash") != ref_hash:
-        echec(f"son bloc {ref_height} n'est pas celui des quatre autres : sa clé reste de côté")
+    if mine != ref_hash:
+        echec(f"son bloc {ref_height} ({(mine or 'illisible')[:16]}) n'est pas celui des quatre autres "
+              f"({ref_hash[:16]}), après {a.delai:g} s d'attente : sa clé reste de côté")
     if height - since + 1 < BLOCS_PREUVE:
         echec("trop peu de blocs depuis la sauvegarde pour savoir que personne d'autre ne signe avec sa clé : elle "
               "reste de côté")
