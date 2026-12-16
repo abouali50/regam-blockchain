@@ -372,6 +372,7 @@ def restored(tmp_path, monkeypatch):
 
     class R:
         hauteur_min = 555
+        delai = 0.5
         bloc = ["555:bloc555"] * 4
     return tool, data, node, chain, R
 
@@ -403,7 +404,7 @@ def test_5_a_key_changed_after_the_restore_is_refused(restored):
     assert not key_given_back(tool, R, node)
 
 
-@pytest.mark.parametrize("case", ["hauteur-500", "hauteur-501", "pas-observateur", "trois-blocs", "blocs-differents",
+@pytest.mark.parametrize("case", ["hauteur-500", "hauteur-501", "trop-peu-de-blocs", "pas-observateur", "trois-blocs", "blocs-differents",
                                   "bloc-ancien", "mon-bloc-different", "autre-signataire", "etat-signe-apres",
                                   "derriere-les-autres"])
 def test_5_any_doubt_keeps_the_node_an_observer(restored, case):
@@ -412,6 +413,8 @@ def test_5_any_doubt_keeps_the_node_an_observer(restored, case):
         chain["height"] = 500
     elif case == "hauteur-501":
         chain["height"] = 501
+    elif case == "trop-peu-de-blocs":                       # 502 to 505: four blocks since the backup
+        chain["height"], R.hauteur_min, R.bloc = 505, 503, ["503:bloc503"] * 4
     elif case == "pas-observateur":
         chain["observer"] = False
     elif case == "trois-blocs":

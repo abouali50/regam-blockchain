@@ -90,6 +90,7 @@ VOLUME_CODE_MO, VOLUME_DONNEES_MO = 600, 2000
 RETOUR_MAX = 240                     # seconds, from the first stop of the node to a confirmed stable return
 TROU_MAX = 2.0                       # seconds without an answer that break an observation
 TENUE = 5.0                          # seconds a return must hold, height growing
+BLOCS_PREUVE = 5                     # blocks since the backup, none signed with its key, before giving it back
 GARDE_PAS = 5.0                      # every long wait checks the guards this often: it stops with the trial
 INTERDITS = ("/opt/regam", "/var/lib/regam", "/var/lib/regam-validator", "/opt/regam-rsvm",
              "/var/lib/regam-rsvm", "/var/lib/regam-rsvm-public", "/var/lib/regam-rsvm-rust")
@@ -1790,7 +1791,19 @@ def a_reprendre_signature(a):
     if own is not None and (etat_signature(own) is None or etat_signature(own) > top):
         echec("l'état de signature du nœud restauré est illisible ou montre une signature après la sauvegarde : "
               "sa clé reste de côté")
-    status = rpc(PORT + 1, "/status")
+    since = max(top, int(manifest.get("hauteur") or 0)) + 1
+    # wait (at most --delai) for the chain to be past all of it, with enough blocks made
+    # since the backup to see that nobody else signs with its key; then decide
+    wanted = max(top + 1, a.hauteur_min, since + BLOCS_PREUVE - 1)
+    garde, limit = Garde(), time.monotonic() + a.delai
+    while True:
+        status = rpc(PORT + 1, "/status")
+        if status is not None and status["height"] >= wanted:
+            break
+        if time.monotonic() > limit:
+            break
+        garde()
+        time.sleep(0.5)
     if status is None:
         echec("le nœud ne répond pas : sa clé reste de côté")
     if status.get("is_validator"):
@@ -1812,8 +1825,7 @@ def a_reprendre_signature(a):
     block = rpc(PORT + 1, f"/block/{ref_height}") or {}
     if ref_height <= top or block.get("hash") != ref_hash:
         echec(f"son bloc {ref_height} n'est pas celui des quatre autres : sa clé reste de côté")
-    since = max(top, int(manifest.get("hauteur") or 0)) + 1
-    if height - since + 1 < 5:
+    if height - since + 1 < BLOCS_PREUVE:
         echec("trop peu de blocs depuis la sauvegarde pour savoir que personne d'autre ne signe avec sa clé : elle "
               "reste de côté")
     for h in range(since, height + 1):
@@ -2387,6 +2399,7 @@ def main():
     action("effacer-noeud", a_effacer_noeud)
     action("restaurer", a_restaurer, (("--sans-cle-pq",), dict(action="store_true")))
     action("reprendre-signature", a_reprendre_signature, (("--hauteur-min",), dict(type=int, default=0)),
+           (("--delai",), dict(type=float, default=120)),
            (("--bloc",), dict(action="append", default=[])))
     action("remettre-cle-pq", a_remettre_cle_pq)
     action("rapport", a_rapport, (("--fichier",), dict(required=True)))
