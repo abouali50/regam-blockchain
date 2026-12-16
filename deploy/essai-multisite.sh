@@ -675,7 +675,10 @@ cmd_nettoyer() {
   fi
   ouvrir "$t"
   PHASE=nettoyage
-  if nettoyer_partout && mainnet_final; then
+  local net=0 fin=0
+  nettoyer_partout || net=1
+  mainnet_final || fin=1                        # the five read again, even if a clean-up failed
+  if [ "$net" = 0 ] && [ "$fin" = 0 ]; then
     [ "$(cat "$DOSSIER/courante" 2>/dev/null)" != "$t" ] || rm -f "$DOSSIER/courante"
     echo; echo "La tentative $t est enlevee des $SERVEURS serveurs ; chacun est revenu a son etat d'avant l'essai et son validateur du mainnet a ete reverifie."
   else
