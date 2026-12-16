@@ -14,12 +14,15 @@
 //!     The signature covers the hash of everything exchanged so far in THIS
 //!     handshake, the signer's role and its X25519 key.
 //!   - A node remembers which ML-DSA key each node key came with (its fingerprint),
-//!     in pq_pins.json: the pins the operator fixed and the pins the node learned. A
-//!     peer that later shows another one under that node key is refused. The file is
-//!     the reference: the node looks at it again at every connection.
-//!   - A node of an older version sends no payload and ignores the one it receives.
-//!     What a node does with a peer that sends none is its mode: learn (accepted),
-//!     pinned (refused if that node key has already shown a proof), required (refused).
+//!     in pq_pins.json: the pins the operator fixed and the pins the node learned.
+//!     The file is the reference: the node looks at it again at every connection.
+//!   - An INVALID proof (wrong size, a key that does not decode, a signature that
+//!     does not verify) fails the handshake in every mode. A node of an older version
+//!     sends NO proof. What a node does with a peer that sends none, or proves ANOTHER
+//!     key than the one kept, is its mode (`decide`, the same table as in Python):
+//!     learn accepts both with a note, refuses nobody, and so protects nothing; pinned
+//!     refuses both when a fingerprint is kept for that node key (nothing kept:
+//!     accepted); required refuses a peer without proof, and one with another key.
 //!
 //! Every byte here is the same as in the Python node: a proof made by one is
 //! checked by the other (tests/test_rust_reseau.py).

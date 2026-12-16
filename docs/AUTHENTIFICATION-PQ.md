@@ -116,8 +116,15 @@ voit une connexion qui se ferme, et aucune faute n'est comptée contre lui.
 
 ## Ce qu'un nœud décide d'un pair
 
-Une seule règle, la même dans les deux implémentations (`pqauth.decide`), une fois la
-preuve vérifiée :
+Trois cas sont à distinguer :
+
+- une **preuve invalide** (mauvaise taille, clé qui ne se lit pas, signature fausse) :
+  la poignée de main échoue, quel que soit le réglage. Aucun nœud honnête n'en envoie ;
+- **aucune preuve** : ce qu'envoie un nœud d'une version d'avant ;
+- une **preuve valide d'une autre clé** que celle retenue pour cette clé de nœud.
+
+Pour les deux derniers, une seule règle, la même dans les deux implémentations
+(`pqauth.decide`), appliquée une fois la preuve vérifiée :
 
 | Le pair… | Empreinte retenue pour lui | `learn` | `pinned` | `required` |
 | --- | --- | --- | --- | --- |
@@ -141,6 +148,12 @@ observe, retient, écrit ce qu'il voit d'anormal, et ne ferme aucune connexion. 
 preuve fausse (mauvaise taille, signature fausse) fait échouer la poignée de main, dans
 tous les réglages : aucun nœud honnête n'en envoie. Les refus commencent avec `pinned`,
 que l'opérateur choisit.
+
+**`pinned` ne protège que les pairs dont l'empreinte est retenue.** Une clé de nœud pour
+laquelle rien n'est retenu est acceptée sans preuve, en `pinned` comme en `learn`. Et en
+`required`, une première preuve d'une clé de nœud inconnue est acceptée : elle dit que ce
+nœud détient cette clé, pas **qui** il est. Ce qui dit qui il est, c'est la fiche signée
+par son validateur (plus bas).
 
 ## Ce qu'un nœud retient
 
@@ -175,7 +188,10 @@ L'empreinte de chaque pair a trois origines possibles. La première qui parle l'
 - **Les erreurs se disent.** Un fichier illisible au démarrage arrête le nœud, en une
   ligne. Illisible en cours de route : le nœud garde ce qu'il a en mémoire et l'écrit au
   journal. Écriture impossible (disque plein) : l'empreinte reste en mémoire, une ligne
-  le dit, le nœud réessaie toutes les 30 secondes et le dit quand c'est rétabli. Un
+  le dit, et le nœud réessaie de l'écrire quand il regarde le fichier (à chaque nouvelle
+  connexion), au plus une fois toutes les 30 secondes ; il le dit quand c'est rétabli.
+  Sans nouvelle connexion, il n'y a pas de nouvel essai : l'empreinte reste en mémoire
+  et compte pour ce nœud tant qu'il tourne. Un
   fichier d'une version inconnue, ou dont une seule entrée est fausse, est refusé en
   entier : rien n'est oublié en silence.
 - Le fichier de la 0.9.4 (une table nue) est encore lu, et réécrit au format 2 au premier
@@ -328,7 +344,11 @@ l'opérateur tape ses commandes en root. `regam pq` applique le moindre privilè
 - un dossier qui appartient à root mais où d'autres peuvent écrire est refusé ;
 - aucun lien n'est suivi, ni en lecture ni en écriture ; les fichiers sont créés par la
   commande seule (jamais un fichier existant), sous un nom tiré au hasard, droits `600` ;
-  un fichier remplacé garde ses droits ; plus aucun changement de propriétaire ;
+  un fichier remplacé garde ses droits : un `config.json` ou un `pq_pins.json` lisible
+  par tous le reste (ils ne contiennent que des clés publiques et des empreintes). La clé
+  privée `node_pq_key.json`, elle, n'est jamais remplacée : elle est créée une fois,
+  droits `600`, et `--nouvelle-cle` en crée une nouvelle à côté. Plus aucun changement de
+  propriétaire ;
 - le fichier de fiches que l'opérateur nomme est lu avant, avec ses droits à lui, et
   jamais à travers un lien.
 
@@ -376,20 +396,32 @@ empreintes, 7,5 ms avec 4 096 (le fichier fait alors 565 Ko, et la table 0,7 Mo 
 mémoire). Cinq validateurs : quatre empreintes, écrites une fois.
 
 **Un validateur appelé sans arrêt.** Sur un réseau de cinq validateurs (de vrais
-processus, un bloc toutes les 0,2 s), un validateur reçoit 60 poignées de main par
-seconde pendant 15 secondes :
+processus, un bloc toutes les 0,2 s), un validateur reçoit 900 poignées de main en 15
+secondes, de la machine elle-même. Chaque poignée de main est comptée selon ce que le
+validateur a fait : « acceptée » seulement si son premier message chiffré (HELLO) est
+arrivé et se lit ; « refusée » s'il a fermé ; « sans réponse » à part.
 
-| Pluie | Blocs par seconde, au calme puis sous la pluie | Calcul du validateur visé | Journal |
-| --- | --- | --- | --- |
-| inconnus qui prouvent une clé (900 acceptés) | 4,20 puis 4,13 | 6 % puis 22 % d'un cœur | 0 ligne |
-| inconnus sans preuve | sans effet visible | + 2,3 ms par poignée de main | 0 ligne |
-| preuves fausses (900 refusées) | sans effet visible | + 2,2 ms par poignée de main | 0 ligne |
-| poignées de main jamais finies | sans effet visible | + 0,6 ms par poignée de main | 0 ligne |
+| Pluie | Ce que le validateur a fait | Blocs par seconde, au calme puis sous la pluie | Calcul du validateur visé | Journal |
+| --- | --- | --- | --- | --- |
+| inconnus qui prouvent une clé | 900 acceptées (HELLO reçu), 0 sans réponse | 4,13 puis 4,27 | 5 % puis 19 % d'un cœur, + 2,3 ms par poignée de main | 0 ligne |
+| inconnus sans preuve | 900 acceptées (HELLO reçu), 0 sans réponse | 4,40 puis 4,33 | + 2,1 ms par poignée de main | 0 ligne |
+| preuves fausses | 900 refusées | 4,33 puis 4,33 | + 1,7 ms par poignée de main | 0 ligne |
+| poignées de main jamais finies (43 par seconde) | 900 laissées en plan | 4,33 puis 4,29 | + 0,8 ms par poignée de main | 0 ligne |
+| **version d'avant**, inconnus sans preuve | 900 acceptées (HELLO reçu) | 4,27 puis 4,33 | + 1,2 ms par poignée de main | 0 ligne |
+| **version d'avant**, poignées de main jamais finies | 900 laissées en plan | 4,33 puis 4,34 | + 0,3 ms par poignée de main | 0 ligne |
 
-Mémoire du validateur : 113 Mo avant, 112 Mo après. Les cinq validateurs siègent
-toujours, aucun n'est banni. La même pluie sans preuve sur un validateur de la version
-d'avant coûte 1,3 ms par poignée de main : la différence, environ 1 ms, est le prix de
-la preuve.
+Le rythme des blocs varie autant au calme (de 4,13 à 4,40) que sous la pluie : aucun
+effet de la pluie n'est mesurable. Mémoire du validateur : 112 Mo, inchangée. Les cinq
+validateurs siègent toujours, aucune adresse n'est bannie. Pour la même pluie, un
+validateur de cette version dépense environ 1 ms de plus par poignée de main qu'un
+validateur de la version d'avant : c'est le prix de la preuve.
+
+**Ce que cette pluie ne mesure pas : les limites.** Elle vient de 127.0.0.1, que le
+nœud ne limite pas (`Guard.exempt`). Elle mesure ce que coûtent les poignées de main,
+pas le plafond de 50 connexions par seconde des adresses inconnues : celui-ci a ses
+propres tests (`tests/test_pq_disponibilite.py`). Une mesure de ce plafond depuis des
+adresses réelles, avec la disponibilité des pairs légitimes pendant ce temps, reste à
+faire sur le testnet.
 
 **Ce qui borne ce coût.** D'une même adresse, un nœud accepte deux connexions par
 seconde (dix d'affilée) et huit à la fois ; soixante-quatre connexions en tout ; et, depuis

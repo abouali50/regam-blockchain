@@ -20,9 +20,16 @@
 
 Ce que cette mesure ne dit pas. Tout tourne sur une seule machine : celui qui envoie la
 pluie prend du temps de calcul aux validateurs, ce qui noircit le tableau. Les connexions
-viennent de la machine elle-même, que le nœud ne limite pas : d'une adresse ordinaire, un
-nœud n'accepte que deux connexions par seconde (dix d'affilée), huit à la fois. Rien ici
-ne mesure la latence entre des serveurs éloignés.
+viennent de la machine elle-même (127.0.0.1), que le nœud ne limite pas (guard.py,
+`Guard.exempt`) : cette pluie mesure donc ce que coûtent les poignées de main, PAS les
+limites. D'une adresse ordinaire, un nœud n'accepte que deux connexions par seconde (dix
+d'affilée), huit à la fois, et cinquante nouvelles connexions par seconde toutes adresses
+inconnues confondues ; ces limites ont leurs propres tests (tests/test_pq_disponibilite.py).
+Rien ici ne mesure la latence entre des serveurs éloignés.
+
+Chaque poignée de main de la pluie est comptée selon ce que le nœud a fait : « acceptée
+(HELLO reçu) » seulement si son premier message chiffré est arrivé et se lit ;
+« refusée » s'il a fermé ; « sans réponse en 2 s » et les autres cas à part.
 
 Auteur : Aziz Mernissi
 """
@@ -44,7 +51,7 @@ from regam import noise, pqauth                    # noqa: E402
 from regam.chain import Genesis                    # noqa: E402
 from regam.crypto import KeyPair                   # noqa: E402
 from regam.noise import NoiseXX                    # noqa: E402
-from regam.p2p import Peer                         # noqa: E402
+from regam.p2p import MSG_HELLO, Peer              # noqa: E402
 
 
 def each(fn, repeats):
@@ -153,13 +160,20 @@ async def one_handshake(port, prologue, kind):
             payload = b""
         peer.write_raw(hs.write(payload))
         await writer.drain()
-        try:                                           # what the node does of it: closes, or says hello
-            await asyncio.wait_for(peer.read_raw(), 2)
-            return "acceptée"
+        # What the node does of it. A node that accepts sends its HELLO at once, encrypted
+        # with the keys of this handshake: only that counts as accepted. A node that
+        # refuses closes. Anything else (no answer in time, an answer that does not
+        # decrypt or is not a HELLO) is counted apart, never as accepted.
+        peer._tx, peer._rx = hs.send_cipher, hs.recv_cipher
+        try:
+            mtype, _ = await asyncio.wait_for(peer.read(), 2)
         except (asyncio.IncompleteReadError, ConnectionError):
             return "refusée"
         except asyncio.TimeoutError:
-            return "acceptée"
+            return "sans réponse en 2 s"
+        except Exception:                              # noqa: BLE001 (a record that does not decrypt)
+            return "réponse illisible"
+        return "acceptée (HELLO reçu)" if mtype == MSG_HELLO else f"autre réponse ({mtype})"
     except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
         return type(e).__name__
     finally:
