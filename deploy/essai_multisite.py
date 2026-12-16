@@ -690,15 +690,7 @@ def usage():
     if pid is None:
         return None
     if SANS_SYSTEMD:
-        try:
-            with open(f"/proc/{pid}/stat") as f:
-                fields = f.read().rsplit(")", 1)[1].split()
-            with open(f"/proc/{pid}/status") as f:
-                status = dict(line.split(":", 1) for line in f if ":" in line)
-        except OSError:
-            return None
-        cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
-        return cpu, int(status["VmRSS"].split()[0]) * 1024, int(status["VmHWM"].split()[0]) * 1024
+        return usage_processus(pid)
     shown = lance(["systemctl", "show", SERVICE, "-p", "CPUUsageNSec", "-p", "MemoryCurrent", "-p", "MemoryPeak"],
                   check=False).stdout
     values = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
@@ -706,9 +698,27 @@ def usage():
     def number(key):
         return int(values[key]) if values.get(key, "").isdigit() else None
     cpu, current, peak = number("CPUUsageNSec"), number("MemoryCurrent"), number("MemoryPeak")
-    if cpu is None or current is None:
+    if cpu is not None and current is not None:
+        return cpu / 1e9, current, peak
+    # Where systemd does not account them (cgroup v1: no CPUUsageNSec, no MemoryPeak; seen in
+    # the systemd rehearsal of version 5), the node process itself is read.
+    own = usage_processus(pid)
+    if own is None:
         return None
-    return cpu / 1e9, current, peak
+    return own[0], current if current is not None else own[1], max(peak or 0, current or 0, own[2])
+
+
+def usage_processus(pid):
+    """(seconds of computing, bytes of memory now, peak bytes) of one process, or None."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        with open(f"/proc/{pid}/status") as f:
+            status = dict(line.split(":", 1) for line in f if ":" in line)
+    except OSError:
+        return None
+    cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    return cpu, int(status["VmRSS"].split()[0]) * 1024, int(status["VmHWM"].split()[0]) * 1024
 
 
 def fin_du_journal(lines=15):

@@ -165,3 +165,24 @@ def test_b3_other_proofs_that_contradict_themselves_are_never_a_success(kind, ch
     def contradict(ls):
         next(r for r in ls if kind in r)[kind].update(change)
     assert edited(contradict)[0] != "RÉUSSI", (kind, change)
+
+
+# ================================================================= found by the systemd rehearsal
+
+def test_memory_is_measured_where_systemd_does_not_account_it(monkeypatch):
+    """Under cgroup v1, `systemctl show` gives MemoryCurrent but neither CPUUsageNSec nor
+    MemoryPeak: the measure must still have its CPU time and memory, from the process."""
+    tool = load_tool()
+    monkeypatch.setattr(tool, "SANS_SYSTEMD", False)
+    monkeypatch.setattr(tool, "_pid", lambda name: os.getpid())
+
+    class Shown:
+        stdout = "CPUUsageNSec=[not set]\nMemoryCurrent=52428800\nMemoryPeak=[not set]\n"
+    monkeypatch.setattr(tool, "lance", lambda *a, **k: Shown())
+    cpu, current, peak = tool.usage()
+    assert cpu > 0 and current == 52428800 and peak >= current
+
+    class Accounted:
+        stdout = "CPUUsageNSec=2500000000\nMemoryCurrent=52428800\nMemoryPeak=62914560\n"
+    monkeypatch.setattr(tool, "lance", lambda *a, **k: Accounted())
+    assert tool.usage() == (2.5, 52428800, 62914560)
