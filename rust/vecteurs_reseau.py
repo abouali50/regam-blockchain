@@ -10,10 +10,15 @@ découpage d'un message en enregistrements chiffrés, et l'encodage des messages
 observateur envoie. La poignée de main hybride (ML-KEM-768) tire de l'aléa des deux
 côtés : elle est vérifiée en direct, Rust contre Python, par tests/test_rust_reseau.py.
 
+La poignée de main hybride COMPLÈTE, preuve comprise, a ses propres vecteurs, rejoués
+dans les deux rôles par les deux langages : rust/poignee_hybride.py.
+
 La preuve post-quantique de l'identité d'un nœud (regam/pqauth.py) : l'empreinte d'une
 clé, ce qu'une preuve signe, des preuves faites par Python que Rust doit accepter, et les
 mêmes abîmées qu'il doit refuser. Dans la poignée de main classique, l'empreinte à
-laquelle la charge de chaque message est liée (ce qu'une preuve signe).
+laquelle la charge de chaque message est liée (ce qu'une preuve signe). Ce qu'un nœud
+décide d'un pair, cas par cas (`admissions`), et le fichier pq_pins.json : ce que les deux
+nœuds doivent lire pareil, refuser pareil, écrire pareil (`empreintes`).
 
 Auteur : Aziz Mernissi
 """
@@ -55,7 +60,7 @@ def pattern(seed, size):
     return out[:size]
 
 
-def build(seed):
+def build(seed, kept=()):
     rng = random.Random(seed)
 
     def rb(n):
@@ -139,7 +144,12 @@ def build(seed):
     for initiator in (True, False, True):
         graine_cle, transcript, node_key = rb(32), rb(64), rb(32)
         cle = KeyPair.from_seed(graine_cle)
-        proof = pqauth.make_proof(cle, initiator, transcript, node_key)
+        # An ML-DSA signature is not the same twice. The proofs already in the file are
+        # kept, byte for byte, as long as they are proofs of the same thing: the reference
+        # signatures that were verified outside this repository stay the reference.
+        same = [e for e in kept if (e["graine"], e["initiateur"], e["liee"], e["cle_noeud"])
+                == (graine_cle.hex(), initiator, transcript.hex(), node_key.hex())]
+        proof = bytes.fromhex(same[0]["preuve"]) if same else pqauth.make_proof(cle, initiator, transcript, node_key)
         assert pqauth.check_proof(proof, initiator, transcript, node_key) == cle.public
         at = rng.randrange(1, len(proof))
         refusees = {
@@ -163,10 +173,55 @@ def build(seed):
             "preuve": proof.hex(),
             "refusees": {name: refusee.hex() for name, refusee in refusees.items()},
         })
+    # what a node decides of a peer once its proof is verified (pqauth.decide): every case
+    retenue, autre = rb(32), rb(32)
+    admissions = [{"mode": mode, "retenue": pinned and pinned.hex(), "prouvee": proved and proved.hex(),
+                   "verdict": pqauth.decide(mode, pinned, proved)}
+                  for mode in pqauth.MODES for pinned in (None, retenue) for proved in (None, retenue, autre)]
+    assert len(admissions) == 18 and {a["verdict"] for a in admissions} == {
+        "accept", "accept-warn", "accept-other-key", "refuse-no-proof", "refuse-withdrawn", "refuse-other-key"}
+
+    # pq_pins.json: what both nodes must read the same way, what both must refuse, and
+    # the bytes both must write for the same pins
+    table = lambda n: {rb(32): rb(32) for _ in range(n)}
+    hexa = lambda pins: {k.hex(): v.hex() for k, v in pins.items()}
+    fixed, learned, old = table(2), table(3), table(2)
+    one = hexa(table(1))
+    lus = [
+        {"nom": "version 2", "octets": pqauth.encode_pins(fixed, learned).decode(),
+         "fixed": hexa(fixed), "learned": hexa(learned)},
+        {"nom": "version 2, vide", "octets": pqauth.encode_pins({}, {}).decode(), "fixed": {}, "learned": {}},
+        {"nom": "version 2, sans les deux tables", "octets": '{"version": 2}', "fixed": {}, "learned": {}},
+        {"nom": "version 0.9.4 : une table nue d'empreintes apprises", "octets": json.dumps(hexa(old)),
+         "fixed": {}, "learned": hexa(old)},
+    ]
+    refuses = {
+        "pas du JSON": "{not json",
+        "une liste": "[]",
+        "une version inconnue": json.dumps({"version": 3, "learned": one}),
+        "un champ inconnu": json.dumps({"version": 2, "apprises": one}),
+        "une table qui n'en est pas une": json.dumps({"version": 2, "fixed": [], "learned": one}),
+        "une empreinte trop courte": json.dumps({"version": 2, "learned": {next(iter(one)): "00"}}),
+        "une clé de nœud qui n'est pas de l'hexadécimal": json.dumps({"version": 2, "learned": {"zz": "00" * 32}}),
+        "une empreinte qui n'est pas une chaîne": json.dumps({"version": 2, "learned": {next(iter(one)): 7}}),
+        "la même clé de nœud fixée et apprise": json.dumps({"version": 2, "fixed": one, "learned": one}),
+        "table nue, entrée fausse": json.dumps({next(iter(one)): "00"}),
+    }
+    for entry in lus:
+        assert tuple(map(hexa, pqauth.decode_pins(entry["octets"].encode()))) == (entry["fixed"], entry["learned"])
+    for text in refuses.values():
+        try:
+            pqauth.decode_pins(text.encode())
+        except ValueError:
+            continue
+        raise AssertionError("un fichier d'empreintes faux a été accepté")
+    empreintes = {"version": pqauth.PINS_VERSION, "maximum": pqauth.MAX_LEARNED, "lus": lus, "refuses": refuses}
+
     return {"graine": seed, "enregistrement": RECORD, "kdf": kdf,
             "sens": {"cle": sens_key.hex(), "liste": sens}, "mains": mains,
             "trames": {"cle": trame_key.hex(), "liste": trames}, "messages": messages,
-            "preuves": {"taille": pqauth.PROOF_LEN, "liste": preuves}}
+            "preuves": {"taille": pqauth.PROOF_LEN, "liste": preuves},
+            "admissions": admissions, "empreintes": empreintes}
 
 
 def main():
@@ -174,7 +229,12 @@ def main():
     ap.add_argument("--sortie", default=SORTIE)
     ap.add_argument("--graine", type=int, default=5)
     args = ap.parse_args()
-    data = build(args.graine)
+    try:
+        with open(args.sortie) as f:
+            kept = json.load(f)["preuves"]["liste"]
+    except (OSError, ValueError, KeyError):
+        kept = []
+    data = build(args.graine, kept)
     os.makedirs(os.path.dirname(args.sortie), exist_ok=True)
     with open(args.sortie, "w") as f:
         json.dump(data, f, indent=1)

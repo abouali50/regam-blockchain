@@ -229,8 +229,9 @@ Un second paquet Rust, `rust/regam-noeud`, parle le protocole des nœuds Python
 - **le transport chiffré** (`noise.rs`) : la poignée de main
   `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_BLAKE2b`, hybride post-quantique. Les clés de
   session mêlent un secret X25519 et un secret ML-KEM-768 ; chaque côté prouve sa clé de
-  nœud, et depuis la 0.9.4 une seconde clé, ML-DSA-65, par une signature liée à la poignée
-  de main (`pqauth.rs`, même preuve que `regam/pqauth.py` : voir
+  nœud, et une seconde clé, ML-DSA-65, par une signature liée à la poignée
+  de main (`pqauth.rs`, même preuve que `regam/pqauth.py` ; ce qu'elle garantit dépend du
+  réglage `--pq` et de la vérification des empreintes : voir
   `docs/AUTHENTIFICATION-PQ.md`) ; l'empreinte du genesis est liée à la poignée de main, si
   bien qu'un nœud d'un autre réseau ne peut pas la terminer. Rien de cryptographique n'est inventé : X25519
   (`x25519-dalek`), ML-KEM-768 (`ml-kem`), ChaCha20-Poly1305 (`chacha20poly1305`), BLAKE2b ;
@@ -819,7 +820,17 @@ retenu de ses pairs (`pq_pins.json`), aux mêmes formats qu'un nœud Python. Il 
 `cle_pq <empreinte> mode <réglage>` au démarrage. `--pq learn|pinned|required` dit quoi
 faire d'un pair sans preuve (`learn` par défaut) ; `--pq non` le fait se conduire comme un
 nœud d'avant, sans clé ; `--pq-pair <clé de nœud>=<empreinte>` fixe l'empreinte d'un pair.
-Un pair refusé est écrit une fois dans le journal, avec la raison.
+Un pair refusé est écrit dans le journal avec la raison (un refus entrant : une fois par
+raison toutes les dix minutes).
+
+Depuis la 0.9.5, le nœud Rust suit les mêmes règles que le nœud Python, lues dans les
+mêmes vecteurs : la table d'admission (`pqauth::decide`), le fichier `pq_pins.json`
+(format 2, mêmes octets lus, refusés et écrits, même verrou `pq_pins.json.lock`, relu
+avant chaque décision), les pairs donnés par `--pair clé@hôte:port` toujours retenus
+quelle que soit la limite des 4 096 empreintes apprises, et la poignée de main hybride
+complète rejouée octet pour octet dans les deux rôles (`tests/hybride.rs`). Ce qui lui
+manque : la commande de l'opérateur (`regam pq` ne lit pas un dossier Rust) et le carnet
+d'adresses. `--pq learn` ne protège de rien : il sert aux essais avec des nœuds d'avant.
 
 Autour, dans la bibliothèque : la recherche du ticket qu'on peut arrêter quand l'époque
 change (`polw::solve`, `polw::solve2_until`), la transaction du ticket

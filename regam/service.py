@@ -69,7 +69,7 @@ class NodeService:
         if pq:
             pq_key = (pqauth.load_or_create_key(os.path.join(home, "node_pq_key.json")) if home
                       else KeyPair.generate())
-            pins = pqauth.Pins(os.path.join(home, "pq_pins.json") if home else None, pq_pins)
+            pins = pqauth.Pins(os.path.join(home, "pq_pins.json") if home else None, pq_pins, report=log)
         self.node = Node(genesis, keypair, store, name, sign_path, checkpoint_path=ckpt_path)
         block_time = self.node.chain.params.block_time_ms / 1000
         self.timing = timing or Timing(block_interval=block_time)

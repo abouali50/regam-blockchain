@@ -380,5 +380,167 @@
     }
    }
   ]
+ },
+ "admissions": [
+  {
+   "mode": "learn",
+   "retenue": null,
+   "prouvee": null,
+   "verdict": "accept"
+  },
+  {
+   "mode": "learn",
+   "retenue": null,
+   "prouvee": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "verdict": "accept"
+  },
+  {
+   "mode": "learn",
+   "retenue": null,
+   "prouvee": "a947a5da13b7a7a6613b7b6a2842f401cb2ae33ba630a6d8e6087a46b37ac687",
+   "verdict": "accept"
+  },
+  {
+   "mode": "learn",
+   "retenue": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "prouvee": null,
+   "verdict": "accept-warn"
+  },
+  {
+   "mode": "learn",
+   "retenue": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "prouvee": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "verdict": "accept"
+  },
+  {
+   "mode": "learn",
+   "retenue": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "prouvee": "a947a5da13b7a7a6613b7b6a2842f401cb2ae33ba630a6d8e6087a46b37ac687",
+   "verdict": "accept-other-key"
+  },
+  {
+   "mode": "pinned",
+   "retenue": null,
+   "prouvee": null,
+   "verdict": "accept"
+  },
+  {
+   "mode": "pinned",
+   "retenue": null,
+   "prouvee": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "verdict": "accept"
+  },
+  {
+   "mode": "pinned",
+   "retenue": null,
+   "prouvee": "a947a5da13b7a7a6613b7b6a2842f401cb2ae33ba630a6d8e6087a46b37ac687",
+   "verdict": "accept"
+  },
+  {
+   "mode": "pinned",
+   "retenue": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "prouvee": null,
+   "verdict": "refuse-withdrawn"
+  },
+  {
+   "mode": "pinned",
+   "retenue": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "prouvee": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "verdict": "accept"
+  },
+  {
+   "mode": "pinned",
+   "retenue": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "prouvee": "a947a5da13b7a7a6613b7b6a2842f401cb2ae33ba630a6d8e6087a46b37ac687",
+   "verdict": "refuse-other-key"
+  },
+  {
+   "mode": "required",
+   "retenue": null,
+   "prouvee": null,
+   "verdict": "refuse-no-proof"
+  },
+  {
+   "mode": "required",
+   "retenue": null,
+   "prouvee": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "verdict": "accept"
+  },
+  {
+   "mode": "required",
+   "retenue": null,
+   "prouvee": "a947a5da13b7a7a6613b7b6a2842f401cb2ae33ba630a6d8e6087a46b37ac687",
+   "verdict": "accept"
+  },
+  {
+   "mode": "required",
+   "retenue": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "prouvee": null,
+   "verdict": "refuse-no-proof"
+  },
+  {
+   "mode": "required",
+   "retenue": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "prouvee": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "verdict": "accept"
+  },
+  {
+   "mode": "required",
+   "retenue": "2fc199c12cf24a49e1b5ebe9a007380070c3ec24239887c352dfbf2db584605d",
+   "prouvee": "a947a5da13b7a7a6613b7b6a2842f401cb2ae33ba630a6d8e6087a46b37ac687",
+   "verdict": "refuse-other-key"
+  }
+ ],
+ "empreintes": {
+  "version": 2,
+  "maximum": 4096,
+  "lus": [
+   {
+    "nom": "version 2",
+    "octets": "{\n \"version\": 2,\n \"fixed\": {\n  \"2e0e42db56f0062e684261539a3ba768c1d5a6c81cd10b9ca2949cf32a1ff658\": \"152b7ecdab17138216b4560b5ebead5a40bbc4b6bae20315dd44e87e179aef0b\",\n  \"5dc166d499d49366cbddf93b1644ec7c09bcb4c6085f6a4199fa03edb98773d5\": \"0565884d474ce287a84e50b18ac98a3f0fe9b69b5c3685343f192cd683ea5a4d\"\n },\n \"learned\": {\n  \"07c5ef7821e1d5d1f29a11e54517a97f20c8c25195adc0edef4a12f2d71bb613\": \"224970cbd2e6775601330336c2e7682658c8cd63414d5b1d820b4872f89887dc\",\n  \"6ecb58c964d6654fc58b6f9fadebd42c7c1a10dbd53e374cbe7d861a0f789897\": \"1b87c9a2f4d08d3aa698f4afe26d290c4b042ecdd91abfeaf2e1e74873f6b0df\",\n  \"ce9cfbb5559da498a5363645bb6582e46958664d709fc44a1942d7f3a5e3a37e\": \"31be998b16d534c39eb0fbb6adbed49f0856dfda5496ba0fa5546f1e14a4b2f0\"\n }\n}\n",
+    "fixed": {
+     "2e0e42db56f0062e684261539a3ba768c1d5a6c81cd10b9ca2949cf32a1ff658": "152b7ecdab17138216b4560b5ebead5a40bbc4b6bae20315dd44e87e179aef0b",
+     "5dc166d499d49366cbddf93b1644ec7c09bcb4c6085f6a4199fa03edb98773d5": "0565884d474ce287a84e50b18ac98a3f0fe9b69b5c3685343f192cd683ea5a4d"
+    },
+    "learned": {
+     "6ecb58c964d6654fc58b6f9fadebd42c7c1a10dbd53e374cbe7d861a0f789897": "1b87c9a2f4d08d3aa698f4afe26d290c4b042ecdd91abfeaf2e1e74873f6b0df",
+     "07c5ef7821e1d5d1f29a11e54517a97f20c8c25195adc0edef4a12f2d71bb613": "224970cbd2e6775601330336c2e7682658c8cd63414d5b1d820b4872f89887dc",
+     "ce9cfbb5559da498a5363645bb6582e46958664d709fc44a1942d7f3a5e3a37e": "31be998b16d534c39eb0fbb6adbed49f0856dfda5496ba0fa5546f1e14a4b2f0"
+    }
+   },
+   {
+    "nom": "version 2, vide",
+    "octets": "{\n \"version\": 2,\n \"fixed\": {},\n \"learned\": {}\n}\n",
+    "fixed": {},
+    "learned": {}
+   },
+   {
+    "nom": "version 2, sans les deux tables",
+    "octets": "{\"version\": 2}",
+    "fixed": {},
+    "learned": {}
+   },
+   {
+    "nom": "version 0.9.4 : une table nue d'empreintes apprises",
+    "octets": "{\"fcf3ac2f1a75b4b9e04eb220983ea6af6a16e5a89362d40c4d433c5eaba9aed0\": \"2d570d777b5686aa8370c2b570b63f2d468351277460a89bb503c74d95e99ca1\", \"540908805325396c7843fbca886d6084446bde488a3757eba94197815dcf0e2a\": \"39b20c41874f35e897cfea64601088d3283fee176e5ffb1d10d6d0e9dd937f69\"}",
+    "fixed": {},
+    "learned": {
+     "fcf3ac2f1a75b4b9e04eb220983ea6af6a16e5a89362d40c4d433c5eaba9aed0": "2d570d777b5686aa8370c2b570b63f2d468351277460a89bb503c74d95e99ca1",
+     "540908805325396c7843fbca886d6084446bde488a3757eba94197815dcf0e2a": "39b20c41874f35e897cfea64601088d3283fee176e5ffb1d10d6d0e9dd937f69"
+    }
+   }
+  ],
+  "refuses": {
+   "pas du JSON": "{not json",
+   "une liste": "[]",
+   "une version inconnue": "{\"version\": 3, \"learned\": {\"adbf06611964db5687641800e075cbc94b4d233fa441188c0395b2e7754b1dbf\": \"5df116367e3072254e119d7e0fae96552ccdf6f20da0d4466b66b737ec9aa68c\"}}",
+   "un champ inconnu": "{\"version\": 2, \"apprises\": {\"adbf06611964db5687641800e075cbc94b4d233fa441188c0395b2e7754b1dbf\": \"5df116367e3072254e119d7e0fae96552ccdf6f20da0d4466b66b737ec9aa68c\"}}",
+   "une table qui n'en est pas une": "{\"version\": 2, \"fixed\": [], \"learned\": {\"adbf06611964db5687641800e075cbc94b4d233fa441188c0395b2e7754b1dbf\": \"5df116367e3072254e119d7e0fae96552ccdf6f20da0d4466b66b737ec9aa68c\"}}",
+   "une empreinte trop courte": "{\"version\": 2, \"learned\": {\"adbf06611964db5687641800e075cbc94b4d233fa441188c0395b2e7754b1dbf\": \"00\"}}",
+   "une cl\u00e9 de n\u0153ud qui n'est pas de l'hexad\u00e9cimal": "{\"version\": 2, \"learned\": {\"zz\": \"0000000000000000000000000000000000000000000000000000000000000000\"}}",
+   "une empreinte qui n'est pas une cha\u00eene": "{\"version\": 2, \"learned\": {\"adbf06611964db5687641800e075cbc94b4d233fa441188c0395b2e7754b1dbf\": 7}}",
+   "la m\u00eame cl\u00e9 de n\u0153ud fix\u00e9e et apprise": "{\"version\": 2, \"fixed\": {\"adbf06611964db5687641800e075cbc94b4d233fa441188c0395b2e7754b1dbf\": \"5df116367e3072254e119d7e0fae96552ccdf6f20da0d4466b66b737ec9aa68c\"}, \"learned\": {\"adbf06611964db5687641800e075cbc94b4d233fa441188c0395b2e7754b1dbf\": \"5df116367e3072254e119d7e0fae96552ccdf6f20da0d4466b66b737ec9aa68c\"}}",
+   "table nue, entr\u00e9e fausse": "{\"adbf06611964db5687641800e075cbc94b4d233fa441188c0395b2e7754b1dbf\": \"00\"}"
+  }
  }
 }

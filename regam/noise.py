@@ -194,6 +194,23 @@ class NoiseXX:
             raise NoiseError("truncated handshake")
         return chunk, pos + size
 
+    # ------------------------------------------------- one-time keys of a handshake
+    # Fresh from the system's random source, every time. The vectors of the protocol
+    # (rust/vecteurs_reseau.py) replay recorded handshakes by replacing these three in a
+    # subclass; nothing else ever does.
+    def _new_ephemeral(self) -> X25519PrivateKey:
+        return X25519PrivateKey.generate()
+
+    def _new_kem_key(self) -> MLKEM768PrivateKey:
+        return MLKEM768PrivateKey.generate()
+
+    def _encapsulate(self, kem_public: bytes) -> tuple[bytes, bytes]:
+        """(shared secret, ciphertext) for the ML-KEM-768 public key of the peer."""
+        try:
+            return MLKEM768PublicKey.from_public_bytes(kem_public).encapsulate()
+        except ValueError as e:
+            raise NoiseError("invalid ML-KEM public key") from e
+
     # ----------------------------------------------------------------- messages
     def write(self, payload=b"") -> bytes:
         """`payload`: bytes, or a function that receives the hash of everything
@@ -202,19 +219,15 @@ class NoiseXX:
         for token in self._expect(True):
             if token == "e":
                 if self._e is None:
-                    self._e = X25519PrivateKey.generate()
+                    self._e = self._new_ephemeral()
                 pub = public_bytes(self._e)
                 out += pub
                 self._mix_hash(pub)
             elif token == "e1":
-                self._e1 = MLKEM768PrivateKey.generate()
+                self._e1 = self._new_kem_key()
                 out += self._encrypt_and_hash(self._e1.public_key().public_bytes_raw())
             elif token == "ekem1":
-                try:
-                    secret, ciphertext = MLKEM768PublicKey.from_public_bytes(
-                        self._re1).encapsulate()
-                except ValueError as e:
-                    raise NoiseError("invalid ML-KEM public key") from e
+                secret, ciphertext = self._encapsulate(self._re1)
                 out += self._encrypt_and_hash(ciphertext)
                 self._mix_key(secret)
             elif token == "s":

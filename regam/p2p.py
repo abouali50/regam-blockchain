@@ -60,6 +60,11 @@ _ERRORS = (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, O
 MSG_RATE, MSG_BURST = 3_000, 12_000           # messages per second
 BYTE_RATE, BYTE_BURST = 8 << 20, 80 << 20     # bytes per second
 CONN_RATE, CONN_BURST = 2, 10                 # new connections per second from one address
+# New connections per second from all the addresses that are neither this machine nor a
+# configured peer. A node answers a caller's handshake before it knows who calls (two
+# key exchanges and, since the post-quantum proof, a signature: 2 to 3 ms of computing).
+# One address is held to CONN_RATE; this holds a thousand of them together.
+INBOUND_RATE, INBOUND_BURST = 50, 100
 MAX_PER_IP = 8                                # live connections from one address
 
 # Peer discovery
@@ -257,8 +262,16 @@ class P2P:
         self.pq_id = pqauth.fingerprint(pq_key.public) if pq_key is not None else None
         self.pq_mode = pq_mode
         self.pq_pins = pq_pins if pq_pins is not None else pqauth.Pins()
+        # Configured and allowed peers are always remembered: the limit on learned pins
+        # is for the others (pqauth.Pins.priority).
+        self.pq_pins.priority.update(allowed or ())
         self.log = log
         self._said: dict[tuple, float] = {}        # (node key, what) -> when it was last logged
+        # At most a line every two seconds about peers' post-quantum keys, thirty in a
+        # row: someone who comes back under a thousand node keys cannot fill the log.
+        self._say_rate = TokenBucket(0.5, 30)
+        self._unsaid = 0
+        self._inbound = TokenBucket(INBOUND_RATE, INBOUND_BURST)
         self.prologue = prologue
         self.allowed = set(allowed) if allowed else None
         self.max_conns = max_conns
@@ -308,6 +321,7 @@ class P2P:
         self.guard.trusted.add(host)
         if node_key is not None:
             self._pinned.add(node_key)
+            self.pq_pins.priority.add(node_key)
             if valid_host(host) and node_key not in self.book:   # shared with the network
                 self.book[node_key] = {"host": host, "port": port, "seen": time.time(),
                                        "fails": 0, "next": 0.0}
@@ -332,7 +346,8 @@ class P2P:
         same_ip = sum(1 for c in self._conns if c.ip == peer.ip)
         if (len(self._conns) >= self.max_conns or self.guard.is_banned(peer.ip)
                 or not self.guard.allow(peer.ip, "conn", CONN_RATE, CONN_BURST)
-                or (same_ip >= MAX_PER_IP and not self.guard.exempt(peer.ip))):
+                or (same_ip >= MAX_PER_IP and not self.guard.exempt(peer.ip))
+                or not (self.guard.exempt(peer.ip) or self._inbound.take())):
             writer.close()
             return
         await self._run(peer, None)
@@ -397,43 +412,64 @@ class P2P:
             return True                                     # as a node of an older version
         # A payload that is not a valid proof raises (pqauth.ProofError): a failed handshake.
         public = pqauth.check_proof(payload, not peer.outbound, transcript, remote)
+        found = pqauth.fingerprint(public) if public is not None else None
+        self.pq_pins.refresh()                              # what the operator fixed or removed counts now
         pinned = self.pq_pins.get(remote)
-        if public is None:
-            if self.pq_mode == pqauth.REQUIRED:
-                self._say(remote, "aucune", "refusé : il ne prouve aucune clé post-quantique (pq_auth : required)")
-                return False
-            if pinned is not None:
-                if self.pq_mode == pqauth.PINNED:
-                    self._say(remote, "retirée", "refusé : il ne prouve plus la clé post-quantique qu'il "
-                              "prouvait avant (pq_auth : pinned)")
-                    return False
-                self._say(remote, "retirée", "attention : il ne prouve plus la clé post-quantique qu'il "
-                          "prouvait avant (une version plus ancienne ?). Accepté : pq_auth vaut learn")
-            return True
-        found = pqauth.fingerprint(public)
-        if pinned is not None and pinned != found:
-            pinned = self.pq_pins.refresh(remote)           # did the operator remove that pin?
-        if pinned is not None and pinned != found:
-            self._say(remote, "autre", f"refusé : il prouve une autre clé post-quantique ({found.hex()[:16]}…) "
-                      f"que celle retenue pour lui ({pinned.hex()[:16]}…)")
-            return False
-        # Remembered for the nodes this one chose to reach or was told to accept: a
-        # stranger that connects once does not fill the file.
-        if pinned is None and (peer.outbound or remote in self._pinned or remote in self.book
-                               or (self.allowed is not None and remote in self.allowed)):
+        verdict = pqauth.decide(self.pq_mode, pinned, found)
+        if verdict == pqauth.ACCEPT and found is not None and pinned is None and self._remembers(peer, remote):
             if self.pq_pins.learn(remote, found):
                 self._say(remote, "retenue", f"clé post-quantique retenue (empreinte {found.hex()})")
+            else:
+                # Not learned: the operator fixed one at this very moment (then it decides),
+                # or the list of ordinary peers is full (then the peer is simply not remembered).
+                pinned = self.pq_pins.get(remote)
+                verdict = pqauth.decide(self.pq_mode, pinned, found)
+                if pinned is None:
+                    self._say(remote, "pleine", "sa clé post-quantique n'est pas retenue : la liste des pairs "
+                              f"ordinaires est pleine ({pqauth.MAX_LEARNED})")
+        if verdict == pqauth.REFUSE_OTHER_KEY:
+            self._say(remote, "autre", f"refusé : il prouve une autre clé post-quantique ({found.hex()[:16]}…) "
+                      f"que celle retenue pour lui ({pinned.hex()[:16]}…)")
+        elif verdict == pqauth.ACCEPT_OTHER_KEY:
+            self._say(remote, "autre", f"ATTENTION : il prouve une autre clé post-quantique ({found.hex()[:16]}…) "
+                      f"que celle retenue pour lui ({pinned.hex()[:16]}…). Accepté : pq_auth vaut learn, qui ne "
+                      "refuse personne ; en pinned il serait refusé. S'il a changé de clé : regam pq --fixer "
+                      "avec sa nouvelle fiche et --rotation")
+        elif verdict == pqauth.REFUSE_NO_PROOF:
+            self._say(remote, "aucune", "refusé : il ne prouve aucune clé post-quantique (pq_auth : required)")
+        elif verdict == pqauth.REFUSE_WITHDRAWN:
+            self._say(remote, "retirée", "refusé : il ne prouve plus la clé post-quantique qu'il "
+                      "prouvait avant (pq_auth : pinned)")
+        elif verdict == pqauth.ACCEPT_WARN:
+            self._say(remote, "retirée", "attention : il ne prouve plus la clé post-quantique qu'il "
+                      "prouvait avant (une version plus ancienne ?). Accepté : pq_auth vaut learn")
+        if verdict not in pqauth.ACCEPTED:
+            return False
         peer.pq_id = found
         return True
 
+    def _remembers(self, peer: Peer, remote: bytes) -> bool:
+        """Is the post-quantum key of this peer one to remember? Yes for the nodes this
+        one chose to reach or was told to accept: a stranger that connects once is
+        checked, not remembered."""
+        return (peer.outbound or remote in self._pinned or remote in self.book
+                or (self.allowed is not None and remote in self.allowed))
+
     def _say(self, node_key: bytes, what: str, text: str) -> None:
-        """One line in the node's log about a peer, at most once every ten minutes."""
+        """One line in the node's log about a peer: at most once every ten minutes for the
+        same peer and the same thing, and never faster than `_say_rate` in all."""
         now = time.monotonic()
         if self.log is None or now - self._said.get((node_key, what), -600.0) < 600.0:
             return
         if len(self._said) > 4_096:
             self._said.clear()
         self._said[(node_key, what)] = now
+        if not self._say_rate.take():
+            self._unsaid += 1
+            return
+        if self._unsaid:
+            self.log(f"clés post-quantiques des pairs : {self._unsaid} ligne(s) non écrite(s) (trop à la fois)")
+            self._unsaid = 0
         self.log(f"pair {node_key.hex()[:16]}… : {text}")
 
     async def _run(self, peer: Peer, expected: bytes | None) -> bool:

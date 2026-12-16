@@ -447,9 +447,20 @@ fn la_cle_x25519_d_un_noeud_ne_suffit_pas_pour_se_faire_passer_pour_lui() {
         client.mode = mode;
         let real = Auth::fresh();
         assert!(meet(raw_key(1), real.clone(), raw_key(2), &client).1.is_ok());
-        // the same X25519 node key, another post-quantum key: refused in every mode
-        let (_, client_side) = meet(raw_key(1), Auth::fresh(), raw_key(2), &client);
-        assert!(matches!(client_side, Err(NetError::Pq(Refusal::OtherKey))), "{mode:?}");
+        // the same X25519 node key, another post-quantum key: refused, except in `learn`
+        // which refuses nobody (it protects nothing: the next lines) and says so in a note
+        let other = Auth::fresh();
+        let (_, client_side) = meet(raw_key(1), other.clone(), raw_key(2), &client);
+        match mode {
+            Mode::Learn => {
+                assert_eq!(client_side.unwrap(), other.id());
+                let notes = client.notes().join("\n");
+                assert!(notes.contains("ATTENTION") && notes.contains("une autre clé post-quantique"), "{notes}");
+            }
+            _ => assert!(matches!(client_side, Err(NetError::Pq(Refusal::OtherKey))), "{mode:?}"),
+        }
+        // what the client remembers of the node did not move
+        assert_eq!(client.pin_of(&noise::public_bytes(&raw_key(1))), real.id());
         // the same X25519 node key and no proof at all
         let (_, client_side) = meet(raw_key(1), Auth::none(), raw_key(2), &client);
         match mode {
@@ -503,21 +514,192 @@ fn ce_que_l_operateur_a_ecrit_l_emporte_et_le_dossier_garde_les_cles() {
     let (node, pin) = ([1u8; 32], [2u8; 32]);
     let mut pins = Pins::new(Some(path.clone()), Default::default()).unwrap();
     assert!(pins.learn(&node, &pin) && !pins.learn(&node, &[3u8; 32]));
-    let text = std::fs::read_to_string(&path).unwrap();
-    let data: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(data[hex::encode(node)], Value::String(hex::encode(pin)));
+    assert_eq!(pins.origin(&node), Some("learned"));
+    let (fixed, learned) = pqauth::decode_pins(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(fixed.is_empty() && learned == std::collections::HashMap::from([(node, pin)]));
     assert_eq!(Pins::new(Some(path.clone()), Default::default()).unwrap().get(&node), Some(pin));
-    // a pin given by the operator wins over a learned one
-    let fixed = std::collections::HashMap::from([(node, [9u8; 32])]);
-    assert_eq!(Pins::new(Some(path.clone()), fixed).unwrap().get(&node), Some([9u8; 32]));
-    // a damaged file is not an empty file
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // a pin given by the operator when the node starts wins over a learned one
+    let config = std::collections::HashMap::from([(node, [9u8; 32])]);
+    let given = Pins::new(Some(path.clone()), config).unwrap();
+    assert_eq!((given.get(&node), given.origin(&node)), (Some([9u8; 32]), Some("config")));
+    // a damaged file is not an empty file, and a link is never followed
     std::fs::write(&path, "{not json").unwrap();
-    assert!(Pins::new(Some(path), Default::default()).is_err());
+    assert!(Pins::new(Some(path.clone()), Default::default()).err().unwrap().contains("illisible"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(format!("{folder}/ailleurs.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(format!("{folder}/ailleurs.json"), &path).unwrap();
+        assert!(Pins::new(Some(path.clone()), Default::default()).is_err());
+        std::fs::remove_file(format!("{folder}/node_pq_key.json")).unwrap();
+        std::os::unix::fs::symlink(format!("{folder}/ailleurs.json"), format!("{folder}/node_pq_key.json")).unwrap();
+        assert!(pqauth::load_or_create_key(&folder).err().unwrap().contains("illisible"));
+    }
     let _ = std::fs::remove_dir_all(&folder);
 
     // a pin fixed for a node key: the node that answers with another key is refused at
     // the first connection, nothing has to be learned first
     let mut client = Auth::fresh();
+    client.mode = Mode::Pinned;
     client.fix(std::collections::HashMap::from([(noise::public_bytes(&raw_key(1)), [7u8; 32])]));
     assert!(matches!(meet(raw_key(1), Auth::fresh(), raw_key(2), &client).1, Err(NetError::Pq(Refusal::OtherKey))));
+}
+
+fn temp_folder(name: &str) -> String {
+    let folder = std::env::temp_dir().join(format!("regam-pq-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder.to_str().unwrap().to_string()
+}
+
+fn table(v: &Value) -> std::collections::HashMap<[u8; 32], [u8; 32]> {
+    v.as_object().unwrap().iter().map(|(k, pin)| (hex::decode(k).unwrap().try_into().unwrap(), bytes(pin).try_into().unwrap())).collect()
+}
+
+#[test]
+fn ce_qu_un_noeud_decide_d_un_pair_est_ce_que_python_decide() {
+    let v = vectors();
+    let cases = v["admissions"].as_array().unwrap();
+    assert_eq!(cases.len(), 18);
+    let mut seen = std::collections::HashSet::new();
+    for case in cases {
+        let mode = Mode::parse(case["mode"].as_str().unwrap()).unwrap();
+        let pin = |v: &Value| v.as_str().map(|_| -> [u8; 32] { bytes(v).try_into().unwrap() });
+        let (pinned, proved) = (pin(&case["retenue"]), pin(&case["prouvee"]));
+        let verdict = pqauth::decide(mode, pinned.as_ref(), proved.as_ref());
+        assert_eq!(verdict.name(), case["verdict"].as_str().unwrap(), "{case}");
+        seen.insert(verdict.name());
+        // `learn` refuses nobody
+        assert!(mode != Mode::Learn || verdict.name().starts_with("accept"), "{case}");
+    }
+    assert_eq!(seen.len(), 6);
+}
+
+#[test]
+fn le_fichier_des_empreintes_est_lu_refuse_et_ecrit_comme_python() {
+    let v = vectors();
+    let e = &v["empreintes"];
+    assert_eq!(e["version"].as_u64(), Some(pqauth::PINS_VERSION));
+    assert_eq!(e["maximum"].as_u64(), Some(pqauth::MAX_LEARNED as u64));
+    for entry in e["lus"].as_array().unwrap() {
+        let (fixed, learned) = pqauth::decode_pins(entry["octets"].as_str().unwrap().as_bytes()).unwrap_or_else(|why| panic!("{} : {why}", entry["nom"]));
+        assert_eq!((fixed, learned), (table(&entry["fixed"]), table(&entry["learned"])), "{}", entry["nom"]);
+    }
+    assert!(e["refuses"].as_object().unwrap().len() >= 10);
+    for (name, text) in e["refuses"].as_object().unwrap() {
+        assert!(pqauth::decode_pins(text.as_str().unwrap().as_bytes()).is_err(), "{name}");
+    }
+    // the same pins, the same bytes: whichever node writes the file, it is the same file
+    for entry in &e["lus"].as_array().unwrap()[..2] {
+        let written = pqauth::encode_pins(&table(&entry["fixed"]), &table(&entry["learned"]));
+        assert_eq!(String::from_utf8(written).unwrap(), entry["octets"].as_str().unwrap(), "{}", entry["nom"]);
+    }
+}
+
+#[test]
+fn ce_que_l_operateur_fixe_ou_retire_compte_tout_de_suite() {
+    let folder = temp_folder("vivant");
+    let path = format!("{folder}/pq_pins.json");
+    let write = |fixed: &[([u8; 32], [u8; 32])], learned: &[([u8; 32], [u8; 32])]| {
+        // (as the operator's command does: a new file put in place of the old one)
+        let tmp = format!("{path}.essai");
+        std::fs::write(&tmp, pqauth::encode_pins(&fixed.iter().copied().collect(), &learned.iter().copied().collect())).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+    };
+    let (a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+    let mut node = Pins::new(Some(path.clone()), Default::default()).unwrap();
+    assert!(node.learn(&a, &[10u8; 32]) && node.learn(&b, &[20u8; 32]));
+    // the command forgets A and fixes C: the node still has its own view, until it looks
+    write(&[(c, [30u8; 32])], &[(b, [20u8; 32])]);
+    assert_eq!((node.get(&a), node.get(&c)), (Some([10u8; 32]), None));
+    node.refresh();
+    assert_eq!((node.get(&a), node.get(&b), node.get(&c)), (None, Some([20u8; 32]), Some([30u8; 32])));
+    assert_eq!(node.origin(&c), Some("fixed"));
+    // without that look, a change the node makes still starts from the file
+    let mut other = Pins::new(Some(path.clone()), Default::default()).unwrap();
+    write(&[(c, [30u8; 32])], &[]);
+    assert!(other.learn(&a, &[11u8; 32]));
+    let (fixed, learned) = pqauth::decode_pins(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(fixed == [(c, [30u8; 32])].into_iter().collect() && learned == [(a, [11u8; 32])].into_iter().collect());
+    assert_eq!(other.get(&b), None);
+    // the operator fixed a pin at the very moment the node was about to learn another one
+    write(&[(c, [30u8; 32]), (b, [21u8; 32])], &[(a, [11u8; 32])]);
+    assert!(!other.learn(&b, &[22u8; 32]));
+    assert_eq!(other.get(&b), Some([21u8; 32]));
+    // a file that cannot be read changes nothing
+    std::fs::write(&path, "{").unwrap();
+    node.refresh();
+    assert_eq!(node.get(&c), Some([30u8; 32]));
+    // ... and a pin learned meanwhile stays in memory: the damaged file is not replaced
+    assert!(node.learn(&[4u8; 32], &[40u8; 32]));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+    // the file removed by the operator: the node forgets with it, and writes what waited
+    std::fs::remove_file(&path).unwrap();
+    node.refresh();
+    assert_eq!((node.get(&c), node.get(&[4u8; 32])), (None, Some([40u8; 32])));
+    let _ = std::fs::remove_dir_all(&folder);
+
+    // in a real connection: a rotation fixed by the operator lets the node in again,
+    // and the key it showed before is refused from then on
+    let folder = temp_folder("rotation");
+    let path = format!("{folder}/pq_pins.json");
+    let client = Auth::new(pqauth::load_or_create_key(&folder).unwrap(), Mode::Pinned, Pins::new(Some(path.clone()), Default::default()).unwrap());
+    let (before, after) = (Auth::fresh(), Auth::fresh());
+    let server = noise::public_bytes(&raw_key(1));
+    assert!(meet(raw_key(1), before.clone(), raw_key(2), &client).1.is_ok());
+    assert_eq!(client.pin_of(&server), before.id());
+    assert!(matches!(meet(raw_key(1), after.clone(), raw_key(2), &client).1, Err(NetError::Pq(Refusal::OtherKey))));
+    let tmp = format!("{path}.essai");
+    std::fs::write(&tmp, pqauth::encode_pins(&[(server, after.id().unwrap())].into_iter().collect(), &Default::default())).unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    assert!(meet(raw_key(1), after.clone(), raw_key(2), &client).1.is_ok());
+    assert_eq!(client.origin_of(&server), Some("fixed"));
+    assert!(matches!(meet(raw_key(1), before, raw_key(2), &client).1, Err(NetError::Pq(Refusal::OtherKey))));
+    // the operator forgets it: in `pinned`, a node of the version before is let in again
+    std::fs::remove_file(&path).unwrap();
+    assert!(meet(raw_key(1), Auth::none(), raw_key(2), &client).1.is_ok());
+    assert!(!client.notes().is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn les_pairs_configures_sont_toujours_retenus() {
+    // Strangers filled the list: a configured peer that shows its key later is remembered.
+    let folder = temp_folder("priorite");
+    let path = format!("{folder}/pq_pins.json");
+    let strangers: std::collections::HashMap<[u8; 32], [u8; 32]> = (0..pqauth::MAX_LEARNED as u32)
+        .map(|i| {
+            let mut key = [0xEEu8; 32];
+            key[..4].copy_from_slice(&i.to_be_bytes());
+            (key, [9u8; 32])
+        })
+        .collect();
+    std::fs::write(&path, pqauth::encode_pins(&Default::default(), &strangers)).unwrap();
+    let mut pins = Pins::new(Some(path.clone()), Default::default()).unwrap();
+    let (configured, late) = ([1u8; 32], [2u8; 32]);
+    pins.priority.insert(configured);
+    assert!(!pins.learn(&late, &[5u8; 32]), "full for a stranger");
+    assert!(pins.learn(&configured, &[6u8; 32]), "never full for a configured peer");
+    let (_, learned) = pqauth::decode_pins(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(learned.len(), pqauth::MAX_LEARNED + 1);
+    assert_eq!(learned.get(&configured), Some(&[6u8; 32]));
+    assert_eq!(pins.get(&late), None);
+    let _ = std::fs::remove_dir_all(&folder);
+
+    // in a real connection: the node that answers does not remember a stranger that
+    // calls once, and always remembers a caller that is one of its configured peers
+    let (server, caller) = (Auth::fresh(), Auth::fresh());
+    let caller_key = noise::public_bytes(&raw_key(2));
+    assert!(meet(raw_key(1), server.clone(), raw_key(2), &caller).0.is_ok());
+    assert_eq!(server.pin_of(&caller_key), None);
+    server.prefer([caller_key]);
+    assert!(meet(raw_key(1), server.clone(), raw_key(2), &caller).0.is_ok());
+    assert_eq!(server.pin_of(&caller_key), caller.id());
+    assert!(server.notes().iter().any(|line| line.contains("retenue")));
 }

@@ -1179,29 +1179,91 @@ def run_node(home: str, genesis_path: str | None) -> None:
         raise SystemExit(f"le nœud ne démarre pas : {e}")
 
 
-def pq_cmd(home: str, mode: str | None = None, forget: str | None = None) -> None:
-    """The post-quantum proof of identity of a node (pqauth.py): its own fingerprint, what
-    it does with a peer that shows none, and which of its configured peers it already
-    knows. With `mode`: writes pq_auth in config.json (the node reads it when it starts).
-    With `forget` (a node key): removes what this node remembers of that node, for a
-    node whose ML-DSA key was lost and made again."""
-    cfg_path = os.path.join(home, "config.json")
-    if not os.path.exists(cfg_path):
-        raise SystemExit(f"aucun nœud dans {home} (config.json absent)")
-    with open(cfg_path) as f:
-        cfg = json.load(f)
+def _pq_committee(cfg: dict) -> set[bytes] | None:
+    """The addresses of the committee, asked to this server's own node. None when it does
+    not answer (stopped): the cards are then checked without that."""
+    url = f"http://127.0.0.1:{cfg.get('rpc_port', 0)}/validators"
     try:
-        fixed = pqauth.parse_pins(cfg.get("pq_pins"))
-        pins = pqauth.Pins(os.path.join(home, "pq_pins.json"), fixed)
-    except ValueError as e:
-        raise SystemExit(str(e))
-    key_path = os.path.join(home, "node_pq_key.json")
-    if os.path.exists(key_path):
-        with open(key_path) as f:
-            own = pqauth.fingerprint(bytes.fromhex(json.load(f)["public_key"])).hex()
-    else:
-        own = "pas encore créée (elle l'est au premier démarrage du nœud avec cette version)"
+        with urllib.request.urlopen(url, timeout=3) as resp:
+            return {parse_address(v["address"]) for v in json.loads(resp.read())["validators"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _pq_genesis_hash(home: str) -> bytes:
+    """The network this folder belongs to: what a signed card is bound to."""
+    for folder in (home, os.path.dirname(home)):
+        raw = pqauth.read_small(os.path.join(folder, "genesis.json"))
+        if raw is not None:
+            try:
+                genesis = Genesis.from_json(raw.decode())
+            except (GenesisFormatError, ValueError) as e:
+                raise SystemExit(f"genesis.json illisible : {e}")
+            return genesis.header(genesis.build_state(0)).hash
+    raise SystemExit(f"genesis.json introuvable dans {home} ni à côté : une fiche signée vaut pour un réseau")
+
+
+def _pq_origin(pins: "pqauth.Pins", node_key: bytes) -> str:
+    return {"config": "écrite dans config.json", "fixed": "fixée par fiche",
+            "learned": "apprise à la première connexion"}[pins.origin(node_key)]
+
+
+def pq_cmd(home: str, mode: str | None = None, forget: str | None = None, card: bool = False,
+           short: bool = False, cards: str | None = None, check: bool = False, fix: bool = False,
+           rotation: bool = False, new_key: bool = False, unsigned: bool = False) -> None:
+    """The post-quantum proof of identity of a node (pqauth.py), for its operator.
+
+    Alone: its own fingerprint, its mode, and what it keeps of its configured peers.
+    `card`: prints its identity card, signed by its validator key when it has one.
+    `check`, `fix`: compares the cards of a file (`cards`: its text) with what this node
+    keeps, or keeps them as fixed; `rotation`: a node of the file changed its key. A card
+    counts only when a member of the committee signed it, each member for one node; the
+    committee is asked to this server's own node. `unsigned`: the operator takes the
+    other cards too, on the word of the channel the file came through.
+    `mode`: writes pq_auth in config.json (the node reads it when it starts).
+    `forget` (a node key): removes what this node keeps of that node.
+    `new_key`: gives this node a new ML-DSA key (the old file is kept aside).
+
+    Launched as root on a folder that belongs to the node's user, it first becomes that
+    user (pqauth.drop_privileges): nothing in the folder is read or written as root."""
+    home = os.path.abspath(home)
+    try:
+        pqauth.drop_privileges(home)
+        raw = pqauth.read_small(os.path.join(home, "config.json"))
+        if raw is None:
+            raise SystemExit(f"aucun nœud dans {home} (config.json absent)")
+        cfg = json.loads(raw)
+        pins = pqauth.Pins(os.path.join(home, "pq_pins.json"), pqauth.parse_pins(cfg.get("pq_pins")), wait=5.0)
+        key_raw = pqauth.read_small(os.path.join(home, "node_pq_key.json"))
+        node_raw = pqauth.read_small(os.path.join(home, "node_key.json"))
+        own_pin = pqauth.fingerprint(bytes.fromhex(json.loads(key_raw)["public_key"])) if key_raw else None
+        own_key = bytes.fromhex(json.loads(node_raw)["public_key"]) if node_raw else None
+    except (ValueError, KeyError, TypeError, OSError) as e:      # FileError is a ValueError
+        raise SystemExit(str(e) if isinstance(e, pqauth.FileError) else f"dossier {home} illisible : {e!r}")
+    cfg_path = os.path.join(home, "config.json")
     current = cfg.get("pq_auth", pqauth.LEARN)
+    configured = []                                   # (node key or None, address) of the peers of config.json
+    for entry in cfg.get("peers", []):
+        node_key, _, addr = entry.rpartition("@")
+        configured.append((bytes.fromhex(node_key) if node_key else None, addr))
+
+    if new_key:
+        path = os.path.join(home, "node_pq_key.json")
+        try:
+            if own_pin is not None:
+                aside = f"{path}.remplacee-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+                os.rename(path, aside)
+                print(f"ancienne clé mise de côté : {aside}")
+            fresh = KeyPair.generate()
+            pqauth.write_key(path, fresh)
+        except OSError as e:
+            raise SystemExit(f"{path} : {e}. La clé n'a pas été changée.")
+        print(f"nouvelle clé post-quantique de ce nœud : empreinte {pqauth.fingerprint(fresh.public).hex()}")
+        print("1. Relance ce nœud : il prend sa nouvelle clé au démarrage. 2. Sauvegarde node_pq_key.json. "
+              "3. Donne sa nouvelle fiche (regam pq --fiche) aux autres nœuds : regam pq --fixer <fichier> "
+              "--rotation. Tant que ce n'est pas fait, ils le refusent.")
+        return
+
     if forget is not None:
         try:
             node_key = bytes.fromhex(forget)
@@ -1210,33 +1272,190 @@ def pq_cmd(home: str, mode: str | None = None, forget: str | None = None) -> Non
         if len(node_key) != 32:
             raise SystemExit("--oublier attend la clé de nœud du pair : 64 caractères hexadécimaux "
                              "(ce qui précède @ dans « peers »)")
-        if node_key in pins.fixed:
+        if node_key in pins.config:
             raise SystemExit("l'empreinte de ce pair est écrite dans config.json (pq_pins) : retire-la là, "
                              "puis relance le nœud. Rien n'a été modifié.")
         try:
-            removed = pins.forget(node_key)
-        except OSError as e:
+            where = pins.forget(node_key)
+        except (OSError, ValueError) as e:
             raise SystemExit(f"pq_pins.json : {e}. Rien n'a été modifié.")
-        if not removed:
+        if where is None:
             print(f"aucune clé post-quantique retenue pour le pair {forget[:16]}… : rien n'a été modifié")
         else:
-            print(f"pair {forget[:16]}… : sa clé post-quantique est oubliée. Ce nœud retiendra celle qu'il "
-                  "montrera à sa prochaine connexion (pas besoin de le relancer).")
+            print(f"pair {forget[:16]}… : sa clé post-quantique est oubliée (elle était "
+                  f"{'fixée par fiche' if where == 'fixed' else 'apprise'}). Ce nœud retiendra celle qu'il "
+                  "montrera à sa prochaine connexion (pas besoin de le relancer). Pour ne pas dépendre de "
+                  "cette première rencontre : regam pq --fixer avec sa fiche.")
         return
-    print(f"clé post-quantique de ce nœud : empreinte {own}")
+
+    if card:
+        if own_pin is None or own_key is None:
+            raise SystemExit("ce nœud n'a pas encore de clé post-quantique : elle est créée à son premier "
+                             "démarrage avec cette version")
+        validator = None
+        if not short and os.path.exists(os.path.join(home, "key.json")):
+            validator = _load_key(os.path.join(home, "key.json"))
+        genesis_hash = _pq_genesis_hash(home) if validator is not None else None
+        print(pqauth.make_card(own_key, own_pin, genesis_hash, validator))
+        print("fiche " + (f"signée par le validateur {format_address(validator.address)}" if validator is not None
+                          else "sans signature (ce nœud n'a pas de clé de validateur, ou --courte)"),
+              file=sys.stderr)
+        return
+
+    if check or fix:
+        genesis_hash = _pq_genesis_hash(home)
+        try:
+            listed = pqauth.parse_cards(cards or "", genesis_hash)
+        except ValueError as e:
+            raise SystemExit(f"fichier de fiches refusé : {e}. Rien n'a été modifié.")
+        if not listed:
+            raise SystemExit("aucune fiche dans ce fichier. Rien n'a été modifié.")
+        committee = _pq_committee(cfg)
+        outsiders = [c for c in listed if c.signer is not None and committee is not None
+                     and c.address not in committee]
+        others = [c for c in listed if c.node_key != own_key]
+        mine = next((c for c in listed if c.node_key == own_key), None)
+        # One validator, one node: a key that signs the cards of two nodes vouches for a
+        # node that is not its own.
+        by_signer: dict[bytes, list] = {}
+        for c in listed:
+            if c.signer is not None:
+                by_signer.setdefault(c.signer, []).append(c)
+        doubles = [c for same in by_signer.values() if len(same) > 1 for c in same]
+
+        def proven(c) -> bool:
+            """Signed by a member of the committee, which signs for this node only."""
+            return (c.signer is not None and committee is not None and c.address in committee
+                    and c not in doubles)
+
+        weak = [c for c in others if not proven(c) and c not in outsiders and c not in doubles]
+        bare = [c for c in weak if c.signer is None]
+        why_weak = " ; ".join(
+            ([f"{len(bare)} fiche(s) sans signature"] if bare else [])
+            + (["le nœud de ce serveur ne répond pas : impossible de savoir si les signataires siègent "
+                "au comité (démarre-le, puis relance)"] if len(weak) > len(bare) else []))
+
+        def signed_by(c) -> str:
+            if c.signer is None:
+                return "fiche sans signature"
+            seat = ("comité non consulté (nœud arrêté)" if committee is None else
+                    "membre du comité" if c.address in committee else "PAS MEMBRE DU COMITÉ")
+            return f"fiche signée par {format_address(c.address)} ({seat})"
+
+        def same_signer() -> str:
+            return ", ".join(c.node_key.hex()[:16] + "…" for c in doubles)
+
+        if fix:
+            if doubles:
+                raise SystemExit("refusé : une même clé de validateur signe les fiches de plusieurs nœuds ("
+                                 + same_signer() + "). Un validateur ne signe que la fiche de son propre "
+                                 "nœud. Rien n'a été modifié.")
+            if outsiders:
+                raise SystemExit("refusé : fiche signée par une clé qui n'est pas au comité, pour le nœud "
+                                 + ", ".join(c.node_key.hex()[:16] + "…" for c in outsiders)
+                                 + ". Rien n'a été modifié.")
+            if not others:
+                raise SystemExit("ce fichier ne contient que la fiche de ce nœud. Rien n'a été modifié.")
+            if weak and not unsigned:
+                raise SystemExit(f"refusé : {why_weak}. Une empreinte n'est fixée que d'après une fiche signée "
+                                 "par un membre du comité. Pour des nœuds qui ne sont pas validateurs, et "
+                                 "seulement si ce fichier t'est parvenu par un canal sûr : ajoute "
+                                 "--sans-signature. Rien n'a été modifié.")
+            try:
+                changed = pins.fix({c.node_key: c.pin for c in others}, rotation)
+            except pqauth.RotationNeeded as e:
+                raise SystemExit(
+                    "refusé : ce nœud retient déjà une AUTRE empreinte pour "
+                    + ", ".join(k.hex()[:16] + "…" for k in e.node_keys)
+                    + ". Si ce nœud a vraiment changé de clé (rotation, clé perdue), relance avec "
+                    "--rotation. Sinon, ne fais rien : cette fiche n'est pas la sienne. Rien n'a été modifié.")
+            except (OSError, ValueError) as e:
+                raise SystemExit(f"pq_pins.json : {e}. Rien n'a été modifié.")
+            for c in others:
+                state = "fixée" if c.node_key in changed else "déjà fixée, inchangée"
+                beaten = c.node_key in pins.config and pins.config[c.node_key] != c.pin
+                print(f"nœud {c.node_key.hex()[:16]}… : empreinte {c.pin.hex()} {state} ; {signed_by(c)}"
+                      + (" ; ATTENTION : config.json (pq_pins) dit autre chose et l'emporte" if beaten else ""))
+            print(f"{len(changed)} empreinte(s) fixée(s) dans pq_pins.json. Le nœud en tient compte à la "
+                  "prochaine connexion, sans être relancé.")
+            if weak:
+                print(f"ATTENTION : {len(weak)} de ces fiches ne sont garanties par aucune signature vérifiée "
+                      "d'un membre du comité. Elles valent ce que vaut le canal par lequel ce fichier est arrivé.")
+            return
+
+        good = 0
+        for c in others:
+            kept = pins.get(c.node_key)
+            if kept is None:
+                verdict = "PAS ENCORE VUE  "
+            elif kept == c.pin:
+                verdict, good = "IDENTIQUE       ", good + 1
+            else:
+                verdict = "DIFFÉRENTE      "
+            detail = "" if kept is None else f" ; ce nœud retient {kept.hex()[:16]}… ({_pq_origin(pins, c.node_key)})"
+            print(f"{verdict}nœud {c.node_key.hex()[:16]}… empreinte {c.pin.hex()[:16]}…{detail} ; {signed_by(c)}")
+        absent = [k for k, _ in configured if k is not None and k not in {c.node_key for c in listed}]
+        for k in absent:
+            print(f"ABSENT DU FICHIER pair configuré {k.hex()[:16]}…")
+        own_wrong = False                    # this node's own card: its fingerprint, and who signed it
+        if mine is None:
+            print("la fiche de ce nœud n'est pas dans le fichier")
+        elif mine.pin != own_pin:
+            own_wrong = True
+            print(f"ERREUR : le fichier donne pour CE nœud l'empreinte {mine.pin.hex()[:16]}…, la sienne est "
+                  f"{own_pin.hex()[:16] + '…' if own_pin else 'absente'}")
+        else:
+            validator_key = pqauth.read_small(os.path.join(home, "key.json"))
+            try:
+                validator = parse_address(json.loads(validator_key)["address"]) if validator_key else None
+            except (ValueError, KeyError, TypeError):
+                validator = None
+            if mine.signer is not None and validator is not None and mine.address != validator:
+                own_wrong = True
+                print("ERREUR : la fiche de CE nœud dans le fichier est signée par une autre clé que celle de "
+                      f"ce validateur ; {signed_by(mine)}")
+            else:
+                print(f"la fiche de ce nœud dans le fichier est la bonne ; {signed_by(mine)}")
+        for c in outsiders:
+            print(f"ERREUR : la fiche du nœud {c.node_key.hex()[:16]}… est signée par une clé qui n'est pas au comité")
+        if doubles:
+            print("ERREUR : une même clé de validateur signe les fiches de plusieurs nœuds (" + same_signer()
+                  + "). Un validateur ne signe que la fiche de son propre nœud")
+        sure = sum(1 for c in others if proven(c) and pins.get(c.node_key) == c.pin)
+        print(f"associations vérifiées : {good} sur {len(others)}, dont {sure} garantie(s) par la signature "
+              "d'un membre du comité")
+        if weak:
+            print(("ATTENTION" if unsigned else "ERREUR") + f" : {why_weak}. Ces fiches valent ce que vaut le "
+                  "canal par lequel ce fichier est arrivé" + ("" if unsigned else
+                                                              " (pour les accepter telles quelles : --sans-signature)"))
+        if (good != len(others) or absent or outsiders or doubles or own_wrong or (weak and not unsigned)):
+            raise SystemExit(1)
+        return
+
+    print("clé post-quantique de ce nœud : empreinte "
+          + (own_pin.hex() if own_pin is not None else
+             "pas encore créée (elle l'est au premier démarrage du nœud avec cette version)"))
     print(f"pq_auth : {current}")
-    known = missing = 0
-    for entry in cfg.get("peers", []):
-        node_key, _, addr = entry.rpartition("@")
-        if not node_key:
+    known = missing = unchecked = 0
+    for node_key, addr in configured:
+        if node_key is None:
             print(f"pair {addr} : sans clé de nœud dans config.json, rien n'est retenu pour lui")
             continue
-        pin = pins.get(bytes.fromhex(node_key))
+        pin = pins.get(node_key)
         known, missing = known + (pin is not None), missing + (pin is None)
-        print(f"pair {node_key[:16]}… ({addr}) : " + (f"clé post-quantique connue, empreinte {pin.hex()}"
-              if pin is not None else "pas encore de clé post-quantique connue"))
-    others = len(pins.learned) + len(pins.fixed) - known
-    print(f"pairs configurés : {known} connu(s), {missing} pas encore ; autres nœuds retenus : {max(others, 0)}")
+        unchecked += pins.origin(node_key) == "learned"
+        print(f"pair {node_key.hex()[:16]}… ({addr}) : " + (
+            f"clé post-quantique connue, empreinte {pin.hex()} ({_pq_origin(pins, node_key)})"
+            if pin is not None else "pas encore de clé post-quantique connue"))
+        if node_key in pins.config and pins.fixed.get(node_key, pins.config[node_key]) != pins.config[node_key]:
+            print("  attention : config.json (pq_pins) et pq_pins.json ne disent pas la même chose pour ce "
+                  "pair ; config.json l'emporte")
+    everything = set(pins.config) | set(pins.fixed) | set(pins.learned)
+    others = len(everything - {k for k, _ in configured})
+    print(f"pairs configurés : {known} connu(s), {missing} pas encore ; autres nœuds retenus : {others}")
+    if unchecked:
+        print(f"{unchecked} empreinte(s) apprise(s) à la première connexion, pas encore vérifiée(s) par fiche "
+              "(regam pq --verifier, puis --fixer)")
     if mode is None:
         return
     if mode != pqauth.LEARN and missing:
@@ -1249,10 +1468,10 @@ def pq_cmd(home: str, mode: str | None = None, forget: str | None = None) -> Non
         print(f"pq_auth vaut déjà {mode} : rien n'a été modifié")
         return
     cfg["pq_auth"] = mode
-    tmp = cfg_path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=2)
-    pqauth.replace_keeping_owner(tmp, cfg_path)
+    try:
+        pqauth.write_atomic(cfg_path, (json.dumps(cfg, indent=2) + "\n").encode())
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"config.json : {e}. Rien n'a été modifié.")
     print(f"pq_auth : {current} -> {mode}, écrit dans {cfg_path}. Relance le nœud pour qu'il le lise.")
 
 
@@ -2197,6 +2416,22 @@ def main() -> None:
     pq.add_argument("--oublier", metavar="CLE_DE_NOEUD",
                     help="oublie la clé post-quantique retenue pour ce pair (s'il a perdu la sienne et "
                          "en a une nouvelle)")
+    pq.add_argument("--fiche", action="store_true",
+                    help="affiche la fiche d'identité de ce nœud (clé de nœud, empreinte), signée par sa "
+                         "clé de validateur s'il en a une")
+    pq.add_argument("--courte", action="store_true", help="avec --fiche : sans signature (une ligne courte)")
+    pq.add_argument("--verifier", metavar="FICHIER",
+                    help="compare les fiches du fichier (- : entrée standard) à ce que ce nœud retient")
+    pq.add_argument("--fixer", metavar="FICHIER",
+                    help="retient comme fixées les empreintes des fiches du fichier (- : entrée standard)")
+    pq.add_argument("--rotation", action="store_true",
+                    help="avec --fixer : un nœud du fichier a changé de clé, remplace l'empreinte retenue")
+    pq.add_argument("--sans-signature", action="store_true",
+                    help="avec --verifier ou --fixer : prend aussi les fiches qu'aucune signature vérifiée d'un "
+                         "membre du comité ne garantit (des nœuds qui ne sont pas validateurs) ; elles valent "
+                         "ce que vaut le canal par lequel le fichier est arrivé")
+    pq.add_argument("--nouvelle-cle", action="store_true",
+                    help="donne à ce nœud une nouvelle clé post-quantique (l'ancienne est mise de côté)")
     s = sub.add_parser("send", help="envoie des REGAM")
     s.add_argument("--rpc", default=DEFAULT_RPC)
     s.add_argument("--key", required=True, help="fichier de clé (ex. testnet/faucet.json)")
@@ -2378,9 +2613,28 @@ def main() -> None:
     elif args.cmd == "node":
         run_node(args.home, args.genesis)
     elif args.cmd == "pq":
-        if args.mode and args.oublier:
-            raise SystemExit("--mode et --oublier : une chose à la fois")
-        pq_cmd(args.home, args.mode, args.oublier)
+        asked = [name for name, given in (("--mode", args.mode), ("--oublier", args.oublier),
+                                          ("--fiche", args.fiche), ("--verifier", args.verifier),
+                                          ("--fixer", args.fixer), ("--nouvelle-cle", args.nouvelle_cle)) if given]
+        if len(asked) > 1:
+            raise SystemExit(" et ".join(asked) + " : une chose à la fois")
+        if (args.courte and not args.fiche) or (args.rotation and not args.fixer):
+            raise SystemExit("--courte va avec --fiche, --rotation avec --fixer")
+        if args.sans_signature and not (args.verifier or args.fixer):
+            raise SystemExit("--sans-signature va avec --verifier ou --fixer")
+        cards = None
+        source = args.verifier or args.fixer
+        if source:       # read before the folder is touched: the file is the operator's, wherever it is
+            try:
+                raw = sys.stdin.buffer.read(pqauth.MAX_FILE) if source == "-" else pqauth.read_small(source)
+            except ValueError as e:
+                raise SystemExit(str(e))
+            if raw is None:
+                raise SystemExit(f"fichier introuvable : {source}")
+            cards = raw.decode("utf-8", "replace")
+        pq_cmd(args.home, args.mode, args.oublier, card=args.fiche, short=args.courte, cards=cards,
+               check=bool(args.verifier), fix=bool(args.fixer), rotation=args.rotation,
+               new_key=args.nouvelle_cle, unsigned=args.sans_signature)
     elif args.cmd == "send":
         send(args.rpc, args.key, args.to, args.amount)
     elif args.cmd in ("stake", "unstake"):
