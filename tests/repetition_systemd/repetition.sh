@@ -86,7 +86,7 @@ verifier() {
       id regam-essai >/dev/null 2>&1 && echo "RESTE : utilisateur regam-essai"
       nft list table inet regam_essai >/dev/null 2>&1 && echo "RESTE : table nftables regam_essai"
       systemctl list-units --all --no-legend "regam-essai*" | grep . && echo "RESTE : services"
-      pgrep -af essai_multisite && echo "RESTE : processus"
+      pgrep -af "[e]ssai_multisite" && echo "RESTE : processus"
       echo "mainnet simule : $(systemctl is-active regam-validator)"' || true
   done
 }
