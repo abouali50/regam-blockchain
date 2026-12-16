@@ -7,6 +7,7 @@
 # replaced by `docker exec` (ssh_docker.sh).
 #
 #   bash tests/repetition_systemd/repetition.sh preparer <image>   five machines
+#   bash tests/repetition_systemd/repetition.sh releve <commit>     the read-only survey
 #   bash tests/repetition_systemd/repetition.sh essai <commit>      the trial, full profile
 #   bash tests/repetition_systemd/repetition.sh verifier            nothing left of the trial
 #   bash tests/repetition_systemd/repetition.sh arreter             the machines removed
@@ -63,9 +64,11 @@ EOM
 
 essai() {
   local commit="$1"
+  # the tool of that commit, taken from the repository (the repository may be private)
+  git -C "$RACINE" show "$commit:deploy/essai_multisite.py" > "$TRAVAIL/outil-$commit.py"
   REGAM_SERVEURS="$TRAVAIL/serveurs.txt" REGAM_SSH="bash $ICI/ssh_docker.sh" REGAM_DEPOT=/depot \
-    REGAM_ESSAI_DOSSIER="$TRAVAIL/ordinateur" REGAM_ESSAI_OUTIL="$commit" \
-    bash "$RACINE/deploy/essai-multisite.sh" essai "$commit"
+    REGAM_ESSAI_DOSSIER="$TRAVAIL/ordinateur" REGAM_ESSAI_OUTIL="$commit" REGAM_ESSAI_OUTIL_FICHIER="$TRAVAIL/outil-$commit.py" \
+    bash "$RACINE/deploy/essai-multisite.sh" "${COMMANDE:-essai}" ${COMMANDE:+} $([ "${COMMANDE:-essai}" = essai ] && echo "$commit")
 }
 
 verifier() {
@@ -92,7 +95,8 @@ arreter() {
 case "${1:-}" in
   preparer) preparer "${2:?image}" ;;
   essai) essai "${2:?commit}" ;;
+  releve) COMMANDE=releve essai "${2:?commit}" ;;
   verifier) verifier ;;
   arreter) arreter ;;
-  *) echo "commandes : preparer <image>, essai <commit>, verifier, arreter" >&2; exit 1 ;;
+  *) echo "commandes : preparer <image>, releve <commit>, essai <commit>, verifier, arreter" >&2; exit 1 ;;
 esac
