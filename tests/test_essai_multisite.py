@@ -6,8 +6,12 @@ one, except that the nodes are plain processes: here there is no systemd, no oth
 no firewall and no mainnet validator beside. Those are tried on the real servers only.
 
 Author: Aziz Mernissi."""
+import http.server
 import importlib.util
+import json
 import os
+import threading
+import time
 import shutil
 import socket
 import subprocess
@@ -64,9 +68,39 @@ def repository(tmp_path):
     return depot, head
 
 
+class Mainnet:
+    """A stand-in for the mainnet validator of every server: its height grows, until frozen
+    or stopped. What the watchdog of each server watches in the rehearsal."""
+    def __init__(self):
+        self.height, self.frozen = 1000, False
+        stand_in = self
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if not stand_in.frozen:
+                    stand_in.height += 1
+                body = json.dumps({"height": stand_in.height, "validators": 5, "peers": 4,
+                                   "is_validator": True}).encode()
+                self.send_response(200 if self.path == "/status" else 404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 @pytest.fixture
 def trial(tmp_path):
     depot, head = repository(tmp_path)
+    mainnet = Mainnet()
     servers = tmp_path / "serveurs.txt"
     servers.write_text("# cinq serveurs\n" + "".join(f"srv{n} root@127.0.0.1\n" for n in range(1, 6)))
     env = dict(os.environ, FAUX_BASE=str(tmp_path / "serveurs"), FAUX_PORT=str(free_ports()),
@@ -74,16 +108,18 @@ def trial(tmp_path):
                REGAM_DEPOT=depot, REGAM_ESSAI_OUTIL=head, REGAM_ESSAI_OUTIL_FICHIER=TOOL,
                REGAM_ESSAI_DOSSIER=str(tmp_path / "ordinateur"), REGAM_ESSAI_BLOC_MS="200", REGAM_ESSAI_EPOQUE="40",
                REGAM_ESSAI_BLOCS="45", REGAM_ESSAI_PLUIE_S="3", REGAM_ESSAI_PLUIE_DEBIT="20",
-               REGAM_ESSAI_PLUIE_BLOCS="8", REGAM_ESSAI_ATTENTE="90", REGAM_ESSAI_TENIR="5")
+               REGAM_ESSAI_PLUIE_BLOCS="8", REGAM_ESSAI_ATTENTE="90", REGAM_ESSAI_TENIR="5", REGAM_ESSAI_PLUIES="1",
+               ESSAI_MAINNET_RPC=str(mainnet.port), ESSAI_GARDIEN_PAS_S="1", ESSAI_GARDIEN_MAINNET_S="8")
 
     def run(*command, timeout=900):
         done = subprocess.run(["bash", SCRIPT, *command], env=env, capture_output=True, text=True, timeout=timeout,
                               stdin=subprocess.DEVNULL)
         return done.returncode, done.stdout + done.stderr
     try:
-        yield run, tmp_path, head
+        yield run, tmp_path, head, mainnet
     finally:
         run("nettoyer")
+        mainnet.close()
 
 
 def nodes_running(tmp_path):
@@ -92,13 +128,15 @@ def nodes_running(tmp_path):
 
 
 def test_the_whole_trial_on_five_servers_of_one_machine(trial):
-    run, tmp_path, head = trial
+    run, tmp_path, head, mainnet = trial
     home = tmp_path / "ordinateur"
 
     code, said = run("releve")
     assert code == 0 and "Les 5 serveurs peuvent recevoir l'essai." in said and said.count("essai : pas installé") == 5
     assert not (tmp_path / "serveurs" / "srv1" / "opt").exists()           # the survey installs nothing
 
+    code, said = run("installer", "0" * 39)                               # the version tried must be given in full
+    assert code != 0 and "40 chiffres" in said and not (home / "versions.txt").exists()
     code, said = run("installer")
     assert code == 0, said
     assert "Le reseau d'essai tourne sur les 5 serveurs" in said and "ce n'est pas celui du mainnet" in said
@@ -121,7 +159,8 @@ def test_the_whole_trial_on_five_servers_of_one_machine(trial):
         assert f"Phase {phase} :" in said
     # each server was updated, asked for the proof, and came back each time
     assert said.count(f"version {BEFORE[:12]} -> {head[:12]}, nœud relancé") == 6      # five updates, and back from a rollback
-    assert said.count("réglage pinned, nœud relancé") == 5
+    assert said.count("réglage pinned, nœud relancé ; il dit l'avoir chargé") == 5
+    assert said.count("le validateur du mainnet suit sa chaîne") >= 5 * 5
     # the incidents: refused by the four others, the chain goes on, then back
     assert "SANS la clé post-quantique" in said and "clé post-quantique de la sauvegarde remise en place" in said
     assert said.count("0 pair(s)") == 3                                  # another key, a rotation, the version before
@@ -130,10 +169,11 @@ def test_the_whole_trial_on_five_servers_of_one_machine(trial):
     assert "refusé : il prouve une autre clé post-quantique" in said and "refusé : il ne prouve plus" in said
 
     report = (home / "rapport-essai-multisite.md").read_text()
+    assert "**Verdict de l'essai : RÉUSSI" in report, report[:600]
     for moment in ("avant-fixation", "apres-fixation", "apres-relance", "en-pinned", "apres-rotation", "final"):
         assert f"- {moment} : **20 associations identiques, 20 garanties**" in report, moment
     assert "- rotation-avant : **12 associations identiques, 12 garanties**" in report
-    assert "| reference | srv1 |" in report and "| pinned | srv5 |" in report and "| apres-mise-a-jour-learn | srv3 |" in report
+    assert "| reference-1 | srv1 |" in report and "| reference-2 | srv4 |" in report and "| pinned | srv5 |" in report and "| apres-mise-a-jour-learn | srv3 |" in report
     assert "dans les seuils" in report and "À EXAMINER" not in report
     assert "| exemptee-preuve | srv1 |" in report and "| non-exemptee-fausse | srv1 |" in report
     assert "'acceptée (HELLO reçu)'" in report and "'refusée'" in report and "sans réponse" not in report
@@ -154,27 +194,31 @@ def test_the_whole_trial_on_five_servers_of_one_machine(trial):
     code, said = run("rapport")
     assert code == 0 and (home / "rapport-essai-multisite.md").read_text() == report
 
-    # a server whose trial node is down stops the trial at once, with a plain word
-    env_node = dict(os.environ, ESSAI_RACINE=str(tmp_path / "serveurs" / "srv3"), ESSAI_SANS_SYSTEMD="1",
-                    ESSAI_PORT=str(int(trial_port(tmp_path, 3))), ESSAI_NOM="srv3")
-    tool = tmp_path / "serveurs" / "srv3" / "opt/regam-essai/outil/deploy/essai_multisite.py"
-    assert subprocess.run([sys.executable, str(tool), "arreter"], env=env_node, capture_output=True).returncode == 0
+    # The mainnet stops following its chain: on each server the watchdog stops the trial
+    # nodes ALONE, with no command from the operator's computer; the trial cannot go on.
+    mainnet.frozen = True
+    deadline = time.time() + 60
+    while time.time() < deadline and any((tmp_path / "serveurs" / f"srv{n}" / "var/lib/regam-essai/alarme.txt").exists()
+                                         is False for n in range(1, 6)):
+        time.sleep(1)
+    for n in range(1, 6):
+        alarm = (tmp_path / "serveurs" / f"srv{n}" / "var/lib/regam-essai/alarme.txt").read_text()
+        assert "validateur du mainnet" in alarm and "reste à la hauteur" in alarm, alarm
+    time.sleep(2)
+    assert nodes_running(tmp_path) == [], "le gardien n'a pas arrêté les nœuds d'essai"
+    code, said = run("etat")
+    assert said.count("LE GARDIEN A ARRÊTÉ L'ESSAI") == 5 and said.count("ne répond pas") == 5
     code, said = run("essai", "6")
-    assert code != 0 and "ARRET DE L ESSAI" in said and "srv3" in said
+    assert code != 0 and "ARRET DE L ESSAI" in said and "LE GARDIEN A ARRÊTÉ L'ESSAI" in said
 
     code, said = run("nettoyer")
     assert code == 0 and "L'essai est enleve des 5 serveurs" in said, said
+    assert said.count("vérifié, il ne reste rien de l'essai") == 5
     for n in range(1, 6):
         assert not (tmp_path / "serveurs" / f"srv{n}" / "opt").exists() or not os.listdir(tmp_path / "serveurs" / f"srv{n}" / "opt")
         assert not (tmp_path / "serveurs" / f"srv{n}" / "var/lib/regam-essai").exists()
     assert nodes_running(tmp_path) == []
     assert (home / "rapport-essai-multisite.md").exists() and not (home / "versions.txt").exists()
-
-
-def trial_port(tmp_path, n):
-    config = tmp_path / "serveurs" / f"srv{n}" / "var/lib/regam-essai/noeud/config.json"
-    import json
-    return json.load(open(config))["p2p_port"]
 
 
 def test_the_server_tool_never_works_on_the_folders_or_ports_of_the_mainnet(monkeypatch):
@@ -187,8 +231,13 @@ def test_the_server_tool_never_works_on_the_folders_or_ports_of_the_mainnet(monk
     assert not {tool.CODE, tool.DONNEES, tool.NOEUD, tool.TEMOIN} & set(tool.INTERDITS)
     assert not {tool.PORT, tool.PORT + 1, tool.PORT + 10, tool.PORT + 11} & tool.PORTS_PRIS
     unit = tool.UNITE.format(role="noeud", user=tool.UTILISATEUR, code=tool.VERSION, outil=tool.OUTIL, home=tool.NOEUD,
-                             journal=tool.journal_de("noeud"))
-    for line in ("User=regam-essai", "Restart=no", "CPUQuota=50%", "CPUWeight=20", "MemoryMax=768M", "Nice=10",
+                             journal=tool.journal_de("noeud"), memoire=tool.MEMOIRES["noeud"])
+    # on a real server a mainnet validator is always expected: never "none here, all is well"
+    assert tool.MAINNET_ATTENDU and tool.mainnet.__doc__ and "EXPECTED" in tool.mainnet.__doc__
+    # the backup holds the signing state; the trial takes at most 768 MB, and asks 1 500 free
+    assert {"sign_state.json", "sign_state.json.block"} <= set(tool.CLES)
+    assert tool.MEMOIRES == {"noeud": "512M", "temoin": "256M"} and tool.MEMOIRE_MIN >= 768 + tool.GARDIEN_RESERVE
+    for line in ("User=regam-essai", "Restart=no", "CPUQuota=50%", "CPUWeight=20", "MemoryMax=512M", "Nice=10",
                  "ProtectSystem=strict", "ReadWritePaths=/var/lib/regam-essai/noeud", "NoNewPrivileges=yes"):
         assert line in unit, line
     assert "[Install]" not in unit and "WantedBy" not in unit
@@ -205,3 +254,39 @@ def test_the_server_tool_never_works_on_the_folders_or_ports_of_the_mainnet(monk
     # the rounds missed, read from the wait between two blocks
     assert [tool.manques(gap, 2000) for gap in (2000, 2600, 5000, 9200, 14500)] == [0, 0, 1, 2, 3]
     assert [tool.manques(gap, 200) for gap in (200, 800, 3200, 7300)] == [0, 0, 1, 2]
+
+
+def test_the_watchdog_stops_the_trial_when_the_mainnet_or_the_operator_goes_silent(tmp_path, monkeypatch):
+    """One look of the watchdog (gardien_regarde), with the clock in hand."""
+    spec = importlib.util.spec_from_file_location("essai_multisite_gardien", TOOL)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    beat = tmp_path / "battement"
+    beat.write_text("")
+    heights = {"now": 10}
+    monkeypatch.setattr(tool, "MAINNET_ATTENDU", True)
+    monkeypatch.setattr(tool, "BATTEMENT", str(beat))
+    monkeypatch.setattr(tool, "GARDIEN_MAINNET", 40.0)
+    monkeypatch.setattr(tool, "GARDIEN_SILENCE", 600.0)
+    monkeypatch.setattr(tool, "GARDIEN_RESERVE", 1)
+    monkeypatch.setattr(tool, "rpc", lambda port, path, timeout=4: None if heights["now"] is None else {"height": heights["now"]})
+    memo = {}
+    assert tool.gardien_regarde(memo, now=0) is None
+    heights["now"] = 11
+    assert tool.gardien_regarde(memo, now=30) is None
+    assert tool.gardien_regarde(memo, now=69) is None                 # still 39 s
+    assert "reste à la hauteur 11 depuis 40 s" in tool.gardien_regarde(memo, now=70)
+    # gone altogether (service and API): an alarm, never "nothing to watch here"
+    memo, heights["now"] = {}, None
+    assert tool.gardien_regarde(memo, now=0) is None
+    assert "ne répond plus" in tool.gardien_regarde(memo, now=40)
+    # the operator's computer silent for ten minutes (connection lost, computer off)
+    memo, heights["now"] = {}, 50
+    old = time.time() - 601
+    os.utime(beat, (old, old))
+    assert "aucune commande de l'ordinateur" in tool.gardien_regarde(memo, now=0)
+    os.utime(beat, None)
+    assert tool.gardien_regarde(memo, now=1) is None
+    # memory short on the server
+    monkeypatch.setattr(tool, "GARDIEN_RESERVE", 10 ** 9)
+    assert "mémoire libre" in tool.gardien_regarde(memo, now=2)

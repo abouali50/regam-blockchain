@@ -51,12 +51,28 @@ UTILISATEUR = "regam-essai"
 SERVICES = {"noeud": "regam-essai", "temoin": "regam-essai-temoin"}
 DOSSIERS = {"noeud": NOEUD, "temoin": TEMOIN}
 VALIDATEURS = 5
-MAINNET_CODE, MAINNET_RPC = "/opt/regam", 26601
+MAINNET_CODE = "/opt/regam"
+# On a real server, a mainnet validator is ALWAYS expected beside the trial: its absence is
+# an alarm, never "nothing to watch". In a rehearsal (ESSAI_RACINE), only if a stand-in is given.
+MAINNET_RPC = int(os.environ.get("ESSAI_MAINNET_RPC") or 26601)
+MAINNET_ATTENDU = not RACINE or bool(os.environ.get("ESSAI_MAINNET_RPC"))
+# The watchdog (action "gardien"), one per server, running for as long as the trial is
+# installed. It stops the trial nodes of its server, alone, as soon as one of these is seen:
+GARDIEN_PAS = float(os.environ.get("ESSAI_GARDIEN_PAS_S", "3"))              # seconds between two looks
+GARDIEN_MAINNET = float(os.environ.get("ESSAI_GARDIEN_MAINNET_S", "40"))     # mainnet height still for that long
+GARDIEN_SILENCE = float(os.environ.get("ESSAI_GARDIEN_SILENCE_S", "600"))    # no word from the operator's computer
+GARDIEN_RESERVE = int(os.environ.get("ESSAI_GARDIEN_RESERVE_MO", "700"))     # memory left to the server, in MB
+MEMOIRE_MIN = 1500          # MB available before the install: the trial takes at most 512 + 256
+BATTEMENT, ALARME, INVENTAIRE = DONNEES + "/battement", DONNEES + "/alarme.txt", DONNEES + "/inventaire.json"
+SERVICE_GARDIEN = "regam-essai-gardien"
 # Nothing of the trial may ever be one of these.
 INTERDITS = ("/opt/regam", "/var/lib/regam", "/var/lib/regam-validator", "/opt/regam-rsvm",
              "/var/lib/regam-rsvm", "/var/lib/regam-rsvm-public", "/var/lib/regam-rsvm-rust")
 PORTS_PRIS = set(range(26600, 26608)) | set(range(27600, 27622))
-CLES = ("key.json", "node_key.json", "node_pq_key.json", "pq_pins.json", "config.json", "genesis.json")
+# What a validator's backup must hold. sign_state.json (and .block) is what keeps it from
+# signing twice at a height it already signed: a node restored without it could.
+CLES = ("key.json", "node_key.json", "node_pq_key.json", "pq_pins.json", "config.json", "genesis.json",
+        "sign_state.json", "sign_state.json.block")
 MOTIFS = {      # what a node writes in its log, by the name the orchestrator uses
     "autre-cle": "refusé : il prouve une autre clé post-quantique",
     "sans-preuve": "refusé : il ne prouve plus la clé post-quantique",
@@ -74,6 +90,7 @@ Group={user}
 WorkingDirectory={code}
 ExecStart=/usr/bin/env python3 {outil}/tests/lanceur_fautes.py {home}
 Restart=no
+OOMScoreAdjust=500
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 StandardOutput=append:{journal}
@@ -89,13 +106,28 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-MemoryMax=768M
+MemoryMax={memoire}
 CPUQuota=50%
 CPUWeight=20
 IOWeight=20
 Nice=10
 TasksMax=128
 """
+
+UNITE_GARDIEN = """[Unit]
+Description=REGAM Blockchain - ESSAI multisite, gardien : arrete l'essai si le mainnet ne suit plus
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/env python3 {outil}/deploy/essai_multisite.py gardien
+Restart=on-failure
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Nice=-5
+MemoryMax=96M
+"""
+MEMOIRES = {"noeud": "512M", "temoin": "256M"}
 
 
 def dit(*parts):
@@ -124,7 +156,14 @@ def lance(command, check=True, **kw):
     return done
 
 
-def garde_fous():
+def garde_fous(alarme=True):
+    if alarme and os.path.exists(ALARME):
+        echec("LE GARDIEN A ARRÊTÉ L'ESSAI sur ce serveur : " + open(ALARME).read().strip())
+    if os.path.isdir(DONNEES):
+        try:
+            os.utime(BATTEMENT, None) if os.path.exists(BATTEMENT) else open(BATTEMENT, "w").close()
+        except OSError:
+            pass
     for path in (CODE, DONNEES):
         if path[len(RACINE):] in INTERDITS or not path[len(RACINE):].endswith("regam-essai"):
             echec(f"{path} n'est pas un dossier de l'essai")
@@ -194,6 +233,7 @@ def actif(role):
 
 
 def demarre(role):
+    gardien_demarre()
     if actif(role):
         return
     if not os.path.exists(DOSSIERS[role] + "/config.json"):
@@ -243,6 +283,93 @@ def _arrete(role, pid, brutal):
         lance(["systemctl", "reset-failed", SERVICES[role]], check=False)
     else:
         lance(["systemctl", "stop", SERVICES[role]], check=False)
+
+
+def gardien_actif():
+    if SANS_SYSTEMD:
+        try:
+            pid = int(open(DONNEES + "/gardien.pid").read())
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except (OSError, ValueError):
+            return False
+    return lance(["systemctl", "is-active", "--quiet", SERVICE_GARDIEN], check=False).returncode == 0
+
+
+def gardien_demarre():
+    """The watchdog runs before any trial node does, and for as long as the trial is here."""
+    if gardien_actif():
+        return
+    if SANS_SYSTEMD:
+        with open(DONNEES + "/journal-gardien.txt", "ab") as log:
+            p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "gardien"], stdout=log, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ, PYTHONUNBUFFERED="1"))
+        with open(DONNEES + "/gardien.pid", "w") as f:
+            f.write(str(p.pid))
+    else:
+        lance(["systemctl", "start", SERVICE_GARDIEN])
+    for _ in range(20):
+        if gardien_actif():
+            return
+        time.sleep(0.25)
+    echec("le gardien de l'essai ne démarre pas : aucun nœud d'essai ne démarre sans lui")
+
+
+def memoire_libre_mo():
+    with open("/proc/meminfo") as f:
+        return next(int(line.split()[1]) for line in f if line.startswith("MemAvailable")) // 1024
+
+
+def gardien_regarde(memo, now=None):
+    """One look of the watchdog. `memo` keeps, between looks, the last mainnet height and
+    since when it has not moved. Returns why the trial must stop, or None."""
+    now = time.monotonic() if now is None else now
+    if MAINNET_ATTENDU:
+        status = rpc(MAINNET_RPC, "/status", timeout=3)
+        height = status.get("height") if status else None
+        if height is not None and height != memo.get("hauteur"):
+            memo["hauteur"], memo["depuis"] = height, now
+        memo.setdefault("depuis", now)
+        if now - memo["depuis"] >= GARDIEN_MAINNET:
+            seen = "ne répond plus" if height is None else f"reste à la hauteur {height}"
+            return f"le validateur du mainnet de ce serveur {seen} depuis {int(now - memo['depuis'])} s"
+    try:
+        silent = time.time() - os.path.getmtime(BATTEMENT)
+    except OSError:
+        silent = 0.0
+    if silent >= GARDIEN_SILENCE:
+        return f"aucune commande de l'ordinateur de l'opérateur depuis {int(silent)} s (connexion perdue ?)"
+    free = memoire_libre_mo()
+    if free < GARDIEN_RESERVE:
+        return f"mémoire libre du serveur : {free} Mo, sous la réserve de {GARDIEN_RESERVE} Mo"
+    return None
+
+
+def gardien_arrete_tout(why):
+    with open(ALARME, "w") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())} : {why}\n")
+    for role in SERVICES:
+        pid = _pid(role)
+        if pid is not None:
+            _arrete(role, pid, brutal=True)
+    dit(f"{nom_serveur()} : GARDIEN : {why}. Nœuds d'essai arrêtés.")
+
+
+def a_gardien(a):
+    """Runs on its own, as root, for as long as the trial is installed (service
+    regam-essai-gardien). Stops the trial nodes of this server, alone, without waiting for
+    the operator's computer, if the mainnet validator of this server stops following its
+    chain, if the operator's computer has been silent too long, or if memory runs short.
+    The mainnet validator itself is never touched."""
+    memo = {}
+    dit(f"{nom_serveur()} : gardien en marche (mainnet {'surveillé' if MAINNET_ATTENDU else 'absent'}, "
+        f"immobile au plus {GARDIEN_MAINNET:g} s, silence au plus {GARDIEN_SILENCE:g} s, réserve {GARDIEN_RESERVE} Mo)")
+    while os.path.isdir(DONNEES) and not os.path.exists(ALARME):
+        why = gardien_regarde(memo)
+        if why:
+            gardien_arrete_tout(why)
+            return
+        time.sleep(GARDIEN_PAS)
 
 
 def usage(role):
@@ -319,14 +446,19 @@ def a_nous(path):
 # ---------------------------------------------------------------- the mainnet: read only
 
 def mainnet():
-    """What this tool may know of the mainnet validator of this server. Nothing is written."""
-    if RACINE:
+    """What this tool may know of the mainnet validator of this server. Nothing is written.
+    "present" says whether one is EXPECTED here: on a real server always, even when it no
+    longer answers (that is precisely what must be seen)."""
+    if not MAINNET_ATTENDU:
         return {"present": False}
-    services = [s for s in ("regam-validator", "regam-node@1", "regam-node@2")
-                if lance(["systemctl", "is-active", "--quiet", s], check=False).returncode == 0]
     status = rpc(MAINNET_RPC, "/status") or {}
-    commit = lance(["git", "-C", MAINNET_CODE, "rev-parse", "HEAD"], check=False).stdout.strip()
-    return {"present": bool(services) or bool(status), "services": services, "commit": commit,
+    if SANS_SYSTEMD:                                    # rehearsal: a stand-in answers on MAINNET_RPC
+        services = ["simulé"] if status else []
+    else:
+        services = [s for s in ("regam-validator", "regam-node@1", "regam-node@2")
+                    if lance(["systemctl", "is-active", "--quiet", s], check=False).returncode == 0]
+    commit = lance(["git", "-C", MAINNET_CODE, "rev-parse", "HEAD"], check=False).stdout.strip() if not RACINE else ""
+    return {"present": True, "services": services, "commit": commit,
             "hauteur": status.get("height"), "validateurs": status.get("validators"), "pairs": status.get("peers"),
             "siege": status.get("is_validator")}
 
@@ -381,8 +513,9 @@ def a_releve(a):
     parent = os.path.dirname(DONNEES) if os.path.exists(os.path.dirname(DONNEES)) else "/"
     disk_gb = shutil.disk_usage(parent).free / 1e9
     cores, load = os.cpu_count() or 1, os.getloadavg()[0]
-    if free_mb < 1200:
-        obstacles.append(f"mémoire libre : {free_mb} Mo (il en faut 1 200)")
+    if free_mb < MEMOIRE_MIN:
+        obstacles.append(f"mémoire libre : {free_mb} Mo (il en faut {MEMOIRE_MIN} : l'essai en prend au plus 768, "
+                         f"et le gardien en garde {GARDIEN_RESERVE} pour le reste du serveur)")
     if disk_gb < 3:
         obstacles.append(f"disque libre : {disk_gb:.1f} Go (il en faut 3)")
     if load > cores:
@@ -454,22 +587,33 @@ def a_installer(a):
         else:
             lance(["git", "-C", path, "checkout", "-q", "--detach", commit])
     lance(["chmod", "-R", "go+rX", CODE])          # the service and `regam pq` read it as another user
+    # What the trial creates is written down as it is created: the clean-up removes that and
+    # nothing else (a user, a unit or a firewall rule that existed before stays).
+    inventory = {"utilisateur": False, "unites": [], "ufw": [], "outil": a.outil, "avant": a.avant}
     if not SANS_SYSTEMD:
         if lance(["id", UTILISATEUR], check=False).returncode != 0:
             lance(["useradd", "--system", "--no-create-home", "--home-dir", DONNEES, "--shell", "/usr/sbin/nologin",
                    UTILISATEUR])
-        for role in SERVICES:
-            with open(f"/etc/systemd/system/{SERVICES[role]}.service", "w") as f:
-                f.write(UNITE.format(role=role, user=UTILISATEUR, code=VERSION, outil=OUTIL, home=DOSSIERS[role],
-                                     journal=journal_de(role)))
+            inventory["utilisateur"] = True
+        units = {SERVICES[role]: UNITE.format(role=role, user=UTILISATEUR, code=VERSION, outil=OUTIL, home=DOSSIERS[role],
+                                              journal=journal_de(role), memoire=MEMOIRES[role]) for role in SERVICES}
+        units[SERVICE_GARDIEN] = UNITE_GARDIEN.format(outil=OUTIL)
+        for name, text in units.items():
+            path = f"/etc/systemd/system/{name}.service"
+            if os.path.exists(path):
+                echec(f"{path} existe déjà et n'a pas été créé par l'essai : rien n'est modifié")
+            with open(path, "w") as f:
+                f.write(text)
+            inventory["unites"].append(name)
         lance(["systemctl", "daemon-reload"])
-        opened = []
-        if shutil.which("ufw") and "Status: active" in lance(["ufw", "status"], check=False).stdout:
+        status = lance(["ufw", "status"], check=False).stdout if shutil.which("ufw") else ""
+        if "Status: active" in status:
             for port in (PORT, PORT + 10):
-                lance(["ufw", "allow", f"{port}/tcp"])
-                opened.append(port)
-        with open(DONNEES + "/pare-feu.json", "w") as f:
-            json.dump(opened, f)
+                if f"{port}/tcp" not in status:
+                    lance(["ufw", "allow", f"{port}/tcp"])
+                    inventory["ufw"].append(port)
+    with open(INVENTAIRE, "w") as f:
+        json.dump(inventory, f)
     dit(f"{nom_serveur()} : essai installé (code {CODE}, données {DONNEES}, version de départ {a.avant[:12]}), rien n'est démarré")
     resultat(installe=dict(outil=a.outil, avant=a.avant))
 
@@ -609,8 +753,12 @@ def etat(role="noeud"):
 
 
 def a_etat(a):
-    garde_fous()
+    garde_fous(alarme=False)
+    if os.path.exists(ALARME):
+        dit(f"{nom_serveur()} : LE GARDIEN A ARRÊTÉ L'ESSAI : {open(ALARME).read().strip()}")
     e = etat(a.role)
+    e["alarme"] = open(ALARME).read().strip() if os.path.exists(ALARME) else None
+    e["gardien"] = gardien_actif()
     e["mainnet"] = mainnet()
     if e["repond"]:
         dit(f"{nom_serveur()} : essai ({a.role}) hauteur {e['hauteur']}, {e['pairs']} pair(s), {e['validateurs']} validateurs, "
@@ -667,6 +815,8 @@ def a_comparer(a):
         echec(f"{len(states)} état(s) reçu(s), {a.serveurs} attendus")
     problems = []
     for name, e in states:
+        if e.get("alarme"):
+            problems.append(f"{name} : LE GARDIEN A ARRÊTÉ L'ESSAI : {e['alarme']}")
         if not e.get("repond"):
             problems.append(f"{name} : le nœud d'essai ne répond pas")
         m = e.get("mainnet") or {}
@@ -770,10 +920,20 @@ def a_mode(a):
     out = pq(["--mode", a.mode])
     if out.returncode != 0:
         echec(f"mode : {out.stderr.strip()[-400:]}")
+    mark = taille_journal()
     arrete("noeud")
     demarre("noeud")
-    dit(f"{nom_serveur()} : réglage {a.mode}, nœud relancé")
-    resultat(mode=a.mode)
+    # what the node says it loaded when it started, not what the file says
+    loaded, limit = None, time.monotonic() + 30
+    while loaded is None and time.monotonic() < limit:
+        for line in journal_depuis("noeud", mark).splitlines():
+            if "(pq_auth : " in line:
+                loaded = line.rsplit("(pq_auth : ", 1)[1].split(")")[0]
+        time.sleep(0.3)
+    if loaded != a.mode:
+        echec(f"le nœud relancé dit avoir chargé le réglage {loaded!r}, pas {a.mode!r}")
+    dit(f"{nom_serveur()} : réglage {a.mode}, nœud relancé ; il dit l'avoir chargé")
+    resultat(mode=dict(demande=a.mode, charge=loaded))
 
 
 def a_nouvelle_cle(a):
@@ -843,11 +1003,25 @@ def a_mesurer(a):
             echec(f"mesure « {a.nom} » : la hauteur {a.de} n'est pas atteinte")
         time.sleep(0.3)
     use0, log0, faults0, t0 = usage(a.role), taille_journal(a.role), len(fautes(a.role)), time.time()
-    while (rpc(port, "/status") or {}).get("height", -1) < a.a:
+    # When each block ARRIVED HERE, seen by this server's own clock: the timestamps written
+    # in the blocks are the proposer's, the same on every server, and say nothing of the
+    # delay to this site. Looked at every 0.1 s.
+    arrived, peak, touched = {}, 0, time.monotonic()
+    while True:
+        height = (rpc(port, "/status", timeout=2) or {}).get("height", -1)
+        now = time.time()
+        for h in range(max(a.de, max(arrived, default=a.de - 1) + 1), height + 1):
+            arrived.setdefault(h, now)
+        if height >= a.a:
+            break
         if time.monotonic() > limit:
             echec(f"mesure « {a.nom} » : la hauteur {a.a} n'est pas atteinte en {a.delai} s ; fin du journal :\n"
                   + fin_du_journal(a.role))
-        time.sleep(0.3)
+        if time.monotonic() - touched > 5:
+            current, touched = usage(a.role), time.monotonic()
+            peak = max(peak, (current or (0, 0, 0))[1] or 0)
+            garde_fous()                                   # the watchdog's alarm, and the heartbeat
+        time.sleep(0.1)
     use1, spent = usage(a.role), time.time() - t0
     stamps = []
     for h in range(a.de, a.a + 1):
@@ -857,19 +1031,23 @@ def a_mesurer(a):
         stamps.append(block["timestamp_ms"])
     gaps = [b - x for x, b in zip(stamps, stamps[1:])]
     usual = statistics.median(gaps)
+    local = [int(1000 * (arrived[h + 1] - arrived[h])) for h in range(a.de, a.a) if h in arrived and h + 1 in arrived]
     written = journal_depuis(a.role, log0).splitlines()
     notable = [line for line in written if "bloc #" not in line]
     new_faults = fautes(a.role)[faults0:]
     m = dict(nom=a.nom, role=a.role, de=a.de, a=a.a, blocs=len(gaps), secondes=round(spent, 1),
              attente_mediane_ms=int(usual), attente_p95_ms=int(centile(gaps, 0.95)), attente_p99_ms=int(centile(gaps, 0.99)),
              attente_max_ms=int(max(gaps)), tours_manques=sum(manques(g, usual) for g in gaps),
+             arrivee_mediane_ms=int(statistics.median(local)), arrivee_p95_ms=int(centile(local, 0.95)),
+             arrivee_p99_ms=int(centile(local, 0.99)), arrivee_max_ms=int(max(local)),
              journal_lignes=len(notable), journal_octets=sum(len(line) + 1 for line in written),
              journal_extraits=[line[:160] for line in notable[:6]], fautes=new_faults[:20], fautes_nombre=len(new_faults))
     if use0 and use1:
         m.update(calcul_pct=round(100 * max(use1[0] - use0[0], 0) / max(spent, 0.001), 1),
-                 memoire_mo=round((use1[1] or 0) / 1e6, 1), memoire_max_mo=round((use1[2] or use1[1] or 0) / 1e6, 1))
-    dit(f"{nom_serveur()} « {a.nom} » : {m['blocs']} blocs en {m['secondes']} s ; attente médiane {m['attente_mediane_ms']} ms, "
-        f"p95 {m['attente_p95_ms']} ms, max {m['attente_max_ms']} ms ; tours manqués {m['tours_manques']} ; "
+                 memoire_mo=round((use1[1] or 0) / 1e6, 1),
+                 memoire_max_mo=round(max(use1[2] or 0, peak, use1[1] or 0) / 1e6, 1))
+    dit(f"{nom_serveur()} « {a.nom} » : {m['blocs']} blocs en {m['secondes']} s ; arrivée ici : médiane {m['arrivee_mediane_ms']} ms, "
+        f"p95 {m['arrivee_p95_ms']} ms, max {m['arrivee_max_ms']} ms ; tours manqués {m['tours_manques']} ; "
         f"calcul {m.get('calcul_pct', '?')} % d'un cœur ; mémoire {m.get('memoire_mo', '?')} Mo ; "
         f"journal {m['journal_lignes']} ligne(s) ; fautes comptées {m['fautes_nombre']}")
     resultat(mesure=m)
@@ -922,23 +1100,32 @@ def a_temoin_installer(a):
 
 
 def a_sauvegarder(a):
-    """What an operator backs up of a validator: its keys, its post-quantum key, the pins."""
+    """What an operator backs up of a validator: its keys, its post-quantum key, the pins,
+    and its signing state. Taken with the node STOPPED, and it stays stopped: a backup of a
+    running validator holds a signing state that is already late, and a node restored from
+    it could sign a second time at heights it signed after the backup."""
     garde_fous()
+    arrete("noeud")
     names = [n for n in CLES if os.path.exists(os.path.join(NOEUD, n))]
+    if "sign_state.json" not in names:
+        echec("pas d'état de signature (sign_state.json) dans le dossier du nœud : sauvegarde refusée")
     fd = os.open(SAUVEGARDE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as f, tarfile.open(fileobj=f, mode="w") as tar:
         for name in names:
             tar.add(os.path.join(NOEUD, name), arcname=name)
-    dit(f"{nom_serveur()} : sauvegarde faite ({', '.join(names)})")
+    dit(f"{nom_serveur()} : nœud arrêté, sauvegarde faite ({', '.join(names)})")
     resultat(sauvegarde=names)
 
 
 def a_effacer_noeud(a):
-    """The server is lost: the node's whole folder goes, chain included. The backup stays."""
+    """The server is lost: the node's whole folder goes, chain included. The backup stays.
+    Only right after a backup, with the node not restarted since: else the backup's
+    signing state would be late."""
     garde_fous()
     if not os.path.exists(SAUVEGARDE):
         echec("pas de sauvegarde : rien n'est effacé")
-    arrete("noeud")
+    if actif("noeud"):
+        echec("le nœud a été relancé depuis la sauvegarde : elle est en retard sur son état de signature. Rien n'est effacé")
     shutil.rmtree(NOEUD)
     dit(f"{nom_serveur()} : dossier du nœud d'essai effacé (la sauvegarde reste)")
 
@@ -950,6 +1137,8 @@ def a_restaurer(a):
     wanted = [n for n in CLES if not (a.sans_cle_pq and n == "node_pq_key.json")]
     with open(SAUVEGARDE, "rb") as f:
         names = _deballe(io.BytesIO(f.read()), wanted)
+    if "sign_state.json" not in names:
+        echec("la sauvegarde n'a pas d'état de signature : le nœud restauré ne doit pas démarrer")
     dit(f"{nom_serveur()} : restauré depuis la sauvegarde ({', '.join(names)})"
         + (" SANS la clé post-quantique" if a.sans_cle_pq else ""))
     resultat(restauration=dict(fichiers=names, sans_cle_pq=a.sans_cle_pq))
@@ -997,13 +1186,15 @@ def rapport(lines):
         m = r["mainnet"]
         out.append(f"| {name} | {r['coeurs']} | {r['charge']} | {r['memoire_libre_mo']} Mo | "
                    f"{(m.get('commit') or '—')[:12]} | {m.get('hauteur', '—')} |")
-    out += ["", "## Mesures", "", "| Mesure | Serveur | Blocs | Attente médiane | p95 | p99 | max | Tours manqués | Calcul | Mémoire | Journal | Fautes |",
+    out += ["", "## Mesures", "", "Attente entre l'arrivée de deux blocs sur ce serveur, à sa propre horloge.", "",
+            "| Mesure | Serveur | Blocs | Attente médiane | p95 | p99 | max | Tours manqués | Calcul | Mémoire (au plus haut) | Journal | Fautes |",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     measures = of("mesure")
     for name, m in measures:
-        out.append(f"| {m['nom']} | {name}{' (témoin)' if m['role'] == 'temoin' else ''} | {m['blocs']} | {m['attente_mediane_ms']} ms | "
-                   f"{m['attente_p95_ms']} ms | {m['attente_p99_ms']} ms | {m['attente_max_ms']} ms | {m['tours_manques']} | "
-                   f"{m.get('calcul_pct', '?')} % | {m.get('memoire_mo', '?')} Mo | {m['journal_lignes']} l. | {m['fautes_nombre']} |")
+        out.append(f"| {m['nom']} | {name}{' (témoin)' if m['role'] == 'temoin' else ''} | {m['blocs']} | {m['arrivee_mediane_ms']} ms | "
+                   f"{m['arrivee_p95_ms']} ms | {m['arrivee_p99_ms']} ms | {m['arrivee_max_ms']} ms | {m['tours_manques']} | "
+                   f"{m.get('calcul_pct', '?')} % | {m.get('memoire_mo', '?')} Mo ({m.get('memoire_max_mo', '?')}) | "
+                   f"{m['journal_lignes']} l. | {m['fautes_nombre']} |")
     waits = of("attente")
     out += ["", "## Retour d'un serveur relancé", "",
             "Secondes entre la relance du nœud et le moment où il a retrouvé tous ses pairs et rattrapé la chaîne.", "",
@@ -1079,23 +1270,67 @@ def rapport(lines):
         c[0], c[1] = c[0] + 1, c[1] and m.get("avance", False)
     for name, (count, ok, present) in checks.items():
         out.append(f"| {name} | {count} | {'oui' if ok else 'NON'} |" if present else f"| {name} | {count} | (pas de validateur du mainnet) |")
-    out += ["", "## Comparaison avec la mesure de référence", ""]
-    ref = {name: m for name, m in measures if m["nom"] == "reference" and m["role"] == "noeud"}
-    verdicts = []
+    out += ["", "## Comparaison avec la mesure de référence", "",
+            "Référence de chaque serveur : la moins bonne de ses deux mesures de la phase 0. Les attentes sont celles de "
+            "l'arrivée des blocs SUR ce serveur, à sa propre horloge.", ""]
+    verdicts, incomplete = [], []
+    ref = {}
     for name, m in measures:
-        if m["role"] != "noeud" or m["nom"] in ("reference",) or m["nom"].startswith("pluie") or name not in ref:
+        if m["role"] == "noeud" and m["nom"].startswith("reference"):
+            r = ref.setdefault(name, {"arrivee_p95_ms": 0, "tours_manques": 0, "memoire_max_mo": 0, "n": 0})
+            r["arrivee_p95_ms"] = max(r["arrivee_p95_ms"], m.get("arrivee_p95_ms", 0))
+            r["tours_manques"] = max(r["tours_manques"], m["tours_manques"])
+            r["memoire_max_mo"] = max(r["memoire_max_mo"], m.get("memoire_max_mo") or m.get("memoire_mo") or 0)
+            r["n"] += 1
+    expected = ("apres-mise-a-jour-learn", "pinned")
+    for name in servers:
+        if ref.get(name, {}).get("n", 0) < 2:
+            incomplete.append(f"{name} : {ref.get(name, {}).get('n', 0)} mesure(s) de référence sur 2")
+        for wanted in expected:
+            if not any(n == name and m["nom"] == wanted and m["role"] == "noeud" for n, m in measures):
+                incomplete.append(f"{name} : mesure « {wanted} » absente")
+    for name, m in measures:
+        if m["role"] != "noeud" or m["nom"] not in expected or name not in ref:
             continue
         r = ref[name]
-        limit = int(1.25 * r["attente_p95_ms"] + 250)
-        late = m["attente_p95_ms"] > limit
-        missed = m["tours_manques"] > r["tours_manques"] + 2
-        memory = (m.get("memoire_mo") or 0) > (r.get("memoire_mo") or 0) + 64
-        verdict = "À EXAMINER" if (late or missed or memory) else "dans les seuils"
+        limit = int(1.25 * r["arrivee_p95_ms"] + 250)
+        memory = m.get("memoire_max_mo") or m.get("memoire_mo") or 0
+        bad = [what for what, over in (("p95", m.get("arrivee_p95_ms", 10 ** 9) > limit),
+                                       ("tours manqués", m["tours_manques"] > r["tours_manques"] + 2),
+                                       ("mémoire", memory > r["memoire_max_mo"] + 64)) if over]
+        verdict = "À EXAMINER (" + ", ".join(bad) + ")" if bad else "dans les seuils"
         verdicts.append(verdict)
-        out.append(f"- {m['nom']}, {name} : p95 {m['attente_p95_ms']} ms (seuil {limit} ms), tours manqués {m['tours_manques']} "
-                   f"(référence {r['tours_manques']}), mémoire {m.get('memoire_mo', '?')} Mo (référence {r.get('memoire_mo', '?')} Mo) : **{verdict}**")
+        out.append(f"- {m['nom']}, {name} : arrivée p95 {m.get('arrivee_p95_ms', '?')} ms (seuil {limit} ms), tours manqués "
+                   f"{m['tours_manques']} (seuil {r['tours_manques'] + 2}), mémoire au plus haut {memory} Mo "
+                   f"(seuil {round(r['memoire_max_mo'] + 64, 1)} Mo) : **{verdict}**")
     if not verdicts:
         out.append("Pas de mesure à comparer.")
+    # The verdict of the whole trial. Anything missing is INCOMPLET, never a success.
+    steps = [r for _, r in of("etape")]
+    finished = any(step.startswith("Essai termine") for step in steps)
+    if not finished:
+        incomplete.append("l'essai n'est pas allé jusqu'à la phase 6")
+    wanted_moments = ("avant-fixation", "apres-fixation", "en-pinned", "apres-rotation", "final")
+    for moment in wanted_moments:
+        same, sure = totals.get(moment, (0, 0))
+        if moment not in totals:
+            incomplete.append(f"associations « {moment} » non vérifiées")
+    failures = []
+    failures += [f"associations « {m} » : {totals[m][1]} garanties sur 20" for m in wanted_moments
+                 if m in totals and totals[m][1] != 20]
+    failures += [v for v in verdicts if v.startswith("À EXAMINER")]
+    if others:
+        failures.append(f"{len(others)} faute(s) AUTRE(S)")
+    failures += [f"mainnet de {name} : NON" for name, (count, ok, present) in checks.items() if present and not ok]
+    failures += [f"gardien : {r['alarme']}" for r in (e for _, e in of("etat")) if r.get("alarme")]
+    if failures:
+        overall = "ÉCHEC : " + " ; ".join(failures)
+    elif incomplete:
+        overall = "INCOMPLET : " + " ; ".join(incomplete)
+    else:
+        overall = "RÉUSSI : toutes les étapes faites, toutes les mesures dans les seuils"
+    out.insert(2, f"**Verdict de l'essai : {overall}**")
+    out.insert(3, "")
     out += ["", "## Étapes", ""]
     for name, r in of("etape"):
         out.append(f"- {r}")
@@ -1108,37 +1343,77 @@ def a_etape(a):
 
 
 def a_nettoyer(a):
-    """Remove everything of the trial from this server. The mainnet is not touched."""
-    garde_fous()
+    """Remove from this server what the trial created, and only that (inventaire.json), then
+    check that nothing of it is left. The mainnet is not touched. Fails if anything remains."""
+    garde_fous(alarme=False)
+    try:
+        inventory = json.load(open(INVENTAIRE))
+    except (OSError, ValueError):
+        inventory = {"utilisateur": False, "unites": [], "ufw": []}
     removed = []
+    if SANS_SYSTEMD:
+        for name in ("gardien.pid",):
+            try:
+                os.kill(int(open(f"{DONNEES}/{name}").read()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+    else:
+        for name in [SERVICE_GARDIEN] + list(SERVICES.values()):
+            lance(["systemctl", "stop", name], check=False)
     for role in SERVICES:
-        if os.path.exists(DONNEES):
-            arrete(role, brutal=True)
-        unit = f"/etc/systemd/system/{SERVICES[role]}.service"
-        if not SANS_SYSTEMD and os.path.exists(unit):
-            lance(["systemctl", "disable", "-q", SERVICES[role]], check=False)
-            os.remove(unit)
-            removed.append(unit)
+        pid = _pid(role) if os.path.exists(DONNEES) else None
+        if pid is not None:
+            _arrete(role, pid, brutal=True)
     if not SANS_SYSTEMD:
+        for name in inventory.get("unites", []):
+            unit = f"/etc/systemd/system/{name}.service"
+            if os.path.exists(unit):
+                os.remove(unit)
+                removed.append(unit)
+            lance(["systemctl", "reset-failed", name], check=False)
         lance(["systemctl", "daemon-reload"], check=False)
-        try:
-            for port in json.load(open(DONNEES + "/pare-feu.json")):
-                lance(["ufw", "delete", "allow", f"{int(port)}/tcp"], check=False)
-                removed.append(f"règle ufw {port}/tcp")
-        except (OSError, ValueError):
-            pass
+        for port in inventory.get("ufw", []):
+            lance(["ufw", "delete", "allow", f"{int(port)}/tcp"], check=False)
+            removed.append(f"règle ufw {port}/tcp")
+        if inventory.get("utilisateur") and lance(["id", UTILISATEUR], check=False).returncode == 0:
+            lance(["userdel", UTILISATEUR], check=False)
+            removed.append(f"utilisateur {UTILISATEUR}")
     for path in (DONNEES, CODE):
         if os.path.exists(path):
             shutil.rmtree(path)
             removed.append(path)
-    if not SANS_SYSTEMD and lance(["id", UTILISATEUR], check=False).returncode == 0:
-        lance(["userdel", UTILISATEUR], check=False)
-        removed.append(f"utilisateur {UTILISATEUR}")
+    # What is left of the trial, if anything: then this is a failure, said as such.
+    left = [path for path in (DONNEES, CODE) if os.path.exists(path)]
+    if not SANS_SYSTEMD:
+        for name in inventory.get("unites", []) + list(SERVICES.values()) + [SERVICE_GARDIEN]:
+            if os.path.exists(f"/etc/systemd/system/{name}.service"):
+                left.append(f"/etc/systemd/system/{name}.service")
+            if lance(["systemctl", "is-active", "--quiet", name], check=False).returncode == 0:
+                left.append(f"service {name} en marche")
+        if inventory.get("utilisateur") and lance(["id", UTILISATEUR], check=False).returncode == 0:
+            left.append(f"utilisateur {UTILISATEUR}")
+        status = lance(["ufw", "status"], check=False).stdout if shutil.which("ufw") else ""
+        left += [f"règle ufw {port}/tcp" for port in inventory.get("ufw", []) if f"{port}/tcp" in status]
+    procs = lance(["pgrep", "-f", "regam-essai"], check=False).stdout.split() if not RACINE else \
+        lance(["pgrep", "-f", RACINE + "/var/lib/regam-essai"], check=False).stdout.split()
+    left += [f"processus {pid}" for pid in procs if int(pid) != os.getpid()]
+    for port in (PORT, PORT + 1, PORT + 10, PORT + 11):
+        probe = socket.socket()
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("0.0.0.0", port))
+        except OSError:
+            left.append(f"port {port} encore pris")
+        finally:
+            probe.close()
     dit(f"{nom_serveur()} : essai enlevé ({', '.join(removed) or 'il n y avait rien'})")
     seen = mainnet()
     if seen["present"]:
         dit(f"  mainnet : {', '.join(seen['services']) or 'SERVICE ARRÊTÉ'}, hauteur {seen['hauteur']}")
-    resultat(nettoye=removed)
+    resultat(nettoye=dict(enleve=removed, reste=left))
+    if left:
+        echec("il reste de l'essai sur ce serveur : " + ", ".join(left))
+    dit(f"{nom_serveur()} : vérifié, il ne reste rien de l'essai")
 
 
 def main():
@@ -1199,6 +1474,7 @@ def main():
     action("rapport", a_rapport)
     action("etape", a_etape, (("texte",), {}))
     action("nettoyer", a_nettoyer)
+    action("gardien", a_gardien)
     a = p.parse_args()
     a.fn(a)
 

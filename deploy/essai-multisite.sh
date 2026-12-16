@@ -4,8 +4,10 @@
 # Le plan, ce qui est mesure et ce qui arrete l'essai : docs/ESSAI-MULTISITE.md.
 #
 #   bash essai-multisite.sh releve       regarde les serveurs. Ne change rien.
-#   bash essai-multisite.sh installer    installe le reseau d'essai sur les cinq serveurs, a
-#                                        cote du mainnet, et le demarre (version d'avant)
+#   bash essai-multisite.sh installer <commit>
+#                                        installe le reseau d'essai sur les cinq serveurs, a
+#                                        cote du mainnet, et le demarre (version d'avant) ;
+#                                        <commit> : la version essayee, figee (40 chiffres)
 #   bash essai-multisite.sh essai        l'essai entier, environ 50 minutes, puis le rapport
 #   bash essai-multisite.sh essai 3      reprend l'essai a la phase 3
 #   bash essai-multisite.sh etat         ou en est le reseau d'essai, et le mainnet
@@ -39,6 +41,9 @@ BLOC_MS="${REGAM_ESSAI_BLOC_MS:-0}"          # 0: the block time of the mainnet
 PLUIE_S="${REGAM_ESSAI_PLUIE_S:-30}"
 PLUIE_DEBIT="${REGAM_ESSAI_PLUIE_DEBIT:-60}"
 PLUIE_BLOCS="${REGAM_ESSAI_PLUIE_BLOCS:-12}"
+# Phase 5 (rains of handshakes) only on servers that carry no mainnet validator: a
+# dedicated set, or the rehearsal on one machine. Never on the five validators (16 Dec. 2026).
+PLUIES="${REGAM_ESSAI_PLUIES:-0}"
 ATTENTE="${REGAM_ESSAI_ATTENTE:-240}"        # seconds a server may take to come back
 TENIR="${REGAM_ESSAI_TENIR:-20}"             # seconds a refused server is watched without any peer
 SERVEURS=5
@@ -215,7 +220,12 @@ cmd_releve() {
 cmd_installer() {
   local i sortie adresses=""
   [ ! -f "$DOSSIER/versions.txt" ] || { echo "Un essai est deja installe. Pour repartir de zero : bash essai-multisite.sh nettoyer" >&2; exit 1; }
-  OUTIL="${REGAM_ESSAI_OUTIL:-$(derniere_version)}"
+  OUTIL="${2:-${REGAM_ESSAI_OUTIL:-}}"
+  case "$OUTIL" in
+    ????????????????????????????????????????) ;;
+    *) echo "Donne la version a essayer, figee : bash essai-multisite.sh installer <commit de 40 chiffres>" >&2; exit 1 ;;
+  esac
+  case "$OUTIL" in *[!0-9a-f]*) echo "version invalide : $OUTIL" >&2; exit 1 ;; esac
   AVANT="${REGAM_ESSAI_AVANT:-$AVANT_DEFAUT}"
   APRES="${REGAM_ESSAI_APRES:-$OUTIL}"
   prendre_outil "$OUTIL"
@@ -241,7 +251,7 @@ cmd_installer() {
   # the first server must also reach the port of the witness of the second (phase 5)
   local temoin="${ADRESSES[1]%:*}:$(( ${ADRESSES[1]##*:} + 10 ))" plus
   for i in $INDICES; do
-    plus=""; [ "$i" != 0 ] || plus="--temoin $temoin"
+    plus=""; [ "$i" != 0 ] || [ "$PLUIES" != 1 ] || plus="--temoin $temoin"
     if ! sur_outil "$i" joindre --adresses "${adresses#,}" --moi "${ADRESSES[$i]}" $plus 2>&1 | tee -a "$JOURNAL"; then
       arret "${NOMS[$i]} ne joint pas tous les autres serveurs"
     fi
@@ -264,9 +274,11 @@ cmd_installer() {
 }
 
 phase_0() {
-  titre "Phase 0 : mesure de reference, tous les serveurs sur la version d'avant"
+  titre "Phase 0 : mesure de reference (deux fois), tous les serveurs sur la version d'avant"
   accord reference
-  mesure reference
+  mesure reference-1
+  accord entre-references
+  mesure reference-2
   accord apres-reference
   partout mainnet
 }
@@ -342,11 +354,12 @@ phase_4() {
 
   titre "4c : restauration SANS la cle post-quantique : les autres doivent le refuser"
   for j in $autres; do va "$j" repere; done
+  va $k sauvegarder
   va $k effacer-noeud
   va $k restaurer --sans-cle-pq
   va $k demarrer
   va $k attendre --nom tenu-a-l-ecart-autre-cle --pairs-max 0 --tenir "$TENIR" --delai 120
-  for j in $autres; do va "$j" attend-journal --motif autre-cle --facultatif --delai 20; done
+  for j in $autres; do va "$j" attend-journal --motif autre-cle --delai 30; done
   va 0 attendre --nom chaine-a-quatre-pendant-le-refus --pairs 3 --blocs 5 --delai "$ATTENTE"
   accord a-quatre-autre-cle "$autres"
   va $k remettre-cle-pq
@@ -362,13 +375,15 @@ phase_4() {
   retour "$k" retour-apres-rotation
   verifier apres-rotation "$INDICES" --fixees
   va $k sauvegarder
+  va $k demarrer
+  retour "$k" retour-apres-sauvegarde
   accord apres-rotation
 
   titre "4e : retour a la version d'avant sur un serveur, les autres en pinned"
   for j in $autres; do va "$j" repere; done
   va $k version "$AVANT"
   va $k attendre --nom tenu-a-l-ecart-version-d-avant --pairs-max 0 --tenir "$TENIR" --delai 120
-  for j in $autres; do va "$j" attend-journal --motif sans-preuve --facultatif --delai 20; done
+  for j in $autres; do va "$j" attend-journal --motif sans-preuve --delai 30; done
   va 0 attendre --nom chaine-a-quatre-pendant-le-retour-arriere --pairs 3 --blocs 5 --delai "$ATTENTE"
   accord a-quatre-version-d-avant "$autres"
   va $k version "$APRES"
@@ -388,6 +403,10 @@ pluie() {
 }
 phase_5() {
   local genre cible temoin h
+  if [ "$PLUIES" != 1 ]; then
+    titre "Phase 5 : pluies de poignees de main : NON FAITE sur ces serveurs (validateurs du mainnet)"
+    return
+  fi
   cible="${ADRESSES[1]}"
   temoin="${cible%:*}:$(( ${cible##*:} + 10 ))"
   titre "Phase 5 : pluies de poignees de main de ${NOMS[0]} vers ${NOMS[1]}"
@@ -413,6 +432,7 @@ phase_6() {
   verifier final "$INDICES" --fixees
   partout fautes --nom total
   partout mainnet
+  titre "Essai termine"
 }
 
 cmd_rapport() {
@@ -465,7 +485,7 @@ principal() {
   lire_serveurs
   case "$commande" in
     releve)    cmd_releve ;;
-    installer) cmd_installer ;;
+    installer) cmd_installer "$@" ;;
     essai)     versions; cmd_essai "${2:-0}" ;;
     etat)      versions; cmd_etat ;;
     rapport)   versions; cmd_rapport ;;
