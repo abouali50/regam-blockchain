@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""REGAM Blockchain - essai multisite : l'outil lancé SUR chaque serveur (version 3).
+"""REGAM Blockchain - essai multisite : l'outil lancé SUR chaque serveur (version 4).
 
 Personne ne tape ces commandes à la main : c'est deploy/essai-multisite.sh, lancé depuis
 l'ordinateur de l'opérateur, qui les envoie aux serveurs, dans l'ordre. Le plan de
@@ -15,18 +15,20 @@ sans y toucher :
     inventaire      /var/lib/regam-essai.inventaire.json
     services        regam-essai, regam-essai-gardien    regam-validator, regam-node@N
     ports           28600, 28601                        26600 à 26607
+    pare-feu        table nftables « regam_essai »      (ses propres règles, jamais touchées)
     utilisateur     regam-essai                         regam
 
 Le nœud d'essai passe après le validateur : un demi-cœur et 512 Mo au plus, priorité
-basse ; le gardien : un dixième de cœur et 96 Mo au plus. Ni l'un ni l'autre ne démarre
-avec le serveur. Du mainnet, cet outil ne fait que LIRE : le service tourne-t-il, quelle
-version, la hauteur avance-t-elle.
+basse ; le gardien : un dixième de cœur et 96 Mo au plus ; les commandes auxiliaires (git,
+regam pq) : priorité la plus basse, et sous systemd un quart de cœur et 256 Mo. Le port
+28600 n'accepte que les quatre autres serveurs. Du mainnet, cet outil ne fait que LIRE.
 
 Python 3.10 ou plus, sans autre dépendance que le code du dépôt.
 
 Auteur : Aziz Mernissi
 """
 import argparse
+import fcntl
 import hashlib
 import io
 import json
@@ -44,24 +46,31 @@ import urllib.request
 RACINE = os.environ.get("ESSAI_RACINE", "")                 # rehearsal only: another root for every path
 SANS_SYSTEMD = os.environ.get("ESSAI_SANS_SYSTEMD") == "1"  # rehearsal only: plain processes
 PORT = int(os.environ.get("ESSAI_PORT", "28600"))
-TENTATIVE = os.environ.get("ESSAI_TENTATIVE", "")           # the attempt every result belongs to
+TENTATIVE = os.environ.get("ESSAI_TENTATIVE", "")           # the attempt every result and every change belongs to
 PHASE = os.environ.get("ESSAI_PHASE", "")
 CODE = RACINE + "/opt/regam-essai"
 DONNEES = RACINE + "/var/lib/regam-essai"
 INVENTAIRE = RACINE + "/var/lib/regam-essai.inventaire.json"   # beside the data: written before anything else
+VERROU = RACINE + "/run/regam-essai.verrou"                     # one install or clean-up at a time
 DEPOT, VERSION, OUTIL = CODE + "/depot", CODE + "/code", CODE + "/outil"
 NOEUD, CREATION = DONNEES + "/noeud", DONNEES + "/creation"
 SAUVEGARDE, MANIFESTE = DONNEES + "/sauvegarde.tar", DONNEES + "/sauvegarde.json"
 CLE_EN_ATTENTE = DONNEES + "/cle-en-attente.json"       # key.json, kept out while a restored node catches up
 DEMARRAGES = DONNEES + "/demarrages.json"               # how many times the node was started
-RELANCE = DONNEES + "/relance.json"                     # when the node last went down (monotonic clock)
+RELANCE = DONNEES + "/relance.json"                     # first stop of the incident in progress (monotonic clock)
 HISTORIQUE = DONNEES + "/fautes-historique.txt"         # faults of node folders that were erased
 BATTEMENT, ALARME = DONNEES + "/battement.json", DONNEES + "/alarme.txt"
+GARDIEN_VU = DONNEES + "/gardien-vu.json"               # the watchdog's last look: it is alive and what it saw
+JOURNAL_GARDIEN = DONNEES + "/journal-gardien.txt"
 MARQUE = ".essai-multisite"                             # in each folder the trial creates: whose it is
 UTILISATEUR = "regam-essai"
 SERVICE, SERVICE_GARDIEN = "regam-essai", "regam-essai-gardien"
+TABLE_NFT = "regam_essai"
 VALIDATEURS = 5
 MAINNET_CODE = "/opt/regam"
+MAINNET_NUMERO = 7342
+MAINNET_GENESE = "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd"   # regam/upgrades.py
+MAINNET_SERVICE = "regam-validator"
 # On a real server, a mainnet validator is ALWAYS expected beside the trial: its absence is
 # an alarm, never "nothing to watch". In a rehearsal (ESSAI_RACINE), only if a stand-in is given.
 MAINNET_RPC = int(os.environ.get("ESSAI_MAINNET_RPC") or 26601)
@@ -70,11 +79,17 @@ GARDIEN_PAS = float(os.environ.get("ESSAI_GARDIEN_PAS_S", "3"))
 GARDIEN_MAINNET = float(os.environ.get("ESSAI_GARDIEN_MAINNET_S", "40"))
 GARDIEN_SILENCE = float(os.environ.get("ESSAI_GARDIEN_SILENCE_S", "600"))
 GARDIEN_RESERVE = int(os.environ.get("ESSAI_GARDIEN_RESERVE_MO", "700"))
-# Resources, all of the trial counted: the node and the watchdog.
-MEMOIRE_NOEUD_MO, MEMOIRE_GARDIEN_MO = 512, 96
-CPU_NOEUD, CPU_GARDIEN = 50, 10
-MEMOIRE_MIN = 1500                   # MB available before installing: 608 for the trial, the rest kept
-RETOUR_MAX = 240                     # seconds, from the node going down to a stable catch-up
+GARDIEN_FRAIS = max(15.0, 5 * GARDIEN_PAS)          # a watchdog not seen looking for longer is not running
+# Resources, all of the trial counted: the node, the watchdog, the auxiliary commands, the disk.
+MEMOIRE_NOEUD_MO, MEMOIRE_GARDIEN_MO, MEMOIRE_AUX_MO = 512, 96, 256
+CPU_NOEUD, CPU_GARDIEN, CPU_AUX = 50, 10, 25
+MEMOIRE_MIN = 1600                   # MB available before installing: 864 at most for the trial, 700 kept
+DISQUE_MIN_GO = 3                    # free before installing
+DISQUE_RESERVE_GO = 2                # the watchdog stops the trial below this
+VOLUME_CODE_MO, VOLUME_DONNEES_MO = 600, 2000
+RETOUR_MAX = 240                     # seconds, from the first stop of the node to a confirmed stable return
+TROU_MAX = 2.0                       # seconds without an answer that break an observation
+TENUE = 5.0                          # seconds a return must hold, height growing
 INTERDITS = ("/opt/regam", "/var/lib/regam", "/var/lib/regam-validator", "/opt/regam-rsvm",
              "/var/lib/regam-rsvm", "/var/lib/regam-rsvm-public", "/var/lib/regam-rsvm-rust")
 PORTS_PRIS = set(range(26600, 26608)) | set(range(27600, 27622))
@@ -149,10 +164,26 @@ def dit(*parts):
     print(*parts, flush=True)
 
 
+_IDENTITE = None
+
+
+def identite():
+    """What tells this machine from another: its machine-id (and, in a rehearsal, its root)."""
+    global _IDENTITE
+    if _IDENTITE is None:
+        try:
+            machine = open("/etc/machine-id").read().strip()
+        except OSError:
+            machine = socket.gethostname()
+        _IDENTITE = hashlib.sha256(f"{machine}|{RACINE}".encode()).hexdigest()[:24]
+    return _IDENTITE
+
+
 def resultat(**fields):
-    """One line the report is built from, with the attempt and the phase it belongs to."""
+    """One line the report is built from: the attempt, the phase, the machine."""
     dit("RESULTAT " + json.dumps(dict(fields, serveur=nom_serveur(), tentative=TENTATIVE, phase=PHASE,
-                                      quand=round(time.time(), 3)), ensure_ascii=False, sort_keys=True))
+                                      identite=identite(), repetition=bool(RACINE), quand=round(time.time(), 3)),
+                                 ensure_ascii=False, sort_keys=True))
 
 
 def echec(message, code=1):
@@ -165,6 +196,16 @@ def lance(command, check=True, **kw):
     if check and done.returncode != 0:
         echec(f"{' '.join(map(str, command))} : {(done.stderr or done.stdout).strip()[-600:]}")
     return done
+
+
+def auxiliaire(command):
+    """An auxiliary command (git, regam pq, regam init): lowest priority, and under systemd
+    its own memory and processor ceiling, so that it never takes from the validator."""
+    prefix = ["nice", "-n", "19"] + (["ionice", "-c", "3"] if shutil.which("ionice") else [])
+    if not SANS_SYSTEMD and shutil.which("systemd-run"):
+        prefix = ["systemd-run", "--scope", "--quiet", "-p", f"MemoryMax={MEMOIRE_AUX_MO}M",
+                  "-p", f"CPUQuota={CPU_AUX}%"] + prefix
+    return prefix + list(command)
 
 
 def rpc(port, path, timeout=4):
@@ -229,20 +270,45 @@ def port_libre(port):
         probe.close()
 
 
-def identite():
-    """What tells this machine from another: its machine-id (and, in a rehearsal, its root)."""
+def volume_mo(path):
+    total = 0
+    for top, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(top, name)).st_size
+            except OSError:
+                pass
+    return total / 1e6
+
+
+# ================================================================= inventory: what the trial owns
+
+def inventaire():
+    return lit_json(INVENTAIRE)
+
+
+def inventaire_valide():
+    """The inventory, if it is whole and belongs to THIS machine; otherwise None."""
+    inv = inventaire()
+    if not isinstance(inv, dict) or not inv.get("tentative") or inv.get("identite") != identite() \
+            or not isinstance(inv.get("crees"), list):
+        return None
+    return inv
+
+
+def a_nous_appartient(path, tentative):
     try:
-        machine = open("/etc/machine-id").read().strip()
+        return open(os.path.join(path, MARQUE)).read().strip() == tentative
     except OSError:
-        machine = socket.gethostname()
-    return hashlib.sha256(f"{machine}|{RACINE}".encode()).hexdigest()[:24]
+        return False
 
 
 # ================================================================= guards
 
-def garde_fous(alarme=True, gardien=True):
-    """Before any action: own folders and ports only; no alarm of the watchdog; and, once
-    the trial is installed, a watchdog that runs."""
+def garde_fous(alarme=True, gardien=True, tentative=True):
+    """Before any action: own folders and ports only; no alarm of the watchdog; once the
+    trial is installed, this machine and this attempt only (the inventory's), and a
+    watchdog that runs and has looked."""
     for path in (CODE, DONNEES):
         if path[len(RACINE):] in INTERDITS or not path[len(RACINE):].endswith("regam-essai"):
             echec(f"{path} n'est pas un dossier de l'essai")
@@ -250,10 +316,20 @@ def garde_fous(alarme=True, gardien=True):
         echec(f"le port {PORT} est réservé au mainnet ou au testnet RSVM")
     if not RACINE and hasattr(os, "geteuid") and os.geteuid() != 0:
         echec("à lancer en root (ou avec sudo)")
+    if tentative:
+        inv = inventaire()
+        if inv is None:
+            echec("l'essai n'est pas installé ici")
+        if inventaire_valide() is None:
+            echec("l'inventaire de l'essai n'est pas celui de cette machine, ou il est abîmé : rien n'est fait")
+        if not TENTATIVE or inv["tentative"] != TENTATIVE:
+            echec(f"cette commande est de la tentative {TENTATIVE or '(aucune)'}, l'essai installé ici est la "
+                  f"tentative {inv['tentative']} : rien n'est fait")
     if alarme and os.path.exists(ALARME):
         echec("LE GARDIEN A ARRÊTÉ L'ESSAI sur ce serveur : " + open(ALARME).read().strip())
     if gardien and os.path.exists(INVENTAIRE) and os.path.isdir(DONNEES) and not gardien_actif():
-        echec("le gardien de l'essai ne tourne pas sur ce serveur : rien ne continue sans lui")
+        echec("le gardien de l'essai ne tourne pas, ou n'a pas regardé récemment, sur ce serveur : rien ne "
+              "continue sans lui")
 
 
 # ================================================================= the mainnet: read only
@@ -266,32 +342,65 @@ def mainnet():
         return {"present": False}
     status = rpc(MAINNET_RPC, "/status") or {}
     if SANS_SYSTEMD:
-        services = ["simulé"] if status else []
+        service = bool(status)
     else:
-        services = [s for s in ("regam-validator", "regam-node@1", "regam-node@2")
-                    if lance(["systemctl", "is-active", "--quiet", s], check=False).returncode == 0]
+        service = lance(["systemctl", "is-active", "--quiet", MAINNET_SERVICE], check=False).returncode == 0
     commit = lance(["git", "-C", MAINNET_CODE, "rev-parse", "HEAD"], check=False).stdout.strip() if not RACINE else ""
-    return {"present": True, "services": services, "commit": commit, "hauteur": status.get("height"),
-            "validateurs": status.get("validators"), "pairs": status.get("peers"), "siege": status.get("is_validator")}
+    return {"present": True, "service": service, "commit": commit, "hauteur": status.get("height"),
+            "numero": status.get("chain_id"), "genese": status.get("genesis_hash"), "siege": status.get("is_validator"),
+            "pairs": status.get("peers"), "validateurs": status.get("validators"), "sommet": status.get("tip_hash")}
+
+
+def mainnet_defauts(m):
+    """What is wrong with what was read of the mainnet validator of this server."""
+    if not m.get("present"):
+        return []
+    out = []
+    if not m.get("service"):
+        out.append(f"le service {MAINNET_SERVICE} ne tourne pas")
+    if m.get("hauteur") is None:
+        out.append("son API ne répond pas")
+        return out
+    if m.get("numero") != MAINNET_NUMERO:
+        out.append(f"il est sur le réseau {m.get('numero')}, pas sur le mainnet ({MAINNET_NUMERO})")
+    if m.get("genese") != MAINNET_GENESE:
+        out.append("sa genèse n'est pas celle du mainnet")
+    if m.get("siege") is not True:
+        out.append("il n'est pas validateur")
+    if not m.get("pairs"):
+        out.append("il n'a aucun pair")
+    return out
 
 
 def mainnet_avance(seconds=40):
-    """Does the mainnet validator of this server follow its chain? A height going DOWN is
-    never progress."""
+    """Does the mainnet validator of this server follow its chain? Everything checked, and
+    a height going DOWN is never progress."""
     first = mainnet()
     if not first["present"]:
-        return first, True
-    if not first["services"] or first["hauteur"] is None:
-        return first, False
+        return first, True, []
+    wrong = mainnet_defauts(first)
+    if wrong:
+        return first, False, wrong
     limit = time.monotonic() + seconds
     while time.monotonic() < limit:
         time.sleep(2)
         now = (rpc(MAINNET_RPC, "/status") or {}).get("height")
-        if now is None or now < first["hauteur"]:
-            return dict(first, hauteur=now, recul=now is not None), False
+        if now is None:
+            return dict(first, hauteur=None), False, ["son API ne répond plus"]
+        if now < first["hauteur"]:
+            return dict(first, hauteur=now), False, [f"sa hauteur RECULE : {first['hauteur']} puis {now}"]
         if now > first["hauteur"]:
-            return dict(first, hauteur=now), True
-    return first, False
+            return dict(first, hauteur=now), True, []
+    return first, False, [f"sa hauteur reste à {first['hauteur']} pendant {seconds} s"]
+
+
+def mainnet_recents(height, count=10):
+    out = {}
+    for h in range(max(1, height - count), height + 1):
+        block = rpc(MAINNET_RPC, f"/block/{h}")
+        if isinstance(block, dict) and block.get("hash"):
+            out[str(h)] = block["hash"]
+    return out
 
 
 # ================================================================= the watchdog
@@ -310,10 +419,21 @@ def _pid(name):
     return int(out) if out.isdigit() and int(out) > 0 else None
 
 
-def gardien_actif():
+def gardien_vivant():
     if SANS_SYSTEMD:
         return _pid("gardien") is not None
     return lance(["systemctl", "is-active", "--quiet", SERVICE_GARDIEN], check=False).returncode == 0
+
+
+def gardien_actif():
+    """The watchdog runs, has looked within GARDIEN_FRAIS seconds, saw nothing wrong, and
+    watches the attempt of the inventory."""
+    if not gardien_vivant():
+        return False
+    vu = lit_json(GARDIEN_VU, {}) or {}
+    inv = inventaire_valide()
+    return (isinstance(vu, dict) and vu.get("ok") is True and inv is not None and vu.get("tentative") == inv["tentative"]
+            and time.time() - float(vu.get("quand", 0)) < GARDIEN_FRAIS)
 
 
 def memoire_libre_mo():
@@ -323,12 +443,26 @@ def memoire_libre_mo():
 
 def gardien_regarde(memo, now=None, wall=None):
     """One look of the watchdog. Returns why the trial must stop, or None. `memo` keeps the
-    highest mainnet height seen and since when it has not grown."""
+    attempt (from the inventory), the highest mainnet height seen and since when it has not
+    grown, and since when the mainnet validator has had no peer."""
     now = time.monotonic() if now is None else now
     wall = time.time() if wall is None else wall
+    memo["regards"] = memo.get("regards", 0) + 1
     if MAINNET_ATTENDU:
         status = rpc(MAINNET_RPC, "/status", timeout=3)
-        height = status.get("height") if isinstance(status, dict) else None
+        status = status if isinstance(status, dict) else {}
+        height = status.get("height")
+        if height is not None:
+            if status.get("chain_id") != MAINNET_NUMERO or status.get("genesis_hash") != MAINNET_GENESE:
+                return "l'API du mainnet de ce serveur donne une autre chaîne"
+            if status.get("is_validator") is not True:
+                return "le validateur du mainnet de ce serveur n'est plus validateur"
+            if not status.get("peers"):
+                memo.setdefault("sans_pair", now)
+                if now - memo["sans_pair"] >= GARDIEN_MAINNET:
+                    return f"le validateur du mainnet de ce serveur n'a aucun pair depuis {int(now - memo['sans_pair'])} s"
+            else:
+                memo.pop("sans_pair", None)
         if height is not None and memo.get("haut") is not None and height < memo["haut"]:
             return f"la hauteur du validateur du mainnet de ce serveur RECULE : {memo['haut']} puis {height}"
         if height is not None and (memo.get("haut") is None or height > memo["haut"]):
@@ -337,29 +471,39 @@ def gardien_regarde(memo, now=None, wall=None):
         if now - memo["depuis"] >= GARDIEN_MAINNET:
             seen = "ne répond plus" if height is None else f"reste à la hauteur {height}"
             return f"le validateur du mainnet de ce serveur {seen} depuis {int(now - memo['depuis'])} s"
+        if not SANS_SYSTEMD and memo["regards"] % 10 == 1 and \
+                lance(["systemctl", "is-active", "--quiet", MAINNET_SERVICE], check=False).returncode != 0:
+            return f"le service {MAINNET_SERVICE} de ce serveur ne tourne plus"
     # The operator's computer: only its pilot writes this file (action "battement").
     try:
         with open(BATTEMENT) as f:
             beat = json.load(f)
         when = float(beat["quand"])
-        if "tentative" in memo and beat.get("tentative") != memo["tentative"]:
-            return "le signal de présence vient d'une autre tentative"
+        if beat.get("tentative") != memo.get("tentative"):
+            return "le signal de présence vient d'une autre tentative que celle de l'inventaire"
     except FileNotFoundError:
         return "aucun signal de présence de l'ordinateur de l'opérateur"
     except (OSError, ValueError, KeyError, TypeError):
         return "le signal de présence de l'ordinateur de l'opérateur est illisible"
     if wall - when >= GARDIEN_SILENCE:
-        return f"aucun signal de l'ordinateur de l'opérateur depuis {int(wall - when)} s (connexion perdue ?)"
+        return f"aucun signal de l'ordinateur de l'opérateur depuis {int(wall - when)} s (connexion perdue ou pilote bloqué ?)"
     if when - wall > 60:
         return "le signal de présence est daté dans le futur"
     free = memoire_libre_mo()
     if free < GARDIEN_RESERVE:
         return f"mémoire libre du serveur : {free} Mo, sous la réserve de {GARDIEN_RESERVE} Mo"
+    if memo["regards"] % 20 == 1 and os.path.isdir(DONNEES):
+        disk = shutil.disk_usage(DONNEES).free / 1e9
+        if disk < DISQUE_RESERVE_GO:
+            return f"disque libre du serveur : {disk:.1f} Go, sous la réserve de {DISQUE_RESERVE_GO} Go"
+        used = volume_mo(DONNEES)
+        if used > VOLUME_DONNEES_MO:
+            return f"les données de l'essai occupent {used:.0f} Mo, au-delà de {VOLUME_DONNEES_MO} Mo"
     return None
 
 
-def gardien_arrete_noeud():
-    """Stop the trial node, by force. Never the mainnet."""
+def gardien_arrete_noeud(wait=10.0):
+    """Stop the trial node, by force, and check that it is gone. Never the mainnet."""
     if SANS_SYSTEMD:
         pid = _pid("noeud")
         if pid is not None:
@@ -370,32 +514,55 @@ def gardien_arrete_noeud():
     else:
         lance(["systemctl", "kill", "--signal=KILL", SERVICE], check=False)
         lance(["systemctl", "stop", SERVICE], check=False)
+    limit = time.monotonic() + wait
+    while time.monotonic() < limit:
+        if _pid("noeud") is None:
+            return True
+        time.sleep(0.2)
+    return _pid("noeud") is None
 
 
 def gardien_arrete_tout(why):
-    """The node first; then, if it can, the reason in alarme.txt. The node is stopped even
-    when the reason cannot be written."""
-    gardien_arrete_noeud()
-    dit(f"{time.strftime('%H:%M:%S')} {nom_serveur()} : GARDIEN : {why}. Nœud d'essai arrêté.")
+    """The node first, checked stopped; then, if it can, the reason in alarme.txt. The node
+    is stopped even when the reason cannot be written."""
+    stopped = gardien_arrete_noeud()
+    if not stopped:
+        why += " ; LE NŒUD D'ESSAI NE S'ARRÊTE PAS"
+    dit(f"{time.strftime('%H:%M:%S')} {nom_serveur()} : GARDIEN : {why}. "
+        + ("Nœud d'essai arrêté (vérifié)." if stopped else "Nouvelle tentative d'arrêt à chaque tour."))
     try:
-        with open(ALARME, "w") as f:
+        with open(ALARME, "a") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())} : {why}\n")
     except OSError as e:
         dit(f"{nom_serveur()} : GARDIEN : l'alarme n'a pas pu être écrite ({e}) ; le nœud reste arrêté")
+    return stopped
+
+
+def gardien_note(memo, ok):
+    try:
+        ecrit_json(GARDIEN_VU, {"quand": time.time(), "tentative": memo.get("tentative"), "ok": ok,
+                                "regards": memo.get("regards", 0), "pid": os.getpid()})
+    except OSError:
+        pass
 
 
 def a_gardien(a):
-    """Runs as root for as long as the trial is installed. Stops the trial node of this
-    server, alone, if: the mainnet validator of this server stops following its chain or
-    goes back; the operator's computer has been silent too long (or its signal is missing
-    or unreadable); memory runs short. Once it has stopped the node it keeps it stopped,
-    look after look, alarm file written or not. The mainnet validator is never touched."""
+    """Runs as root for as long as the trial is installed. Watches the attempt of the
+    VALIDATED inventory (also after a restart of the watchdog). Stops the trial node of this
+    server, alone, if the mainnet validator of this server is not what it must be or stops
+    following its chain; if the operator's computer is silent, or its signal wrong; if
+    memory or disk run short. Once it has stopped the node it keeps it stopped, look after
+    look. It writes each look (gardien-vu.json): a watchdog that stops looking is seen."""
     memo, alarm = {}, None
-    beat = lit_json(BATTEMENT, {})
-    if isinstance(beat, dict) and beat.get("tentative"):
-        memo["tentative"] = beat["tentative"]
-    dit(f"{nom_serveur()} : gardien en marche (mainnet {'surveillé' if MAINNET_ATTENDU else 'absent'}, "
-        f"immobile au plus {GARDIEN_MAINNET:g} s, silence au plus {GARDIEN_SILENCE:g} s, réserve {GARDIEN_RESERVE} Mo)")
+    inv = inventaire_valide()
+    if inv is None:
+        alarm = "inventaire absent, abîmé ou d'une autre machine : le gardien ne sait pas quelle tentative surveiller"
+        gardien_arrete_tout(alarm)
+    else:
+        memo["tentative"] = inv["tentative"]
+    dit(f"{nom_serveur()} : gardien en marche, tentative {memo.get('tentative')} (mainnet "
+        f"{'surveillé' if MAINNET_ATTENDU else 'absent'}, immobile au plus {GARDIEN_MAINNET:g} s, silence au plus "
+        f"{GARDIEN_SILENCE:g} s, réserve {GARDIEN_RESERVE} Mo)")
     while os.path.isdir(DONNEES):
         if alarm is None and os.path.exists(ALARME):
             alarm = open(ALARME).read().strip() or "alarme"
@@ -404,41 +571,43 @@ def a_gardien(a):
             if alarm:
                 gardien_arrete_tout(alarm)
         elif _pid("noeud") is not None:
-            gardien_arrete_noeud()
+            gardien_arrete_tout("le nœud d'essai tournait malgré l'alarme")
+        gardien_note(memo, alarm is None)
         time.sleep(GARDIEN_PAS)
 
 
 def a_battement(a):
     """Only the pilot on the operator's computer calls this: "I am still here"."""
     garde_fous(alarme=False, gardien=False)
-    if not os.path.isdir(DONNEES):
-        echec("l'essai n'est pas installé ici")
     ecrit_json(BATTEMENT, {"tentative": TENTATIVE, "quand": time.time()})
+    dit("BATTEMENT ok")
 
 
 def a_gardien_demarrer(a):
+    """Start the watchdog, and wait for its FIRST POSITIVE look: before it, no node starts."""
     garde_fous(gardien=False)
     if not os.path.exists(BATTEMENT):
         echec("pas de signal de présence : le gardien ne démarre pas sans lui")
-    if gardien_actif():
-        dit(f"{nom_serveur()} : le gardien tourne déjà")
-        return
-    if SANS_SYSTEMD:
-        with open(DONNEES + "/journal-gardien.txt", "ab") as log:
-            p = subprocess.Popen([sys.executable, OUTIL + "/deploy/essai_multisite.py", "gardien"], stdout=log,
-                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
-                                 env=dict(os.environ, PYTHONUNBUFFERED="1"))
-        with open(DONNEES + "/gardien.pid", "w") as f:
-            f.write(str(p.pid))
-    else:
-        lance(["systemctl", "start", SERVICE_GARDIEN])
-    for _ in range(20):
+    if not gardien_vivant():
+        if SANS_SYSTEMD:
+            with open(JOURNAL_GARDIEN, "ab") as log:
+                p = subprocess.Popen([sys.executable, OUTIL + "/deploy/essai_multisite.py", "gardien"], stdout=log,
+                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                                     env=dict(os.environ, PYTHONUNBUFFERED="1"))
+            with open(DONNEES + "/gardien.pid", "w") as f:
+                f.write(str(p.pid))
+        else:
+            lance(["systemctl", "start", SERVICE_GARDIEN])
+    limit = time.monotonic() + max(30.0, 4 * GARDIEN_PAS + 10)
+    while time.monotonic() < limit:
+        if os.path.exists(ALARME):
+            echec("le gardien a déjà donné l'alarme : " + open(ALARME).read().strip())
         if gardien_actif():
-            dit(f"{nom_serveur()} : gardien démarré")
+            dit(f"{nom_serveur()} : gardien démarré ; son premier regard est bon")
             resultat(gardien="demarre")
             return
         time.sleep(0.25)
-    echec("le gardien de l'essai ne démarre pas")
+    echec("le gardien de l'essai ne démarre pas, ou n'a pas eu de premier regard bon")
 
 
 # ================================================================= the trial node
@@ -460,6 +629,8 @@ def demarrages():
 def demarre():
     if actif():
         return
+    if not gardien_actif():
+        echec("le gardien n'a pas regardé récemment avec un résultat bon : le nœud d'essai ne démarre pas")
     if not os.path.exists(NOEUD + "/config.json"):
         echec(f"ce serveur n'a pas de nœud d'essai ({NOEUD})")
     ecrit_json(DEMARRAGES, {"n": demarrages() + 1})        # a backup older than this start is no longer valid
@@ -482,11 +653,13 @@ def demarre():
 
 
 def arrete(brutal=False):
-    """Stop the trial node. The moment it goes down starts the clock of its return."""
+    """Stop the trial node. The FIRST stop of an incident starts its clock; a later stop
+    before the return is confirmed does not restart it."""
     pid = _pid("noeud")
     if pid is None:
         return
-    ecrit_json(RELANCE, {"monotone": time.monotonic(), "quand": time.time()})
+    if not os.path.exists(RELANCE):
+        ecrit_json(RELANCE, {"monotone": time.monotonic(), "quand": time.time()})
     begun = time.time()
     if SANS_SYSTEMD:
         os.kill(pid, signal.SIGKILL if brutal else signal.SIGTERM)
@@ -563,7 +736,7 @@ def taille_journal():
 
 def fautes():
     """Every fault the node counted against a peer, those of erased folders included:
-    (time, weight, address, reason)."""
+    (time, weight, address, reason). None is dropped."""
     out = []
     for path in (HISTORIQUE, NOEUD + "/fautes.txt"):
         try:
@@ -587,23 +760,30 @@ def version_installee():
     return lance(["git", "-C", VERSION, "rev-parse", "HEAD"], check=False).stdout.strip()
 
 
-# ================================================================= inventory: what the trial owns
+# ================================================================= install: inventory, lock, firewall
+
+def regles_ufw():
+    if SANS_SYSTEMD or not shutil.which("ufw"):
+        return []
+    return sorted(line.strip() for line in lance(["ufw", "status"], check=False).stdout.splitlines()
+                  if any(f"{p}/tcp" in line or f" {p} " in f" {line} " for p in PORTS))
+
+
+def table_nft():
+    """The text of the trial's own nftables table, or None."""
+    if SANS_SYSTEMD or not shutil.which("nft"):
+        return None
+    done = lance(["nft", "list", "table", "inet", TABLE_NFT], check=False)
+    return done.stdout if done.returncode == 0 else None
+
 
 def etat_systeme():
-    """What the clean-up must find again: units, user, firewall rules, ports, folders."""
+    """What the clean-up must find again: units, user, firewall, ports, folders."""
     units = sorted(n for n in os.listdir("/etc/systemd/system") if n.startswith("regam-essai")) \
         if not SANS_SYSTEMD and os.path.isdir("/etc/systemd/system") else []
     user = (not SANS_SYSTEMD) and lance(["id", UTILISATEUR], check=False).returncode == 0
-    rules = []
-    if not SANS_SYSTEMD and shutil.which("ufw"):
-        rules = sorted(line.strip() for line in lance(["ufw", "status"], check=False).stdout.splitlines()
-                       if any(f"{p}/tcp" in line for p in PORTS))
-    return {"unites": units, "utilisateur": user, "ufw": rules, "ports_libres": [port_libre(p) for p in PORTS],
-            "dossiers": [os.path.exists(p) for p in (CODE, DONNEES)]}
-
-
-def inventaire():
-    return lit_json(INVENTAIRE)
+    return {"unites": units, "utilisateur": user, "ufw": regles_ufw(), "nft": table_nft() is not None,
+            "ports_libres": [port_libre(p) for p in PORTS], "dossiers": [os.path.exists(p) for p in (CODE, DONNEES)]}
 
 
 def note(kind, name):
@@ -611,19 +791,12 @@ def note(kind, name):
     worst a note of something that does not exist, never a resource nobody knows of."""
     inv = inventaire()
     inv["crees"].append({"genre": kind, "nom": name})
-    ecrit_json(INVENTAIRE, inv)
+    ecrit_json(INVENTAIRE, inv, mode=0o600)
 
 
 def marque(path):
     with open(os.path.join(path, MARQUE), "w") as f:
-        f.write(inventaire()["tentative"] + "\n")
-
-
-def a_nous_appartient(path):
-    try:
-        return open(os.path.join(path, MARQUE)).read().strip() == inventaire()["tentative"]
-    except (OSError, TypeError, KeyError):
-        return False
+        f.write(TENTATIVE + "\n")
 
 
 def obstacles_installation():
@@ -638,16 +811,53 @@ def obstacles_installation():
                 found.append(f"le service {name} existe déjà")
         if lance(["id", UTILISATEUR], check=False).returncode == 0:
             found.append(f"l'utilisateur {UTILISATEUR} existe déjà")
+        if table_nft() is not None:
+            found.append(f"la table nftables {TABLE_NFT} existe déjà")
+        if regles_ufw():
+            found.append(f"des règles ufw visent déjà le port {PORT}")
     for port in PORTS:
         if not port_libre(port):
             found.append(f"le port {port} est déjà pris")
     return found
 
 
-# ================================================================= actions: survey and install
+class Verrou:
+    """One install or clean-up at a time on this machine."""
+    def __enter__(self):
+        os.makedirs(os.path.dirname(VERROU), exist_ok=True)
+        self.fd = os.open(VERROU, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(self.fd)
+            echec("une autre installation ou un autre nettoyage de l'essai est en cours sur cette machine")
+        return self
+
+    def __exit__(self, *_):
+        try:
+            os.unlink(VERROU)
+        except OSError:
+            pass
+        os.close(self.fd)
+
+
+def regles_nft(sources):
+    """The trial's own table: port 28600 only from the four other servers, 28601 only from
+    this machine. It matches no other port: the mainnet's traffic never meets it."""
+    allowed = ", ".join(sources)
+    return (f"table inet {TABLE_NFT} {{\n"
+            f"  comment \"{MARQUE} {TENTATIVE}\"\n"
+            f"  chain entree {{\n"
+            f"    type filter hook input priority -5; policy accept;\n"
+            f"    meta nfproto ipv6 tcp dport {{ {PORT}, {PORT + 1} }} drop\n"
+            f"    tcp dport {PORT} ip saddr != {{ {allowed} }} drop\n"
+            f"    tcp dport {PORT + 1} iifname != \"lo\" drop\n"
+            f"  }}\n}}\n")
+
 
 def a_releve(a):
-    """Read only: can the trial be installed here, and how is the mainnet validator?"""
+    """Read only: can the trial be installed here, and is the mainnet validator what it
+    must be? Changes nothing."""
     obstacles, remarques = [], []
     if sys.version_info < (3, 10):
         obstacles.append(f"Python {sys.version.split()[0]} : il faut 3.10 ou plus")
@@ -656,7 +866,7 @@ def a_releve(a):
                     "print(cryptography.__version__)"], check=False)
     if crypto.returncode != 0:
         obstacles.append("la bibliothèque cryptography post-quantique manque à python3")
-    for tool in ("git", "tar") + (() if SANS_SYSTEMD else ("systemctl",)):
+    for tool in ("git", "tar", "nice") + (() if SANS_SYSTEMD else ("systemctl", "systemd-run", "nft")):
         if shutil.which(tool) is None:
             obstacles.append(f"{tool} est absent")
     obstacles += obstacles_installation()
@@ -665,31 +875,24 @@ def a_releve(a):
     disk_gb = shutil.disk_usage(parent).free / 1e9
     cores, load = os.cpu_count() or 1, os.getloadavg()[0]
     if free_mb < MEMOIRE_MIN:
-        obstacles.append(f"mémoire libre : {free_mb} Mo (il en faut {MEMOIRE_MIN} : l'essai en prend au plus "
-                         f"{MEMOIRE_NOEUD_MO + MEMOIRE_GARDIEN_MO}, le gardien en garde {GARDIEN_RESERVE} au serveur)")
-    if disk_gb < 3:
-        obstacles.append(f"disque libre : {disk_gb:.1f} Go (il en faut 3)")
+        obstacles.append(f"mémoire libre : {free_mb} Mo (il en faut {MEMOIRE_MIN})")
+    if disk_gb < DISQUE_MIN_GO:
+        obstacles.append(f"disque libre : {disk_gb:.1f} Go (il en faut {DISQUE_MIN_GO})")
     if load > cores:
         remarques.append(f"serveur chargé : charge {load:.1f} pour {cores} cœur(s)")
     main = mainnet()
-    if MAINNET_ATTENDU and (not main["services"] or main["hauteur"] is None):
-        obstacles.append("le validateur du mainnet ne répond pas sur ce serveur : on n'installe rien à côté "
-                         "d'un validateur qui ne va pas bien")
+    obstacles += [f"mainnet : {w}" for w in mainnet_defauts(main)]
     address = f"{socket.gethostbyname(a.adresse) if a.adresse else '127.0.0.1'}:{PORT}"
-    for other in filter(None, a.autres.split(",")):
-        other = other if ":" in other else f"{socket.gethostbyname(other)}:{PORT}"
-        if other != address and joignable(other) == "filtre":
-            remarques.append(f"aucune réponse de {other} : il faudra ouvrir {PORT}/tcp chez l'hébergeur de ce serveur-là")
     dit(f"{nom_serveur()} ({address.split(':')[0]}) : {cores} cœur(s), charge {load:.2f}, mémoire libre {free_mb} Mo, "
         f"disque libre {disk_gb:.0f} Go, Python {sys.version.split()[0]}, cryptography {crypto.stdout.strip() or '?'}")
     if main["present"]:
-        dit(f"  mainnet : services {', '.join(main['services']) or 'AUCUN'} ; version installée {main['commit'][:12] or '?'} ; "
-            f"hauteur {main['hauteur']} ; {main['validateurs']} validateurs ; {main['pairs']} pairs")
+        dit(f"  mainnet : service {MAINNET_SERVICE} {'en marche' if main['service'] else 'ARRÊTÉ'} ; réseau "
+            f"{main['numero']} ; validateur {main['siege']} ; hauteur {main['hauteur']} ; {main['pairs']} pairs")
     for line in obstacles:
         dit("  OBSTACLE : " + line)
     for line in remarques:
         dit("  remarque : " + line)
-    resultat(releve=dict(adresse=address, identite=identite(), coeurs=cores, charge=round(load, 2), memoire_libre_mo=free_mb,
+    resultat(releve=dict(adresse=address, coeurs=cores, charge=round(load, 2), memoire_libre_mo=free_mb,
                          disque_libre_go=round(disk_gb, 1), python=sys.version.split()[0],
                          cryptography=crypto.stdout.strip(), obstacles=obstacles, remarques=remarques, mainnet=main))
     dit(f"ADRESSE {address}")
@@ -702,75 +905,149 @@ def a_identite(a):
     dit(f"IDENTITE {identite()}")
 
 
-def a_joindre(a):
-    """Before any node starts: does this server get an answer from the trial port of the
-    others? Nothing listens yet, so an open path answers "refused" at once."""
-    closed = [o for o in filter(None, a.adresses.split(",")) if o != a.moi and joignable(o) == "filtre"]
-    if closed:
-        echec("aucune réponse du port d'essai de : " + ", ".join(closed) + ". Il est sans doute fermé par le pare-feu "
-              "de l'hébergeur de ce serveur-là : ouvre-y ce port en TCP, puis relance l'essai après « nettoyer »")
-    dit(f"{nom_serveur()} : le port d'essai des autres serveurs lui répond")
-
-
 def a_installer(a):
-    """The trial's own code, folders, user and services. Each resource is noted in the
-    inventory before it is made. Nothing is started."""
-    garde_fous(gardien=False)
+    """The trial's own code, folders, user, services and firewall table. Each resource is
+    noted in the inventory before it is made. Nothing is started."""
+    garde_fous(gardien=False, tentative=False)
+    if not TENTATIVE or len(TENTATIVE) > 64 or any(c not in "0123456789abcdefghijklmnopqrstuvwxyz-" for c in TENTATIVE):
+        echec(f"identifiant de tentative invalide : {TENTATIVE!r}")
     for commit in (a.outil, a.avant, a.apres):
         if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
             echec(f"version invalide (il faut les 40 chiffres) : {commit}")
-    found = obstacles_installation()
-    if found:
-        echec("rien n'est installé : " + " ; ".join(found))
-    os.makedirs(os.path.dirname(INVENTAIRE), exist_ok=True)
-    ecrit_json(INVENTAIRE, {"tentative": TENTATIVE, "avant_installation": etat_systeme(), "crees": [],
-                            "versions": {"outil": a.outil, "avant": a.avant, "apres": a.apres}})
-    note("dossier", DONNEES)
-    os.makedirs(DONNEES)
-    marque(DONNEES)
-    os.chmod(DONNEES, 0o755)
-    note("dossier", CODE)
-    os.makedirs(CODE)
-    marque(CODE)
-    if os.environ.get("ESSAI_PANNE_APRES") == "dossiers":       # rehearsal: an install cut short here
-        os.kill(os.getpid(), signal.SIGKILL)
-    lance(["git", "clone", "-q", "--no-checkout", a.depot, DEPOT])
-    for path, commit in ((OUTIL, a.outil), (VERSION, a.avant)):
-        if lance(["git", "-C", DEPOT, "cat-file", "-e", commit + "^{commit}"], check=False).returncode != 0:
-            echec(f"la version {commit[:12]} n'est pas dans {a.depot}")
-        lance(["git", "-C", DEPOT, "worktree", "add", "-q", "-f", "--detach", path, commit])
-    if lance(["git", "-C", DEPOT, "cat-file", "-e", a.apres + "^{commit}"], check=False).returncode != 0:
-        echec(f"la version {a.apres[:12]} n'est pas dans {a.depot}")
-    lance(["chmod", "-R", "go+rX", CODE])
-    if not SANS_SYSTEMD:
-        note("utilisateur", UTILISATEUR)
-        lance(["useradd", "--system", "--no-create-home", "--home-dir", DONNEES, "--shell", "/usr/sbin/nologin", UTILISATEUR])
-        for name, text in ((SERVICE, UNITE_NOEUD.format(marque=MARQUE, tentative=TENTATIVE, user=UTILISATEUR, code=VERSION,
-                                                        outil=OUTIL, home=NOEUD, journal=journal_noeud(),
-                                                        memoire=MEMOIRE_NOEUD_MO, cpu=CPU_NOEUD)),
-                           (SERVICE_GARDIEN, UNITE_GARDIEN.format(marque=MARQUE, tentative=TENTATIVE, outil=OUTIL,
-                                                                  journal=DONNEES + "/journal-gardien.txt",
-                                                                  memoire=MEMOIRE_GARDIEN_MO, cpu=CPU_GARDIEN))):
-            path = f"/etc/systemd/system/{name}.service"
-            note("unite", name)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-            with os.fdopen(fd, "w") as f:
-                f.write(text)
-        lance(["systemctl", "daemon-reload"])
-        status = lance(["ufw", "status"], check=False).stdout if shutil.which("ufw") else ""
-        if "Status: active" in status and f"{PORT}/tcp" not in status:
-            note("ufw", PORT)
-            lance(["ufw", "allow", f"{PORT}/tcp"])
-    dit(f"{nom_serveur()} : essai installé (code {CODE}, données {DONNEES}, version de départ {a.avant[:12]}), rien n'est démarré")
-    resultat(installe=dict(outil=a.outil, avant=a.avant, apres=a.apres))
+    sources = [s for s in a.sources.split(",") if s]
+    if len(sources) != VALIDATEURS - 1 or len(set(sources)) != VALIDATEURS - 1 and not RACINE:
+        echec(f"il faut les adresses des {VALIDATEURS - 1} autres serveurs, distinctes : {sources}")
+    for s in sources:
+        try:
+            socket.inet_aton(s)
+        except OSError:
+            echec(f"adresse invalide : {s}")
+    size = 0.0
+    with Verrou():
+        found = obstacles_installation()
+        if found:
+            echec("rien n'est installé : " + " ; ".join(found))
+        os.makedirs(os.path.dirname(INVENTAIRE), exist_ok=True)
+        fd = os.open(INVENTAIRE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+        ecrit_json(INVENTAIRE, {"tentative": TENTATIVE, "identite": identite(), "adresse": a.adresse,
+                                "sources": sources, "avant_installation": etat_systeme(), "crees": [],
+                                "versions": {"outil": a.outil, "avant": a.avant, "apres": a.apres}}, mode=0o600)
+        note("dossier", DONNEES)
+        os.makedirs(DONNEES)
+        marque(DONNEES)
+        os.chmod(DONNEES, 0o755)
+        note("dossier", CODE)
+        os.makedirs(CODE)
+        marque(CODE)
+        if os.environ.get("ESSAI_PANNE_APRES") == "dossiers":       # rehearsal: an install cut short here
+            os.kill(os.getpid(), signal.SIGKILL)
+        lance(auxiliaire(["git", "clone", "-q", "--no-checkout", a.depot, DEPOT]))
+        for path, commit in ((OUTIL, a.outil), (VERSION, a.avant)):
+            if lance(["git", "-C", DEPOT, "cat-file", "-e", commit + "^{commit}"], check=False).returncode != 0:
+                echec(f"la version {commit[:12]} n'est pas dans {a.depot}")
+            lance(auxiliaire(["git", "-C", DEPOT, "worktree", "add", "-q", "-f", "--detach", path, commit]))
+        if lance(["git", "-C", DEPOT, "cat-file", "-e", a.apres + "^{commit}"], check=False).returncode != 0:
+            echec(f"la version {a.apres[:12]} n'est pas dans {a.depot}")
+        lance(["chmod", "-R", "go+rX", CODE])
+        size = volume_mo(CODE)
+        if size > VOLUME_CODE_MO:
+            echec(f"le code de l'essai occupe {size:.0f} Mo, au-delà de {VOLUME_CODE_MO} Mo")
+        if not SANS_SYSTEMD:
+            note("utilisateur", UTILISATEUR)
+            lance(["useradd", "--system", "--no-create-home", "--home-dir", DONNEES, "--shell", "/usr/sbin/nologin",
+                   UTILISATEUR])
+            for name, text in ((SERVICE, UNITE_NOEUD.format(marque=MARQUE, tentative=TENTATIVE, user=UTILISATEUR,
+                                                            code=VERSION, outil=OUTIL, home=NOEUD, journal=journal_noeud(),
+                                                            memoire=MEMOIRE_NOEUD_MO, cpu=CPU_NOEUD)),
+                               (SERVICE_GARDIEN, UNITE_GARDIEN.format(marque=MARQUE, tentative=TENTATIVE, outil=OUTIL,
+                                                                      journal=JOURNAL_GARDIEN,
+                                                                      memoire=MEMOIRE_GARDIEN_MO, cpu=CPU_GARDIEN))):
+                path = f"/etc/systemd/system/{name}.service"
+                note("unite", name)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                with os.fdopen(fd, "w") as f:
+                    f.write(text)
+            lance(["systemctl", "daemon-reload"])
+            note("nft", TABLE_NFT)
+            lance(["nft", "-f", "-"], input=regles_nft(sources))
+            ufw_active = shutil.which("ufw") and "Status: active" in lance(["ufw", "status"], check=False).stdout
+            if ufw_active:
+                for source in sources:
+                    note("ufw", source)
+                    lance(["ufw", "allow", "from", source, "to", "any", "port", str(PORT), "proto", "tcp"])
+    dit(f"{nom_serveur()} : essai installé (tentative {TENTATIVE}, code {CODE} : {size:.0f} Mo), rien n'est démarré")
+    resultat(installe=dict(outil=a.outil, avant=a.avant, apres=a.apres, code_mo=round(size, 1), sources=sources))
 
 
 def a_empreinte_pilote(a):
     dit("PILOTE " + sha256(OUTIL + "/deploy/essai-multisite.sh"))
 
 
+def a_joindre(a):
+    """Before any node starts: this server gets an answer from the trial port of the four
+    others (they are allowed), and the filtering of its own port is in force: a source that
+    is not one of the four (this machine, from its public address) gets NO answer."""
+    garde_fous()
+    closed = [o for o in filter(None, a.adresses.split(",")) if o != a.moi and joignable(o) == "filtre"]
+    if closed:
+        echec("aucune réponse du port d'essai de : " + ", ".join(closed) + ". Il est sans doute fermé par le pare-feu "
+              "de l'hébergeur de ce serveur-là : ouvre-y ce port en TCP aux quatre autres serveurs, puis relance une "
+              "tentative après « nettoyer »")
+    if SANS_SYSTEMD:
+        resultat(filtrage=dict(verifie=False, raison="répétition sans pare-feu : filtrage non vérifiable"))
+        dit(f"{nom_serveur()} : le port d'essai des autres serveurs lui répond (filtrage non vérifiable en répétition)")
+        return
+    table = " ".join((table_nft() or "").split())
+    inv = inventaire_valide()
+    rules = all(s in table for s in inv["sources"]) and f"tcp dport {PORT}" in table and "drop" in table
+    own = joignable(a.moi, timeout=3)
+    if not table or not rules or own != "filtre":
+        resultat(filtrage=dict(verifie=True, ok=False, table=bool(table), regles=rules, propre_adresse=own))
+        echec(f"le filtrage du port {PORT} n'est pas en vigueur (table {'présente' if table else 'ABSENTE'}, règles "
+              f"{'complètes' if rules else 'INCOMPLÈTES'} ; une adresse qui n'est pas des quatre obtient « {own} » au "
+              "lieu d'aucune réponse)")
+    resultat(filtrage=dict(verifie=True, ok=True, sources=inv["sources"]))
+    dit(f"{nom_serveur()} : le port d'essai des quatre autres lui répond ; le sien ne répond qu'à eux (vérifié)")
+
+
+def a_limites(a):
+    """The limits systemd really applies to the two services, and the space taken."""
+    garde_fous()
+    code_mo, data_mo = volume_mo(CODE), volume_mo(DONNEES)
+    disk = shutil.disk_usage(DONNEES).free / 1e9
+    problems = []
+    if code_mo > VOLUME_CODE_MO or data_mo > VOLUME_DONNEES_MO or disk < DISQUE_RESERVE_GO:
+        problems.append(f"espace : code {code_mo:.0f} Mo, données {data_mo:.0f} Mo, disque libre {disk:.1f} Go")
+    if SANS_SYSTEMD:
+        resultat(limites=dict(verifie=False, ok=not problems, raison="répétition sans systemd", code_mo=round(code_mo, 1),
+                              donnees_mo=round(data_mo, 1), disque_libre_go=round(disk, 1), problemes=problems))
+        if problems:
+            echec("; ".join(problems))
+        dit(f"{nom_serveur()} : espace vérifié ({code_mo:.0f} Mo de code, {data_mo:.0f} Mo de données) ; limites systemd "
+            "non vérifiables en répétition")
+        return
+    wanted = {SERVICE: (MEMOIRE_NOEUD_MO, CPU_NOEUD), SERVICE_GARDIEN: (MEMOIRE_GARDIEN_MO, CPU_GARDIEN)}
+    seen = {}
+    for unit, (memory, cpu) in wanted.items():
+        shown = lance(["systemctl", "show", unit, "-p", "MemoryMax", "-p", "CPUQuotaPerSecUSec"], check=False).stdout
+        values = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+        seen[unit] = values
+        if values.get("MemoryMax") != str(memory * 1024 * 1024):
+            problems.append(f"{unit} : MemoryMax={values.get('MemoryMax')}, attendu {memory} Mo")
+        if values.get("CPUQuotaPerSecUSec") != f"{cpu * 10}ms":
+            problems.append(f"{unit} : CPUQuotaPerSecUSec={values.get('CPUQuotaPerSecUSec')}, attendu {cpu * 10}ms")
+    resultat(limites=dict(verifie=True, ok=not problems, vu=seen, code_mo=round(code_mo, 1), donnees_mo=round(data_mo, 1),
+                          disque_libre_go=round(disk, 1), problemes=problems))
+    if problems:
+        echec("limites : " + " ; ".join(problems))
+    dit(f"{nom_serveur()} : limites systemd vérifiées ({MEMOIRE_NOEUD_MO} Mo et {CPU_NOEUD} % pour le nœud, "
+        f"{MEMOIRE_GARDIEN_MO} Mo et {CPU_GARDIEN} % pour le gardien) ; espace vérifié")
+
+
 def a_creer(a):
-    """On the first server only: the keys and the genesis of the trial network."""
+    """On the first server only: the keys and the genesis of the trial network. Each node
+    accepts only the four others (allowed_peers) and discovers no peer by itself."""
     garde_fous()
     addresses = [x for x in a.adresses.split(",") if x]
     if len(addresses) != VALIDATEURS:
@@ -781,20 +1058,24 @@ def a_creer(a):
                "--host", "127.0.0.1", "--listen", "0.0.0.0", "--base-port", str(PORT + 100), "--epoch-blocks", str(a.epoque)]
     if a.bloc_ms:
         command += ["--block-time-ms", str(a.bloc_ms)]
-    lance(command, cwd=VERSION, env=dict(os.environ, PYTHONPATH="", PYTHONDONTWRITEBYTECODE="1"))
+    lance(auxiliaire(command), cwd=VERSION, env=dict(os.environ, PYTHONPATH="", PYTHONDONTWRITEBYTECODE="1"))
     ids = [json.load(open(f"{CREATION}/node{i}/node_key.json"))["public_key"] for i in range(1, VALIDATEURS + 1)]
     for i, address in enumerate(addresses):
         path = f"{CREATION}/node{i + 1}/config.json"
         config = json.load(open(path))
+        others = [j for j in range(VALIDATEURS) if j != i]
         config.update(listen_host="0.0.0.0", p2p_port=int(address.rsplit(":", 1)[1]), rpc_host="127.0.0.1",
-                      rpc_port=int(address.rsplit(":", 1)[1]) + 1, public_addr=address, allowed_peers=[],
-                      peers=[f"{ids[j]}@{addresses[j]}" for j in range(VALIDATEURS) if j != i])
+                      rpc_port=int(address.rsplit(":", 1)[1]) + 1, public_addr=address, discover=False,
+                      allowed_peers=[ids[j] for j in others], peers=[f"{ids[j]}@{addresses[j]}" for j in others])
         with open(path, "w") as f:
             json.dump(config, f, indent=1)
     genesis = json.load(open(CREATION + "/genesis.json"))
+    if genesis["params"]["chain_id"] == MAINNET_NUMERO:
+        echec("le réseau d'essai a le numéro du mainnet : refusé")
     members = sorted(json.load(open(f"{CREATION}/node{i}/key.json"))["address"] for i in range(1, VALIDATEURS + 1))
     dit(f"réseau d'essai créé : numéro de réseau {genesis['params']['chain_id']} (ce n'est pas celui du mainnet), "
-        f"{VALIDATEURS} validateurs d'essai, époque de {a.epoque} blocs")
+        f"{VALIDATEURS} validateurs d'essai, époque de {a.epoque} blocs ; chaque nœud n'accepte que les quatre autres, "
+        "sans découverte de pairs")
     dit("COMITE " + ",".join(members))
     resultat(reseau=dict(numero=genesis["params"]["chain_id"], epoque=a.epoque, bloc_ms=genesis["params"]["block_time_ms"],
                          adresses=addresses, noeuds=ids, comite=members))
@@ -871,7 +1152,7 @@ def a_version(a):
     garde_fous()
     before = version_installee()
     arrete()
-    lance(["git", "-C", VERSION, "checkout", "-q", "--detach", a.commit])
+    lance(auxiliaire(["git", "-C", VERSION, "checkout", "-q", "--detach", a.commit]))
     demarre()
     dit(f"{nom_serveur()} : version {before[:12]} -> {a.commit[:12]}, nœud relancé")
     resultat(version=dict(avant=before, apres=a.commit))
@@ -885,6 +1166,8 @@ def etat():
     config = lit_json(NOEUD + "/config.json", {}) or {}
     out["mode"] = config.get("pq_auth", "learn")
     out["pairs_attendus"] = sorted(p.split("@")[0] for p in config.get("peers", []))
+    out["pairs_autorises"] = sorted(config.get("allowed_peers", []))
+    out["decouverte"] = config.get("discover", True)
     key = lit_json(NOEUD + "/key.json", {}) or {}
     out["adresse_validateur"] = key.get("address")
     if status is not None:
@@ -898,19 +1181,20 @@ def etat():
                     signers[signer] = signers.get(signer, 0) + 1
         peers = rpc(port, "/peers") or {}
         committee = rpc(port, "/validators") or {}
-        out.update(hauteur=height, genese=status["genesis_hash"], validateurs=status["validators"], pairs=status["peers"],
-                   siege=status["is_validator"], recents=recent, signataires=signers, noeud=peers.get("node_id"),
-                   connectes=peers.get("connected", []), comite=sorted(v["address"] for v in committee.get("validators", [])))
+        out.update(hauteur=height, genese=status["genesis_hash"], numero=status.get("chain_id"),
+                   validateurs=status["validators"], pairs=status["peers"], siege=status["is_validator"], recents=recent,
+                   signataires=signers, noeud=peers.get("node_id"), connectes=peers.get("connected", []),
+                   comite=sorted(v["address"] for v in committee.get("validators", [])))
     return out
 
 
 def a_etat(a):
-    garde_fous(alarme=False, gardien=False)
+    garde_fous(alarme=False, gardien=False, tentative=bool(a.pour))
     alarm = open(ALARME).read().strip() if os.path.exists(ALARME) else None
     if alarm:
         dit(f"{nom_serveur()} : LE GARDIEN A ARRÊTÉ L'ESSAI : {alarm}")
     e = etat()
-    e.update(alarme=alarm, gardien=gardien_actif(), mainnet=mainnet())
+    e.update(alarme=alarm, gardien=gardien_actif(), mainnet=mainnet(), pour=a.pour)
     if e["repond"]:
         dit(f"{nom_serveur()} : essai hauteur {e['hauteur']}, {e['pairs']} pair(s), {e['validateurs']} validateurs, "
             f"version {e['version'][:12]}, réglage {e['mode']}, gardien {'en marche' if e['gardien'] else 'ARRÊTÉ'}")
@@ -918,7 +1202,7 @@ def a_etat(a):
         dit(f"{nom_serveur()} : le nœud d'essai ne répond pas ({'en marche' if e['actif'] else 'arrêté'}), "
             f"gardien {'en marche' if e['gardien'] else 'ARRÊTÉ'}")
     if e["mainnet"]["present"]:
-        dit(f"  mainnet : {', '.join(e['mainnet']['services']) or 'SERVICE ARRÊTÉ'}, hauteur {e['mainnet']['hauteur']}")
+        dit(f"  mainnet : {'en marche' if e['mainnet']['service'] else 'SERVICE ARRÊTÉ'}, hauteur {e['mainnet']['hauteur']}")
     resultat(etat=e)
 
 
@@ -929,88 +1213,115 @@ def a_hauteur(a):
     dit(f"HAUTEUR {status['height']}")
 
 
-def retour_stable(samples, wanted_peers, minimum, hold=5.0):
-    """From (time, peers, height) samples: the time at which the node had all its peers,
-    had caught up (height >= minimum) and kept both, its height growing, for `hold`
-    seconds. None if that never happened."""
-    start = None
+def a_bloc(a):
+    """Read only: the hash of the block at a height of the trial chain, as this node has it."""
+    block = rpc(PORT + 1, f"/block/{a.hauteur}")
+    if not isinstance(block, dict) or not block.get("hash"):
+        echec(f"pas de bloc {a.hauteur} ici")
+    dit(f"BLOC {a.hauteur}:{block['hash']}")
+
+
+def retour_stable(samples, wanted_peers, minimum, hold=TENUE, gap=TROU_MAX):
+    """From (time, peers, height) samples (peers None: no answer): the time at which the
+    node was CONFIRMED back: all its peers, caught up (height >= minimum), both kept for
+    `hold` seconds with the height growing and no answer missing nor any gap longer than
+    `gap` in between. None if that never happened."""
+    start, last = None, None
     for t, peers, height in samples:
-        if peers is not None and peers >= wanted_peers and height is not None and height >= minimum:
-            if start is None:
-                start = (t, height)
-            elif t - start[0] >= hold and height > start[1]:
-                return start[0]
-        else:
+        broken = peers is None or (last is not None and t - last > gap)
+        last = t if peers is not None else None
+        if broken or peers < wanted_peers or height is None or height < minimum:
             start = None
+            continue
+        if start is None:
+            start = (t, height)
+        elif t - start[0] >= hold and height > start[1]:
+            return t
     return None
 
 
-def isole(samples, hold):
-    """From (time, peers) samples taken while the node answers: False as soon as it is
-    seen with a peer; True once it has been seen with NO peer for `hold` seconds; None
-    while it is too early to say."""
-    if not samples:
-        return None
-    if any(peers for _, peers in samples):
-        return False
-    return True if samples[-1][0] - samples[0][0] >= hold else None
+def isole(samples, hold, gap=TROU_MAX):
+    """From (time, peers) samples (peers None: no answer): False as soon as the node is seen
+    with a peer; True once it has been seen with NO peer, CONTINUOUSLY, for `hold` seconds
+    (no answer missing, no gap longer than `gap`); None while it is too early to say. An
+    interrupted observation starts again from zero."""
+    begun, last = None, None
+    for t, peers in samples:
+        if peers:
+            return False
+        if peers is None:
+            begun, last = None, None
+            continue
+        if last is not None and t - last > gap:
+            begun = None
+        if begun is None:
+            begun = t
+        last = t
+        if t - begun >= hold:
+            return True
+    return None
 
 
 def a_attendre(a):
-    """Wait for the node to come back (all its peers, caught up, stable), or, with
-    --isole, to stay without any peer: kept out by the others. A single peer seen while
-    it must stay out fails at once."""
+    """Wait for the node to come back (retour-*: timed from the FIRST stop of the incident
+    to the confirmation of a stable return, at most RETOUR_MAX), or, with --isole, to stay
+    without any peer, observed without a break: kept out by the others."""
     garde_fous()
     port, begun = PORT + 1, time.monotonic()
-    # a return is timed from the moment the node went down; any other wait from now
-    went_down = (lit_json(RELANCE, {}) or {}) if a.nom.startswith("retour") else {}
+    timed = a.nom.startswith("retour")
+    went_down = (lit_json(RELANCE, {}) or {}) if timed else {}
+    if timed and "monotone" not in went_down:
+        echec(f"« {a.nom} » : aucun arrêt du nœud n'est noté : rien à chronométrer")
     clock = float(went_down.get("monotone", begun))
-    samples, answered = [], False
+    samples = []
     while time.monotonic() - begun < a.delai:
-        status = rpc(port, "/status", timeout=2)
+        status = rpc(port, "/status", timeout=1.5)
         now = time.monotonic()
-        if status is not None:
-            answered = True
-            if a.isole:
-                samples.append((now, status["peers"]))
-                seen = isole(samples, a.tenir)
-                if seen is False:
-                    resultat(isolement=dict(nom=a.nom, tenu=False, pairs=status["peers"]))
-                    echec(f"« {a.nom} » : le nœud a été ADMIS par {status['peers']} pair(s) alors qu'il devait être refusé")
-                if seen:
-                    dit(f"{nom_serveur()} : aucun pair pendant {a.tenir:g} s : il est tenu à l'écart")
-                    resultat(isolement=dict(nom=a.nom, tenu=True, secondes=round(now - samples[0][0], 1)))
-                    return
-            else:
-                samples.append((now, status["peers"], status["height"]))
-                at = retour_stable(samples, a.pairs, a.hauteur_min)
-                if at is not None:
-                    took = at - clock
-                    dit(f"{nom_serveur()} : {status['peers']} pair(s), hauteur {status['height']}, stable ; retour en "
-                        f"{took:.1f} s depuis l'arrêt du nœud")
-                    resultat(attente=dict(nom=a.nom, secondes=round(took, 1), pairs=status["peers"], hauteur=status["height"],
-                                          limite=RETOUR_MAX))
-                    if a.nom.startswith("retour") and took > RETOUR_MAX:
+        if a.isole:
+            samples.append((now, None if status is None else status["peers"]))
+            seen = isole(samples, a.tenir)
+            if seen is False:
+                resultat(isolement=dict(nom=a.nom, tenu=False, pairs=status["peers"]))
+                echec(f"« {a.nom} » : le nœud a été ADMIS par {status['peers']} pair(s) alors qu'il devait être refusé")
+            if seen:
+                count = sum(1 for t, p in samples if p is not None and t >= now - a.tenir)
+                dit(f"{nom_serveur()} : aucun pair pendant {a.tenir:g} s d'observation continue : il est tenu à l'écart")
+                resultat(isolement=dict(nom=a.nom, tenu=True, secondes=a.tenir, releves=count))
+                return
+        else:
+            samples.append((now, None, None) if status is None else (now, status["peers"], status["height"]))
+            at = retour_stable(samples, a.pairs, a.hauteur_min)
+            if at is not None:
+                took = now - clock
+                dit(f"{nom_serveur()} : {status['peers']} pair(s), hauteur {status['height']}, retour stable confirmé ; "
+                    + (f"{took:.1f} s depuis le premier arrêt du nœud" if timed else f"{took:.1f} s d'attente"))
+                resultat(attente=dict(nom=a.nom, secondes=round(took, 1), pairs=status["peers"], hauteur=status["height"],
+                                      chronometre=timed, limite=RETOUR_MAX if timed else None))
+                if timed:
+                    os.remove(RELANCE)
+                    if took > RETOUR_MAX:
                         echec(f"« {a.nom} » : retour en {took:.0f} s, au-delà de {RETOUR_MAX} s")
-                    return
-        time.sleep(0.25 if a.isole else 0.5)
-    if a.isole and not answered:
-        echec(f"« {a.nom} » : le nœud ne répond pas")
-    resultat(attente=dict(nom=a.nom, secondes=None, limite=RETOUR_MAX))
+                return
+        time.sleep(0.25)
+    if a.isole:
+        resultat(isolement=dict(nom=a.nom, tenu=None, raison="observation jamais continue assez longtemps"))
+        echec(f"« {a.nom} » : pas d'observation continue de {a.tenir:g} s : isolement INCOMPLET")
+    resultat(attente=dict(nom=a.nom, secondes=None, chronometre=timed, limite=RETOUR_MAX if timed else None))
     echec(f"attente dépassée ({a.delai:g} s) pour « {a.nom} » ; fin du journal :\n" + fin_du_journal())
 
 
 def a_comparer(a):
-    """From the states of several servers (standard input): same chain, each connected to
-    exactly its expected peers, the expected committee, every member taking part."""
+    """From the states of several servers (standard input), taken for this check: same
+    chain, each linked to exactly its expected peers, the expected committee, and, with
+    --participation, every member signing."""
     states = []
     for line in sys.stdin:
         if line.startswith("RESULTAT "):
             data = json.loads(line[9:])
-            if "etat" in data:
+            if "etat" in data and data["etat"].get("pour") == a.nom and data.get("tentative") == TENTATIVE:
                 states.append((data["serveur"], data["etat"]))
-    if len(states) != a.serveurs:
-        echec(f"{len(states)} état(s) reçu(s), {a.serveurs} attendus")
+    if len(states) != a.serveurs or len({n for n, _ in states}) != a.serveurs:
+        echec(f"{len(states)} état(s) reçu(s) pour « {a.nom} », {a.serveurs} attendus")
     expected_committee = sorted(filter(None, a.comite.split(",")))
     if len(expected_committee) != VALIDATEURS:
         echec(f"comité attendu : {len(expected_committee)} membre(s) donnés, {VALIDATEURS} attendus")
@@ -1021,15 +1332,18 @@ def a_comparer(a):
             problems.append(f"{name} : LE GARDIEN A ARRÊTÉ L'ESSAI : {e['alarme']}")
         if not e.get("gardien"):
             problems.append(f"{name} : le gardien ne tourne pas")
-        m = e.get("mainnet") or {}
-        if m.get("present") and (not m.get("services") or m.get("hauteur") is None):
-            problems.append(f"{name} : LE VALIDATEUR DU MAINNET NE RÉPOND PLUS")
+        if mainnet_defauts(e.get("mainnet") or {}):
+            problems.append(f"{name} : mainnet : " + "; ".join(mainnet_defauts(e["mainnet"])))
         if not e.get("repond"):
             problems.append(f"{name} : le nœud d'essai ne répond pas")
+        if e.get("decouverte") is not False or sorted(e.get("pairs_autorises", [])) != sorted(e.get("pairs_attendus", [])):
+            problems.append(f"{name} : il n'est pas limité à ses quatre pairs (découverte ou pairs autorisés)")
     alive = [(n, e) for n, e in states if e.get("repond")]
     if alive and len(alive) == len(states):
         if len({e["genese"] for _, e in alive}) != 1:
             problems.append("les serveurs ne suivent pas la même genèse")
+        if any(e.get("numero") == MAINNET_NUMERO for _, e in alive):
+            problems.append("un nœud d'essai est sur le numéro du mainnet")
         heights = [e["hauteur"] for _, e in alive]
         if max(heights) - min(heights) > a.ecart:
             problems.append(f"hauteurs trop écartées : {dict((n, e['hauteur']) for n, e in alive)}")
@@ -1042,7 +1356,7 @@ def a_comparer(a):
                 problems.append(f"DIVERGENCE : à la hauteur {at}, les serveurs n'ont pas le même bloc")
         ids = {e.get("noeud") for _, e in alive}
         for name, e in alive:
-            if expected_committee and e["comite"] != expected_committee:
+            if e["comite"] != expected_committee:
                 problems.append(f"{name} : comité de {len(e['comite'])} membre(s), différent du comité attendu")
             wanted = set(e["pairs_attendus"]) & ids if partial else set(e["pairs_attendus"])
             if set(e["connectes"]) != wanted:
@@ -1053,35 +1367,74 @@ def a_comparer(a):
                 if missing:
                     problems.append(f"{name} : {len(missing)} membre(s) du comité n'ont signé aucun des "
                                     f"{len(e['recents'])} derniers blocs")
+    seen = sorted(n for n, _ in states)
     if problems:
-        resultat(accord=dict(nom=a.nom, ok=False, problemes=problems))
+        resultat(accord=dict(nom=a.nom, ok=False, serveurs=seen, problemes=problems))
         echec("les serveurs ne sont pas d'accord :\n  " + "\n  ".join(problems))
     dit(f"même chaîne sur {len(alive)} serveur(s), hauteur {min(e['hauteur'] for _, e in alive)}, comité de "
         f"{len(expected_committee)}, chacun relié exactement à ses pairs attendus")
-    resultat(accord=dict(nom=a.nom, ok=True, serveurs=len(alive), hauteur=min(e["hauteur"] for _, e in alive)))
+    resultat(accord=dict(nom=a.nom, ok=True, serveurs=seen, participation=a.participation,
+                         hauteur=min(e["hauteur"] for _, e in alive)))
 
 
 def a_mainnet(a):
-    """Read only. Stops the trial node of this server if its mainnet validator does not follow."""
+    """Read only. Stops the trial node of this server if its mainnet validator is not what
+    it must be or does not follow."""
     garde_fous(gardien=False)
-    seen, ok = mainnet_avance()
+    seen, ok, wrong = mainnet_avance()
+    if seen["present"] and seen.get("hauteur"):
+        seen["recents"] = mainnet_recents(seen["hauteur"])
     if not seen["present"]:
-        dit(f"{nom_serveur()} : pas de validateur du mainnet attendu ici (répétition)")
+        dit(f"{nom_serveur()} : pas de validateur du mainnet attendu ici (répétition sans mainnet)")
     elif ok:
-        dit(f"{nom_serveur()} : le validateur du mainnet suit sa chaîne (hauteur {seen['hauteur']})")
-    resultat(mainnet=dict(seen, avance=ok))
+        dit(f"{nom_serveur()} : le validateur du mainnet suit sa chaîne (hauteur {seen['hauteur']}, réseau {seen['numero']}, "
+            "genèse officielle, validateur, avec des pairs)")
+    resultat(mainnet=dict(seen, avance=ok, defauts=wrong))
     if not ok:
-        gardien_arrete_tout("le validateur du mainnet ne suit plus sa chaîne (vu par la commande « mainnet »)")
-        echec("LE VALIDATEUR DU MAINNET NE SUIT PLUS SA CHAÎNE. Le nœud d'essai de ce serveur vient d'être arrêté. "
-              "Regarde : systemctl status regam-validator")
+        gardien_arrete_tout("le validateur du mainnet : " + "; ".join(wrong))
+        echec("LE VALIDATEUR DU MAINNET N'EST PAS CE QU'IL DOIT ÊTRE : " + "; ".join(wrong) + ". Le nœud d'essai de ce "
+              "serveur vient d'être arrêté.")
+
+
+def a_comparer_mainnet(a):
+    """From the mainnet readings of the five servers (standard input), taken now: the same
+    official chain, close heights, the same block at their highest common height."""
+    seen = {}
+    for line in sys.stdin:
+        if line.startswith("RESULTAT "):
+            data = json.loads(line[9:])
+            if "mainnet" in data and data.get("tentative") == TENTATIVE and data.get("phase") == PHASE:
+                seen[data["serveur"]] = data["mainnet"]
+    problems = []
+    if len(seen) != a.serveurs:
+        problems.append(f"{len(seen)} relevé(s) du mainnet sur {a.serveurs}")
+    present = {n: m for n, m in seen.items() if m.get("present")}
+    if present:
+        if any(not m.get("avance") for m in present.values()):
+            problems.append("un validateur du mainnet ne suit pas sa chaîne")
+        if {m.get("genese") for m in present.values()} != {MAINNET_GENESE}:
+            problems.append("les serveurs ne donnent pas tous la genèse officielle du mainnet")
+        heights = [m.get("hauteur") or 0 for m in present.values()]
+        if max(heights) - min(heights) > 30:
+            problems.append(f"hauteurs du mainnet trop écartées : {heights}")
+        common = set.intersection(*(set(m.get("recents") or {}) for m in present.values()))
+        if not common:
+            problems.append("aucune hauteur commune du mainnet à comparer")
+        elif len({m["recents"][max(common, key=int)] for m in present.values()}) != 1:
+            problems.append(f"les cinq validateurs du mainnet n'ont pas le même bloc à la hauteur {max(common, key=int)}")
+    resultat(mainnet_accord=dict(ok=not problems, serveurs=sorted(seen), problemes=problems, simule=not present))
+    if problems:
+        echec("mainnet : " + " ; ".join(problems))
+    dit("mainnet : " + ("même chaîne officielle sur les cinq serveurs, même bloc à la hauteur commune" if present
+                        else "aucun mainnet attendu (répétition sans mainnet)"))
 
 
 # ================================================================= actions: cards, mode, keys
 
 def pq(args, stdin=None):
-    return subprocess.run([sys.executable, "-m", "regam", "pq", "--home", NOEUD, *args], cwd=VERSION, input=stdin,
-                          capture_output=True, text=True, env=dict(os.environ, PYTHONPATH="", PYTHONDONTWRITEBYTECODE="1",
-                                                                    PYTHONIOENCODING="utf-8"))
+    return subprocess.run(auxiliaire([sys.executable, "-m", "regam", "pq", "--home", NOEUD, *args]), cwd=VERSION,
+                          input=stdin, capture_output=True, text=True,
+                          env=dict(os.environ, PYTHONPATH="", PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8"))
 
 
 def a_fiche(a):
@@ -1115,9 +1468,6 @@ def verification_conforme(seen, code, attendu, differentes=0, fixees=False):
 
 
 def a_verifier(a):
-    """`regam pq --verifier`, and exactly what is expected of it. During a rotation: the
-    unchanged associations all identical AND guaranteed, exactly the expected number of
-    differences, nothing unseen, no error line."""
     garde_fous()
     out = pq(["--verifier", "-"], stdin=sys.stdin.read())
     for line in out.stdout.splitlines():
@@ -1199,8 +1549,8 @@ def a_attend_journal(a):
 
 def arrivees(observations, de, a):
     """From (monotonic time, height seen) observations: when each height from `de` to `a`
-    was first seen. A height reached together with a later one (passed over in a single
-    jump) has no arrival time of its own: it is AMBIGUOUS. Returns (arrivals, ambiguous)."""
+    was first seen. A height passed over in a single jump has no arrival time of its own:
+    it is AMBIGUOUS. Returns (arrivals, ambiguous)."""
     arrived, ambiguous, last = {}, set(), None
     for t, height in observations:
         if height is None:
@@ -1222,10 +1572,11 @@ def centile(values, q):
 
 
 def a_mesurer(a):
-    """Between two heights, on THIS server: the wait between the arrival of two blocks at
-    its own monotonic clock, the rounds missed (commit_round of each block), the computing
-    and the memory of the node, what it wrote and counted. A window with a missing or
-    ambiguous height, or with no memory reading, is incomplete: never zero."""
+    """A window of `a - de` blocks, on THIS server: the wait between the arrival of block h
+    and block h+1 (h from de to a-1) at its own monotonic clock, the rounds missed by those
+    `a - de` blocks (sum of their commit_round), the computing and memory of the node, what
+    it wrote and counted. A window with a missing or ambiguous height, or with no memory
+    reading, is incomplete: never zero."""
     garde_fous()
     port, limit = PORT + 1, time.monotonic() + a.delai
     while (rpc(port, "/status") or {}).get("height", -1) < a.de - 1:
@@ -1253,7 +1604,7 @@ def a_mesurer(a):
     arrived, ambiguous = arrivees(observations, a.de, a.a)
     missing = [h for h in range(a.de, a.a + 1) if h not in arrived and h not in ambiguous]
     rounds, blocks_missing = 0, []
-    for h in range(a.de, a.a + 1):
+    for h in range(a.de + 1, a.a + 1):                 # the `a - de` blocks whose arrival is measured
         block = rpc(port, f"/block/{h}")
         if block is None or "commit_round" not in block:
             blocks_missing.append(h)
@@ -1263,13 +1614,13 @@ def a_mesurer(a):
     written = journal_depuis(log0).splitlines()
     notable = [line for line in written if "bloc #" not in line]
     new_faults = fautes()[faults0:]
-    m = dict(nom=a.nom, de=a.de, a=a.a, blocs=a.a - a.de, secondes=round(spent, 1), tours_manques=rounds,
-             hauteurs_ambigues=len(ambiguous), hauteurs_manquantes=len(missing) + len(blocks_missing),
-             journal_lignes=len(notable), journal_extraits=[line[:160] for line in notable[:6]],
-             fautes=new_faults[:20], fautes_nombre=len(new_faults))
+    m = dict(nom=a.nom, de=a.de, a=a.a, blocs=a.a - a.de, blocs_comptes=a.a - a.de - len(blocks_missing),
+             secondes=round(spent, 1), tours_manques=rounds, hauteurs_ambigues=len(ambiguous),
+             hauteurs_manquantes=len(missing) + len(blocks_missing), journal_lignes=len(notable),
+             journal_extraits=[line[:160] for line in notable[:6]], fautes=new_faults, fautes_nombre=len(new_faults))
     if gaps:
         m.update(arrivee_mediane_ms=int(statistics.median(gaps)), arrivee_p95_ms=int(centile(gaps, 0.95)),
-                 arrivee_p99_ms=int(centile(gaps, 0.99)), arrivee_max_ms=int(max(gaps)))
+                 arrivee_p99_ms=int(centile(gaps, 0.99)), arrivee_max_ms=int(max(gaps)), attentes=len(gaps))
     if use0 and use1 and readings:
         m.update(calcul_pct=round(100 * max(use1[0] - use0[0], 0) / max(spent, 0.001), 1),
                  memoire_mo=round((use1[1] or 0) / 1e6, 1),
@@ -1288,48 +1639,76 @@ def a_fautes(a):
     garde_fous()
     every = fautes()
     dit(f"{nom_serveur()} : {len(every)} faute(s) comptée(s) contre un pair depuis le début")
-    resultat(fautes=dict(nom=a.nom, nombre=len(every), liste=every[:600]))
+    resultat(fautes=dict(nom=a.nom, nombre=len(every), liste=every))
 
 
 # ================================================================= actions: backup and restore
 
+def etat_signature(data):
+    """The last height a signing state shows signed, or None if it is not a signing state."""
+    try:
+        state = json.loads(data)
+        heights = [int(e[0]) for e in state["signed"]]
+        return max(heights + [int(state["height"]) - 1, 0])
+    except (ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
 def a_sauvegarder(a):
     """Stop the node, then back up its files, signing state included, with a manifest
-    (each file's sha256, how many times the node had started). The node stays stopped:
-    the backup is valid only until it starts again."""
+    (each file's sha256, the archive's, how many times the node had started, the last
+    height signed, the height of the chain). The backup is valid only until the node starts
+    again."""
     garde_fous()
+    status = rpc(PORT + 1, "/status") or {}
     arrete()
     names = [n for n in CLES if os.path.exists(os.path.join(NOEUD, n))]
     if "sign_state.json" not in names or "key.json" not in names:
         echec("pas d'état de signature ou pas de clé de validateur dans le dossier du nœud : sauvegarde refusée")
+    top = etat_signature(open(NOEUD + "/sign_state.json", "rb").read())
+    if top is None:
+        echec("l'état de signature du nœud est illisible : sauvegarde refusée")
     fd = os.open(SAUVEGARDE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as f, tarfile.open(fileobj=f, mode="w") as tar:
         for name in names:
             tar.add(os.path.join(NOEUD, name), arcname=name)
-    signed = lit_json(NOEUD + "/sign_state.json", {}) or {}
-    top = max([int(e[0]) for e in signed.get("signed", [])] + [int(signed.get("height", 0)) - 1, 0])
     ecrit_json(MANIFESTE, {"fichiers": {n: sha256(os.path.join(NOEUD, n)) for n in names}, "archive": sha256(SAUVEGARDE),
-                           "demarrages": demarrages(), "signe_jusqu_a": top}, mode=0o600)
+                           "demarrages": demarrages(), "signe_jusqu_a": top, "hauteur": status.get("height")}, mode=0o600)
     dit(f"{nom_serveur()} : nœud arrêté, sauvegarde faite ({', '.join(names)}) ; dernière hauteur signée {top}")
-    resultat(sauvegarde=dict(fichiers=names, signe_jusqu_a=top))
+    resultat(sauvegarde=dict(fichiers=names, signe_jusqu_a=top, hauteur=status.get("height")))
+
+
+def manifeste_strict():
+    """The manifest, whole and matching the archive, every file of it included, and the
+    signing state in the archive giving the height the manifest says. Or stops."""
+    manifest = lit_json(MANIFESTE)
+    keys = ("fichiers", "archive", "demarrages", "signe_jusqu_a")
+    if not isinstance(manifest, dict) or any(k not in manifest for k in keys) or not isinstance(manifest["fichiers"], dict) \
+            or not isinstance(manifest["signe_jusqu_a"], int):
+        echec("le manifeste de la sauvegarde est absent ou illisible : rien n'est fait")
+    if not os.path.exists(SAUVEGARDE) or sha256(SAUVEGARDE) != manifest["archive"]:
+        echec("la sauvegarde est ABÎMÉE (empreinte de l'archive) : rien n'est fait")
+    try:
+        with tarfile.open(SAUVEGARDE) as tar:
+            inside = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+    except (tarfile.TarError, OSError):
+        echec("la sauvegarde est illisible : rien n'est fait")
+    if {n: hashlib.sha256(d).hexdigest() for n, d in inside.items()} != manifest["fichiers"]:
+        echec("la sauvegarde est ABÎMÉE (empreinte d'un fichier) : rien n'est fait")
+    if not {"key.json", "sign_state.json", "node_key.json", "config.json", "genesis.json"} <= set(inside):
+        echec("la sauvegarde est incomplète : rien n'est fait")
+    if etat_signature(inside["sign_state.json"]) != manifest["signe_jusqu_a"]:
+        echec("l'état de signature de la sauvegarde ne donne pas la hauteur du manifeste : rien n'est fait")
+    return manifest, inside
 
 
 def sauvegarde_valide():
-    """The backup is whole (sha256 of the archive and of each file in it) and no start of
-    the node happened since it was made. Returns its manifest, or stops."""
-    manifest = lit_json(MANIFESTE)
-    if not manifest or not os.path.exists(SAUVEGARDE):
-        echec("pas de sauvegarde")
-    if sha256(SAUVEGARDE) != manifest["archive"]:
-        echec("la sauvegarde est ABÎMÉE (empreinte de l'archive) : rien n'est fait")
-    with tarfile.open(SAUVEGARDE) as tar:
-        inside = {m.name: hashlib.sha256(tar.extractfile(m).read()).hexdigest() for m in tar if m.isfile()}
-    if inside != manifest["fichiers"]:
-        echec("la sauvegarde est ABÎMÉE (empreinte d'un fichier) : rien n'est fait")
+    """Whole (manifeste_strict) and no start of the node since it was made."""
+    manifest, inside = manifeste_strict()
     if demarrages() != manifest["demarrages"]:
         echec("le nœud a redémarré depuis la sauvegarde : elle est en retard sur son état de signature, elle n'est "
               "plus valable. Rien n'est fait")
-    return manifest
+    return manifest, inside
 
 
 def a_effacer_noeud(a):
@@ -1350,81 +1729,178 @@ def a_effacer_noeud(a):
 def a_restaurer(a):
     """Restore from a whole, valid backup, WITHOUT the validator key: the node starts as an
     observer, cannot propose nor vote, and catches up. The key comes back only with
-    « reprendre-signature », once the chain is caught up and checked."""
+    « reprendre-signature »."""
     garde_fous()
     if os.path.exists(NOEUD + "/node_key.json"):
         echec("le dossier du nœud existe encore")
-    manifest = sauvegarde_valide()
+    manifest, inside = sauvegarde_valide()
     wanted = [n for n in CLES if n != "key.json" and not (a.sans_cle_pq and n == "node_pq_key.json")]
     with open(SAUVEGARDE, "rb") as f:
         data = f.read()
     names = _deballe(io.BytesIO(data), wanted)
-    if "sign_state.json" not in names:
-        echec("la sauvegarde n'a pas d'état de signature")
-    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        key = tar.extractfile("key.json").read()
     fd = os.open(CLE_EN_ATTENTE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as f:
-        f.write(key)
+        f.write(inside["key.json"])
     dit(f"{nom_serveur()} : restauré ({', '.join(names)}) SANS sa clé de validateur : il démarrera en observateur"
         + (" ; SANS la clé post-quantique" if a.sans_cle_pq else ""))
     resultat(restauration=dict(fichiers=names, sans_cle_pq=a.sans_cle_pq, signe_jusqu_a=manifest["signe_jusqu_a"]))
 
 
 def a_reprendre_signature(a):
-    """The restored node has caught up as an observer: check it, then give it back its
-    validator key. Refused if its chain is not past the last height it signed before the
-    backup, nor at the height of the others."""
+    """The restored node caught up as an observer. Its validator key comes back only if ALL
+    of this holds; otherwise it stays an observer:
+      - the manifest is whole, the archive and each of its files match it, the signing
+        state in the archive gives the height it says;
+      - the key kept aside is exactly the one of the backup;
+      - the node is an observer now, and its own signing state shows nothing above that height;
+      - its height is strictly above the last height signed, and at the height of the others;
+      - it has, at a recent height above that one, the same final block as the four others;
+      - no block since the backup carries a signature with its validator key (nobody else
+        signs with it)."""
     garde_fous()
-    if not os.path.exists(CLE_EN_ATTENTE):
-        echec("pas de clé mise de côté")
+    manifest, inside = manifeste_strict()
+    top = manifest["signe_jusqu_a"]
+    if not os.path.exists(CLE_EN_ATTENTE) or sha256(CLE_EN_ATTENTE) != manifest["fichiers"]["key.json"]:
+        echec("la clé mise de côté n'est pas celle de la sauvegarde : elle reste de côté")
+    try:
+        address = json.load(open(CLE_EN_ATTENTE))["address"]
+    except (OSError, ValueError, KeyError):
+        echec("la clé mise de côté est illisible : elle reste de côté")
+    own = open(NOEUD + "/sign_state.json", "rb").read() if os.path.exists(NOEUD + "/sign_state.json") else None
+    if own is not None and (etat_signature(own) is None or etat_signature(own) > top):
+        echec("l'état de signature du nœud restauré est illisible ou montre une signature après la sauvegarde : "
+              "sa clé reste de côté")
     status = rpc(PORT + 1, "/status")
     if status is None:
-        echec("le nœud ne répond pas")
-    top = int((lit_json(MANIFESTE, {}) or {}).get("signe_jusqu_a", 0))
-    if status["height"] <= top or status["height"] < a.hauteur_min:
-        echec(f"le nœud n'a pas rattrapé la chaîne (hauteur {status['height']}, dernière hauteur signée {top}, "
-              f"les autres à {a.hauteur_min}) : sa clé reste de côté")
+        echec("le nœud ne répond pas : sa clé reste de côté")
+    if status.get("is_validator"):
+        echec("le nœud restauré n'est pas observateur : rien n'est fait")
+    height = status["height"]
+    if height <= top or height < a.hauteur_min:
+        echec(f"le nœud n'a pas rattrapé la chaîne (hauteur {height}, dernière hauteur signée {top}, les autres à "
+              f"{a.hauteur_min}) : sa clé reste de côté")
+    refs = [b for b in a.bloc if b]
+    pairs = {tuple(r.split(":", 1)) for r in refs}
+    if len(refs) != VALIDATEURS - 1 or len(pairs) != 1 or len(next(iter(pairs))) != 2:
+        echec(f"il faut le même bloc récent des {VALIDATEURS - 1} autres validateurs, {len(refs)} donné(s), "
+              f"{len(pairs)} différent(s) : sa clé reste de côté")
+    ref_height, ref_hash = next(iter(pairs))
+    try:
+        ref_height = int(ref_height)
+    except ValueError:
+        echec("bloc de référence illisible : sa clé reste de côté")
+    block = rpc(PORT + 1, f"/block/{ref_height}") or {}
+    if ref_height <= top or block.get("hash") != ref_hash:
+        echec(f"son bloc {ref_height} n'est pas celui des quatre autres : sa clé reste de côté")
+    since = max(top, int(manifest.get("hauteur") or 0)) + 1
+    if height - since + 1 < 5:
+        echec("trop peu de blocs depuis la sauvegarde pour savoir que personne d'autre ne signe avec sa clé : elle "
+              "reste de côté")
+    for h in range(since, height + 1):
+        signed = rpc(PORT + 1, f"/block/{h}")
+        if signed is None:
+            echec(f"bloc {h} illisible : sa clé reste de côté")
+        if address in signed.get("signers", []):
+            echec(f"le bloc {h} porte une signature de SA clé de validateur alors qu'il est observateur : quelqu'un "
+                  "d'autre signe avec elle. Sa clé reste de côté")
     arrete()
     os.replace(CLE_EN_ATTENTE, NOEUD + "/key.json")
     a_nous(NOEUD)
     demarre()
-    dit(f"{nom_serveur()} : chaîne rattrapée (hauteur {status['height']} > {top}) ; clé de validateur rendue, nœud relancé")
-    resultat(reprise=dict(hauteur=status["height"], signe_jusqu_a=top))
+    dit(f"{nom_serveur()} : chaîne rattrapée (hauteur {height} > {top}), même bloc {ref_height} que les quatre autres, "
+        f"aucune signature de sa clé depuis la sauvegarde ; clé de validateur rendue, nœud relancé")
+    resultat(reprise=dict(hauteur=height, signe_jusqu_a=top, bloc_commun=ref_height, blocs_sans_sa_signature=height - since + 1))
 
 
 def a_remettre_cle_pq(a):
     """The operator finds the backup of the post-quantum key: that file alone goes back."""
     garde_fous()
+    manifest, inside = manifeste_strict()
+    if "node_pq_key.json" not in inside:
+        echec("la sauvegarde n'a pas de clé post-quantique")
     arrete()
     current = NOEUD + "/node_pq_key.json"
-    with tarfile.open(SAUVEGARDE) as tar:
-        data = tar.extractfile("node_pq_key.json").read()
-    if hashlib.sha256(data).hexdigest() != (lit_json(MANIFESTE, {}) or {}).get("fichiers", {}).get("node_pq_key.json"):
-        echec("la clé post-quantique de la sauvegarde est ABÎMÉE")
     if os.path.exists(current):
         os.rename(current, f"{current}.ecartee-{int(time.time())}")
     fd = os.open(current, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as f:
-        f.write(data)
+        f.write(inside["node_pq_key.json"])
     a_nous(NOEUD)
     demarre()
     dit(f"{nom_serveur()} : clé post-quantique de la sauvegarde remise en place, nœud relancé")
 
 
-# ================================================================= the report and its verdict
+# ================================================================= the verdict
 
-EXIGENCES = {"phases": ("0", "1", "2", "3", "4a", "4b", "4c", "4d", "4e", "6"),
-             "mainnet": ("0", "1", "2", "3", "4e", "6"),
-             "fautes": ("1", "3", "4e", "6"),
-             "mesures": ("reference-1", "reference-2", "apres-mise-a-jour-learn", "pinned"),
-             "associations": ("avant-fixation", "apres-fixation", "apres-relance", "en-pinned", "apres-rotation", "final"),
-             "isolements": ("tenu-a-l-ecart-autre-cle", "tenu-a-l-ecart-rotation", "tenu-a-l-ecart-version-d-avant")}
+PHASES = ("0", "1", "2", "3", "4a", "4b", "4c", "4d", "4e", "6")
+
+
+def plan(names):
+    """Every proof the attempt must give: (kind, phase, server, name). `names` are the five
+    servers in the frozen order; the incidents are on the fifth, seen from the first."""
+    k, first, others = names[4], names[0], names[:4]
+    out = [("etape", None, "ordinateur", s) for s in ["installation du reseau d'essai"] + [f"phase {p}" for p in PHASES]
+           + ["essai termine", "nettoyage des cinq serveurs"]]
+    for n in names:
+        out += [("gardien", "installation", n, "demarre"), ("filtrage", "installation", n, None),
+                ("limites", "installation", n, None), ("attente", "installation", n, "depart")]
+        for p in ("installation", "0", "1", "2", "3", "4e", "6"):
+            out.append(("mainnet", p, n, None))
+        for p in ("1", "3", "4e", "6"):
+            out.append(("fautes", p, n, None))
+        out += [("attente", "1", n, "retour-apres-mise-a-jour"), ("attente", "2", n, "retour-apres-relance"),
+                ("attente", "3", n, "retour-apres-pinned"), ("mode", "3", n, "pinned"), ("version", "1", n, None)]
+        for name, p in (("avant-fixation", "2"), ("apres-fixation", "2"), ("apres-relance", "2"), ("en-pinned", "3"),
+                        ("apres-rotation", "4d"), ("final", "6")):
+            out.append(("associations", p, n, name))
+        for name, p in (("reference-1", "0"), ("reference-2", "0"), ("apres-mise-a-jour-learn", "1"), ("pinned", "3")):
+            out.append(("mesure", p, n, name))
+        out.append(("nettoye", "nettoyage", n, None))
+    for p in ("installation", "0", "1", "2", "3", "4e", "6"):
+        out.append(("mainnet_accord", p, first, None))
+    accords = [("installation", "depart"), ("0", "reference"), ("0", "entre-references"), ("0", "apres-reference"),
+               ("1", "avant-mise-a-jour")] + [("1", f"mise-a-jour-{i}-sur-5") for i in range(1, 6)] + \
+              [("1", "apres-mise-a-jour"), ("2", "avant-fiches"), ("2", "apres-fiches"), ("3", "avant-pinned")] + \
+              [("3", f"pinned-{i}-sur-5") for i in range(1, 6)] + \
+              [("3", "apres-pinned"), ("4a", "avant-incidents"), ("4a", "apres-interruption"), ("4b", "apres-restauration"),
+               ("4c", "a-quatre-autre-cle"), ("4c", "apres-remise-de-la-cle"), ("4d", "apres-rotation"),
+               ("4e", "a-quatre-version-d-avant"), ("4e", "apres-incidents"), ("6", "final")]
+    for p, name in accords:
+        out.append(("accord", p, None, name))
+    out += [("attente", "4a", k, "retour-apres-interruption"), ("associations", "4a", k, "apres-interruption"),
+            ("sauvegarde", "4b", k, None), ("restauration", "4b", k, None), ("attente", "4b", k, "retour-en-observateur"),
+            ("reprise", "4b", k, None), ("attente", "4b", k, "retour-apres-reprise-de-signature"),
+            ("associations", "4b", k, "apres-restauration"),
+            ("sauvegarde", "4c", k, None), ("restauration", "4c", k, None), ("isolement", "4c", k, "tenu-a-l-ecart-autre-cle"),
+            ("attente", "4c", first, "chaine-a-quatre-pendant-le-refus"), ("attente", "4c", k, "retour-apres-remise-de-la-cle"),
+            ("reprise", "4c", k, None), ("attente", "4c", k, "retour-apres-reprise-de-signature"),
+            ("isolement", "4d", k, "tenu-a-l-ecart-rotation"), ("attente", "4d", k, "retour-apres-rotation"),
+            ("isolement", "4e", k, "tenu-a-l-ecart-version-d-avant"),
+            ("attente", "4e", first, "chaine-a-quatre-pendant-le-retour-arriere"),
+            ("attente", "4e", k, "retour-apres-retour-arriere")]
+    for n in others:
+        out += [("associations", "4d", n, "rotation-avant"), ("journal", "4c", n, "autre-cle"),
+                ("journal", "4e", n, "sans-preuve")]
+    return out
+
+
+def _nom(kind, r):
+    v = r[kind]
+    if kind in ("attente", "associations", "mesure", "isolement", "accord"):
+        return v.get("nom")
+    if kind == "journal":
+        return v.get("motif")
+    if kind == "mode":
+        return v.get("demande")
+    if kind in ("gardien", "etape"):
+        return v
+    return None
 
 
 def verdict(all_lines):
-    """RÉUSSI, ÉCHEC or INCOMPLET, and why. Only the lines of the LAST attempt count, and
-    each phase and each server must have its proofs: a missing one is never read as zero.
+    """RÉUSSI, ÉCHEC or INCOMPLET, and why. Only the lines of the LAST attempt count; every
+    proof of the plan is required, by phase, server, machine and action; a missing proof is
+    INCOMPLET, a violation is ÉCHEC, and every violation seen stays in the list.
     Returns (verdict, reasons, unexplained faults, lines of the attempt)."""
     attempts = [r["tentative"] for r in all_lines if r.get("tentative")]
     if not attempts:
@@ -1433,78 +1909,140 @@ def verdict(all_lines):
     lines = [r for r in all_lines if r.get("tentative") == last]
     failures, missing = [], []
     starts = [r for r in lines if "debut" in r]
-    if not starts:
-        return "INCOMPLET", ["la tentative n'a pas de ligne de début"], [], lines
-    start = starts[-1]["debut"]
+    if len(starts) != 1:
+        return "INCOMPLET", ["la tentative n'a pas exactement une ligne de début"], [], lines
+    start = starts[0]["debut"]
     servers = start.get("serveurs", [])
-    names = [s["nom"] for s in servers]
-    if len(names) != VALIDATEURS or len({s.get("identite") for s in servers}) != VALIDATEURS:
+    names = [s.get("nom") for s in servers]
+    if len(names) != VALIDATEURS or len(set(names)) != VALIDATEURS:
+        return "INCOMPLET", ["la ligne de début ne donne pas cinq serveurs"], [], lines
+    if len({s.get("identite") for s in servers}) != VALIDATEURS:
         failures.append("les serveurs de l'essai ne sont pas cinq machines distinctes")
+    machine = {s["nom"]: s.get("identite") for s in servers}
+    ips = {s["nom"]: str(s.get("adresse", "")).rsplit(":", 1)[0] for s in servers}
     for key, size in (("pilote", 64), ("outil", 40), ("avant", 40), ("apres", 40)):
         if len(str(start.get(key, ""))) != size:
             missing.append(f"version « {key} » non figée")
-    steps = {r["etape"] for r in lines if "etape" in r}
-    for phase in EXIGENCES["phases"]:
-        if f"phase {phase}" not in steps:
-            missing.append(f"phase {phase} non faite")
-    if "essai termine" not in steps:
-        missing.append("l'essai n'est pas allé au bout")
-    for phase in EXIGENCES["mainnet"]:
-        for name in names:
-            seen = [r["mainnet"] for r in lines if "mainnet" in r and r["phase"] == phase and r["serveur"] == name]
-            if not seen:
-                missing.append(f"phase {phase}, {name} : aucun contrôle du mainnet")
-            elif not all(s.get("avance") for s in seen):
-                failures.append(f"phase {phase}, {name} : le mainnet ne suivait pas sa chaîne")
-    for phase in EXIGENCES["fautes"]:
-        for name in names:
-            if not any("fautes" in r and r["phase"] == phase and r["serveur"] == name for r in lines):
-                missing.append(f"phase {phase}, {name} : aucun relevé des fautes")
-    measures = [r for r in lines if "mesure" in r]
-    for wanted in EXIGENCES["mesures"]:
-        for name in names:
-            found = [r["mesure"] for r in measures if r["serveur"] == name and r["mesure"]["nom"] == wanted]
-            if len(found) != 1:
-                missing.append(f"{name} : mesure « {wanted} » {'absente' if not found else 'en double'}")
-            elif not found[0].get("complete"):
-                missing.append(f"{name} : mesure « {wanted} » incomplète")
-    assoc = [r for r in lines if "associations" in r]
-    for wanted in EXIGENCES["associations"]:
-        for name in names:
-            found = [r["associations"] for r in assoc if r["serveur"] == name and r["associations"]["nom"] == wanted]
-            if not found:
-                missing.append(f"{name} : associations « {wanted} » non vérifiées")
-            elif not all(f["ok"] and f["garanties"] == VALIDATEURS - 1 for f in found):
-                failures.append(f"{name} : associations « {wanted} » : pas 4 sur 4 garanties")
-    rotation = [r["associations"] for r in assoc if r["associations"]["nom"] == "rotation-avant"]
-    if len(rotation) != VALIDATEURS - 1:
-        missing.append(f"rotation : {len(rotation)} vérification(s) sur {VALIDATEURS - 1}")
-    elif not all(r["ok"] and r["identiques"] == 3 and r["garanties"] == 3 and r["differentes"] == 1 and not r["erreurs"]
-                 for r in rotation):
-        failures.append("rotation : une vérification n'a pas donné 3 associations inchangées et garanties, et 1 différente")
-    for wanted in EXIGENCES["isolements"]:
-        found = [r["isolement"] for r in lines if "isolement" in r and r["isolement"]["nom"] == wanted]
-        if not found:
-            missing.append(f"incident « {wanted} » non observé")
-        elif not all(f["tenu"] for f in found):
-            failures.append(f"incident « {wanted} » : le nœud a été admis")
-    for motif, phase in (("autre-cle", "4c"), ("sans-preuve", "4e")):
-        found = [r for r in lines if "journal" in r and r["journal"]["motif"] == motif and r["phase"] == phase]
-        if len({r["serveur"] for r in found if r["journal"]["vu"]}) != VALIDATEURS - 1:
-            missing.append(f"phase {phase} : le refus « {motif} » n'est pas écrit par chacun des quatre autres")
-    if len([r for r in lines if "reprise" in r]) < 2:
-        missing.append("restauration : la clé de validateur n'a pas été rendue après rattrapage (4b, 4c)")
     for r in lines:
-        if "attente" in r and r["attente"]["nom"].startswith("retour"):
-            if r["attente"].get("secondes") is None or r["attente"]["secondes"] > RETOUR_MAX:
-                failures.append(f"{r['serveur']} : « {r['attente']['nom']} » au-delà de {RETOUR_MAX} s")
-        if "accord" in r and not r["accord"]["ok"]:
-            failures.append(f"accord « {r['accord']['nom']} » : " + "; ".join(r["accord"]["problemes"])[:300])
+        if r.get("serveur") in machine and r.get("identite") != machine[r["serveur"]]:
+            failures.append(f"{r['serveur']} : un résultat vient d'une autre machine ({r.get('identite')})")
+            break
+    rehearsal = any(r.get("repetition") for r in lines)
+    for r in lines:
+        if "interruption" in r:
+            (missing if r["interruption"].get("operateur") else failures).append(
+                "tentative arrêtée : " + str(r["interruption"].get("raison")))
+    for kind, phase, server, name in plan(names):
+        found = [r for r in lines if kind in r and (phase is None or r.get("phase") == phase)
+                 and (server is None or r.get("serveur") == server) and (name is None or _nom(kind, r) == name)]
+        label = f"{kind} « {name} »" if name else kind
+        where = f"phase {phase}, " if phase else ""
+        who = f"{server} : " if server and server != "ordinateur" else ""
+        if not found:
+            missing.append(f"{where}{who}{label} absent")
+            continue
+        v = found[-1][kind]
+        if kind == "accord":
+            expected = sorted(names[:4]) if name.startswith("a-quatre") else sorted(names)
+            if not [r for r in found if r["accord"].get("ok") and r["accord"].get("serveurs") == expected]:
+                failures.append(f"{where}accord « {name} » : pas d'accord des serveurs attendus")
+            states = {r["serveur"] for r in lines if "etat" in r and r["etat"].get("pour") == name}
+            if not set(expected) <= states:
+                missing.append(f"{where}accord « {name} » : état de {sorted(set(expected) - states)} absent")
+        elif kind == "mesure":
+            if len(found) != 1:
+                missing.append(f"{who}mesure « {name} » en {len(found)} exemplaires")
+            elif not v.get("complete"):
+                missing.append(f"{who}mesure « {name} » incomplète")
+        elif kind == "associations":
+            for f in found:
+                c = f["associations"]
+                if name == "rotation-avant":
+                    good = c.get("ok") and c.get("identiques") == 3 and c.get("garanties") == 3 and c.get("differentes") == 1 \
+                        and not c.get("erreurs")
+                else:
+                    good = c.get("ok") and c.get("garanties") == VALIDATEURS - 1 and c.get("identiques") == VALIDATEURS - 1
+                if not good:
+                    failures.append(f"{who}associations « {name} » non conformes")
+                    break
+            if name == "rotation-avant" and len(found) != 1:
+                failures.append(f"{who}rotation attestée {len(found)} fois")
+        elif kind == "attente":
+            if v.get("secondes") is None:
+                failures.append(f"{where}{who}« {name} » : jamais confirmé")
+            elif v.get("chronometre") and v["secondes"] > RETOUR_MAX:
+                failures.append(f"{where}{who}« {name} » en {v['secondes']} s, au-delà de {RETOUR_MAX} s")
+            if name.startswith("retour") and not v.get("chronometre"):
+                failures.append(f"{where}{who}« {name} » n'est pas chronométré depuis l'arrêt")
+        elif kind == "isolement":
+            if any(f["isolement"].get("tenu") is False for f in found):
+                failures.append(f"{where}{who}« {name} » : le nœud a été admis")
+            elif v.get("tenu") is not True:
+                missing.append(f"{where}{who}« {name} » : observation incomplète")
+        elif kind == "journal":
+            if not v.get("vu"):
+                missing.append(f"{where}{who}refus « {name} » non écrit")
+        elif kind == "mode":
+            if v.get("charge") != v.get("demande"):
+                failures.append(f"{who}réglage chargé {v.get('charge')}, demandé {v.get('demande')}")
+        elif kind == "version":
+            if not (v.get("avant") == start.get("avant") and v.get("apres") == start.get("apres")):
+                failures.append(f"{where}{who}mise à jour vers une version qui n'est pas la version figée")
+        elif kind == "mainnet":
+            bad = [f["mainnet"] for f in found if not f["mainnet"].get("avance")]
+            if bad:
+                failures.append(f"{where}{who}le mainnet n'était pas ce qu'il doit être : "
+                                + "; ".join(bad[0].get("defauts") or ["?"]))
+            if not rehearsal and any(not f["mainnet"].get("present") for f in found):
+                failures.append(f"{where}{who}aucun mainnet relevé sur un vrai serveur")
+        elif kind == "mainnet_accord":
+            if not v.get("ok"):
+                failures.append(f"{where}mainnet incohérent entre les serveurs : " + "; ".join(v.get("problemes", [])))
+        elif kind in ("filtrage", "limites"):
+            if v.get("verifie") is False:
+                if not rehearsal:
+                    missing.append(f"{who}{kind} non vérifié")
+            elif not v.get("ok"):
+                failures.append(f"{who}{kind} non conforme")
+        elif kind == "nettoye":
+            if v.get("reste") or not v.get("etat_initial"):
+                failures.append(f"{who}le nettoyage n'a pas rendu l'état d'avant : {v.get('reste')}")
+            if v.get("alarmes"):
+                failures.append(f"{who}alarme du gardien : " + " | ".join(v["alarmes"])[:300])
+    back = [r["version"] for r in lines if "version" in r and r.get("phase") == "4e" and r.get("serveur") == names[4]]
+    if [(v.get("avant"), v.get("apres")) for v in back] != [(start.get("apres"), start.get("avant")),
+                                                          (start.get("avant"), start.get("apres"))]:
+        missing.append("phase 4e : le retour à la version d'avant puis à la version essayée n'est pas attesté")
+    for phase in ("4b", "4c"):
+        saved = [r["sauvegarde"] for r in lines if "sauvegarde" in r and r.get("phase") == phase]
+        given = [r["reprise"] for r in lines if "reprise" in r and r.get("phase") == phase]
+        if saved and given and not all(g.get("signe_jusqu_a") == saved[-1].get("signe_jusqu_a")
+                                       and g.get("hauteur", 0) > saved[-1].get("signe_jusqu_a", 10 ** 18) for g in given):
+            failures.append(f"phase {phase} : clé rendue sans dépasser la dernière hauteur signée de la sauvegarde")
+    for r in lines:
+        if "attente" in r and r["attente"].get("chronometre") and r["attente"].get("secondes") is not None:
+            stops = []
+            for s in lines:
+                if s is r:
+                    break
+                if s.get("serveur") != r["serveur"]:
+                    continue
+                if "attente" in s and s["attente"].get("chronometre"):
+                    stops = []
+                elif "arret" in s:
+                    stops.append(s)
+            if not stops:
+                failures.append(f"{r['serveur']} : « {r['attente']['nom']} » sans arrêt noté avant")
+                continue
+            span = r["quand"] - stops[0]["arret"]["debut"]
+            if span > RETOUR_MAX or abs(span - r["attente"]["secondes"]) > 3.0:
+                failures.append(f"{r['serveur']} : « {r['attente']['nom']} » annonce {r['attente']['secondes']} s, il s'est "
+                                f"passé {span:.1f} s depuis le premier arrêt")
         if "etat" in r and r["etat"].get("alarme"):
             failures.append(f"{r['serveur']} : gardien : {r['etat']['alarme']}")
-        if "mode" in r and r["mode"]["charge"] != r["mode"]["demande"]:
-            failures.append(f"{r['serveur']} : réglage chargé {r['mode']['charge']}, demandé {r['mode']['demande']}")
-    # thresholds, against the worse of the two references of each server
+        if "accord" in r and not r["accord"].get("ok"):
+            failures.append(f"accord « {r['accord'].get('nom')} » : " + "; ".join(r["accord"].get("problemes", []))[:300])
+    measures = [r for r in lines if "mesure" in r]
     for name in names:
         refs = [m["mesure"] for m in measures if m["serveur"] == name and m["mesure"]["nom"] in ("reference-1", "reference-2")
                 and m["mesure"].get("complete")]
@@ -1513,7 +2051,8 @@ def verdict(all_lines):
         p95 = max(m["arrivee_p95_ms"] for m in refs)
         rounds = max(m["tours_manques"] for m in refs)
         memory = max(m["memoire_max_mo"] for m in refs)
-        for m in (x["mesure"] for x in measures if x["serveur"] == name and x["mesure"]["nom"] in EXIGENCES["mesures"][2:]):
+        for m in (x["mesure"] for x in measures if x["serveur"] == name and x["mesure"]["nom"] in ("apres-mise-a-jour-learn",
+                                                                                                    "pinned")):
             if not m.get("complete"):
                 continue
             if m["arrivee_p95_ms"] > 1.25 * p95 + 250:
@@ -1522,24 +2061,22 @@ def verdict(all_lines):
                 failures.append(f"{name}, « {m['nom']} » : {m['tours_manques']} tours manqués > seuil {rounds + 2}")
             if m["memoire_max_mo"] > memory + 64:
                 failures.append(f"{name}, « {m['nom']} » : mémoire {m['memoire_max_mo']} Mo > seuil {round(memory + 64, 1)} Mo")
-    # faults: each explained by the stop of a node, or else to be looked at
-    stops = [(r["arret"]["debut"] - 1.0, r["arret"]["fin"] + 2.5) for r in lines if "arret" in r]
+    stops = [(r["serveur"], r["arret"]["debut"] - 1.0, r["arret"]["fin"] + 2.5) for r in lines if "arret" in r]
     others = []
-    finals = {r["serveur"]: r["fautes"] for r in lines if "fautes" in r and r["phase"] == "6"}
+    finals = {r["serveur"]: r["fautes"] for r in lines if "fautes" in r and r.get("phase") == "6"}
     for name in names:
-        for when, weight, ip, reason in (finals.get(name) or {}).get("liste", []):
-            if not (reason == "poignée de main ratée" and any(lo <= when <= hi for lo, hi in stops)):
+        f = finals.get(name) or {}
+        if f.get("nombre", 0) != len(f.get("liste", [])):
+            failures.append(f"{name} : la liste des fautes est incomplète")
+        for when, weight, ip, reason in f.get("liste", []):
+            if not (reason == "poignée de main ratée" and any(lo <= when <= hi and server != name and ips.get(server) == ip
+                                                             for server, lo, hi in stops)):
                 others.append(f"{name} : « {reason} » de {ip} à {time.strftime('%H:%M:%S', time.gmtime(when))} UTC")
     if others:
         failures.append(f"{len(others)} faute(s) inexpliquée(s)")
-    cleaned = {r["serveur"]: r["nettoye"] for r in lines if "nettoye" in r}
-    for name in names:
-        if name not in cleaned:
-            missing.append(f"{name} : nettoyage non vérifié")
-        elif cleaned[name]["reste"] or not cleaned[name]["etat_initial"]:
-            failures.append(f"{name} : le nettoyage n'a pas tout rendu : {cleaned[name]['reste']}")
+    failures = list(dict.fromkeys(failures))
     if failures:
-        return "ÉCHEC", failures, others, lines
+        return "ÉCHEC", failures + missing, others, lines
     if missing:
         return "INCOMPLET", missing, others, lines
     return "RÉUSSI", [], others, lines
@@ -1547,9 +2084,14 @@ def verdict(all_lines):
 
 def rapport(all_lines):
     result, reasons, others, lines = verdict(all_lines)
-    out = ["# Essai multisite REGAM 0.9.5 : résultats", "", f"**Verdict de l'essai : {result}**", ""]
-    out += [f"- {r}" for r in reasons[:80]] + ([""] if reasons else [])
-    start = next((r["debut"] for r in reversed(lines) if "debut" in r), None)
+    rehearsal = any(r.get("repetition") for r in lines)
+    out = ["# Essai multisite REGAM 0.9.5 : résultats", ""]
+    if rehearsal:
+        out += ["**RÉPÉTITION sur une seule machine, sans systemd, sans pare-feu, mainnet simulé : ne vaut pas pour les "
+                "vrais serveurs.**", ""]
+    out += [f"**Verdict de l'essai : {result}**", ""]
+    out += [f"- {r}" for r in reasons] + ([""] if reasons else [])
+    start = next((r["debut"] for r in lines if "debut" in r), None)
     if start:
         out += [f"Tentative {start.get('tentative')}. Pilote (sha256) {start.get('pilote')}, outil {start.get('outil')}, "
                 f"version d'avant {start.get('avant')}, version essayée {start.get('apres')}.", "",
@@ -1560,21 +2102,21 @@ def rapport(all_lines):
             m = (releves.get(s["nom"]) or {}).get("mainnet", {})
             out.append(f"| {i} | {s['nom']} | {s.get('adresse')} | {s.get('identite')} | {(m.get('commit') or '—')[:12]} |")
     out += ["", "## Mesures", "", "Attente entre l'arrivée de deux blocs sur le serveur, à son horloge monotone ; tours "
-            "manqués : somme des commit_round des blocs.", "",
-            "| Mesure | Serveur | Blocs | Médiane | p95 | p99 | max | Tours manqués | Calcul | Mémoire au plus haut | Complète |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+            "manqués : somme des commit_round des blocs mesurés.", "",
+            "| Mesure | Serveur | Blocs | Attentes | Médiane | p95 | p99 | max | Tours manqués | Calcul | Mémoire au plus haut | Complète |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in lines:
         if "mesure" in r:
             m = r["mesure"]
-            out.append(f"| {m['nom']} | {r['serveur']} | {m['blocs']} | {m.get('arrivee_mediane_ms', '—')} | "
-                       f"{m.get('arrivee_p95_ms', '—')} | {m.get('arrivee_p99_ms', '—')} | {m.get('arrivee_max_ms', '—')} | "
-                       f"{m['tours_manques']} | {m.get('calcul_pct', '—')} % | {m.get('memoire_max_mo', '—')} Mo | "
-                       f"{'oui' if m['complete'] else 'NON'} |")
-    out += ["", "## Retours de serveurs (de l'arrêt du nœud au rattrapage stable)", "",
-            "| Moment | Serveur | Secondes |", "| --- | --- | --- |"]
+            out.append(f"| {m['nom']} | {r['serveur']} | {m.get('blocs_comptes', m['blocs'])} | {m.get('attentes', '—')} | "
+                       f"{m.get('arrivee_mediane_ms', '—')} | {m.get('arrivee_p95_ms', '—')} | {m.get('arrivee_p99_ms', '—')} | "
+                       f"{m.get('arrivee_max_ms', '—')} | {m['tours_manques']} | {m.get('calcul_pct', '—')} % | "
+                       f"{m.get('memoire_max_mo', '—')} Mo | {'oui' if m['complete'] else 'NON'} |")
+    out += ["", "## Retours de serveurs (du premier arrêt du nœud à la confirmation du retour stable)", "",
+            "| Phase | Moment | Serveur | Secondes |", "| --- | --- | --- | --- |"]
     for r in lines:
         if "attente" in r:
-            out.append(f"| {r['attente']['nom']} | {r['serveur']} | {r['attente'].get('secondes')} |")
+            out.append(f"| {r.get('phase')} | {r['attente']['nom']} | {r['serveur']} | {r['attente'].get('secondes')} |")
     out += ["", "## Associations", "", "| Moment | Serveur | Identiques | Garanties | Différentes | Erreurs |",
             "| --- | --- | --- | --- | --- | --- |"]
     for r in lines:
@@ -1585,25 +2127,33 @@ def rapport(all_lines):
     out += ["", "## Incidents", ""]
     for r in lines:
         if "isolement" in r:
-            out.append(f"- {r['isolement']['nom']} ({r['serveur']}) : "
-                       + ("aucun pair pendant toute l'observation" if r["isolement"]["tenu"] else "ADMIS par un pair"))
+            i = r["isolement"]
+            out.append(f"- {i['nom']} ({r['serveur']}) : " + ("aucun pair, observation continue" if i.get("tenu") is True
+                                                               else "ADMIS par un pair" if i.get("tenu") is False
+                                                               else "observation incomplète"))
         if "journal" in r:
             out.append(f"- phase {r['phase']}, {r['serveur']} a écrit « {r['journal']['motif']} » : "
                        f"{'oui' if r['journal']['vu'] else 'NON'}")
         if "reprise" in r:
-            out.append(f"- {r['serveur']} : clé de validateur rendue à la hauteur {r['reprise']['hauteur']} "
-                       f"(dernière hauteur signée avant la sauvegarde : {r['reprise']['signe_jusqu_a']})")
+            p = r["reprise"]
+            out.append(f"- phase {r['phase']}, {r['serveur']} : clé de validateur rendue à la hauteur {p['hauteur']} "
+                       f"(dernière hauteur signée avant la sauvegarde : {p['signe_jusqu_a']} ; même bloc "
+                       f"{p.get('bloc_commun')} que les quatre autres ; {p.get('blocs_sans_sa_signature')} blocs sans sa signature)")
     out += ["", "## Fautes inexpliquées", ""] + ([f"- {o}" for o in others] or ["Aucune."])
-    out += ["", "## Le mainnet pendant l'essai", "", "| Phase | Serveur | Suivait sa chaîne |", "| --- | --- | --- |"]
+    out += ["", "## Le mainnet pendant l'essai", "", "| Phase | Serveur | Ce qu'il doit être, et suit sa chaîne |",
+            "| --- | --- | --- |"]
     for r in lines:
         if "mainnet" in r:
-            out.append(f"| {r['phase']} | {r['serveur']} | {'oui' if r['mainnet'].get('avance') else 'NON'} |")
+            m = r["mainnet"]
+            out.append(f"| {r['phase']} | {r['serveur']} | " + ("oui" if m.get("avance") else
+                                                                 "NON : " + "; ".join(m.get("defauts", []))) + " |")
     out += ["", "## Nettoyage", ""]
     for r in lines:
         if "nettoye" in r:
             n = r["nettoye"]
             out.append(f"- {r['serveur']} : " + ("état d'avant l'essai retrouvé" if n["etat_initial"] and not n["reste"]
-                                                 else f"RESTE : {n['reste']}"))
+                                                 else f"RESTE : {n['reste']}")
+                       + (f" ; ALARMES : {n['alarmes']}" if n.get("alarmes") else ""))
     out.append("")
     return result, "\n".join(out)
 
@@ -1627,80 +2177,122 @@ def a_rapport(a):
 
 # ================================================================= clean-up
 
+def alarmes_gardees():
+    """Every alarm of the watchdog, kept for the verdict before anything is removed."""
+    out = []
+    if os.path.exists(ALARME):
+        out += [line for line in open(ALARME).read().splitlines() if line.strip()]
+    try:
+        out += [line.strip() for line in open(JOURNAL_GARDIEN, errors="replace") if "GARDIEN :" in line]
+    except OSError:
+        pass
+    return list(dict.fromkeys(out))
+
+
 def a_nettoyer(a):
-    """Remove what the inventory says the trial created, and only what is proven to be
-    its own (the mark of the attempt in a folder or a unit), in reverse order; then check
-    the server is back to the state found before the install. Fails if not."""
-    garde_fous(alarme=False, gardien=False)
+    """Remove what the inventory says the trial created: only for THIS attempt (the one of
+    the inventory), on THIS machine, and only what is proven to be its own (the mark of the
+    attempt in a folder, a unit, the firewall table), in reverse order; then check the
+    server is back to the state found before the install. Fails if not, and then the
+    inventory stays."""
+    garde_fous(alarme=False, gardien=False, tentative=False)
     inv = inventaire()
     if inv is None:
         left = [p for p in (CODE, DONNEES) if os.path.lexists(p)]
         if left:
             echec("pas d'inventaire de l'essai, mais " + ", ".join(left) + " existe : rien n'est enlevé, à regarder à la main")
         dit(f"{nom_serveur()} : pas d'essai installé ici")
-        resultat(nettoye=dict(enleve=[], reste=[], etat_initial=True))
+        resultat(nettoye=dict(enleve=[], reste=[], etat_initial=True, alarmes=[]))
         return
-    removed, refused = [], []
-    if SANS_SYSTEMD:
-        for name in ("gardien", "noeud"):
-            pid = _pid(name)
-            if pid is not None:
-                os.kill(pid, signal.SIGKILL)
-                for _ in range(50):
-                    if _pid(name) is None:
-                        break
-                    time.sleep(0.1)
-    else:
-        for item in reversed(inv["crees"]):
+    if inventaire_valide() is None:
+        echec("l'inventaire est abîmé ou n'est pas celui de cette machine : rien n'est enlevé")
+    if not TENTATIVE or inv["tentative"] != TENTATIVE:
+        echec(f"l'essai installé ici est la tentative {inv['tentative']}, pas {TENTATIVE or '(aucune)'} : rien n'est enlevé")
+    with Verrou():
+        alarms = alarmes_gardees()
+        removed, refused = [], []
+        units = {}
+        for item in inv["crees"]:
             if item["genre"] == "unite":
-                lance(["systemctl", "stop", item["nom"]], check=False)
-    for item in reversed(inv["crees"]):
-        kind, name = item["genre"], item["nom"]
-        if kind == "dossier":
-            if not os.path.lexists(name):
-                continue
-            if a_nous_appartient(name):
-                shutil.rmtree(name)
-                removed.append(name)
-            else:
-                refused.append(f"{name} (pas la marque de cette tentative : laissé en place)")
-        elif kind == "unite":
-            path = f"/etc/systemd/system/{name}.service"
-            if not os.path.exists(path):
-                continue
-            if f"{MARQUE} {inv['tentative']}" in open(path).read():
-                os.remove(path)
-                lance(["systemctl", "reset-failed", name], check=False)
-                removed.append(path)
-            else:
-                refused.append(f"{path} (pas la marque de cette tentative : laissé en place)")
-        elif kind == "ufw":
-            lance(["ufw", "delete", "allow", f"{int(name)}/tcp"], check=False)
-            removed.append(f"règle ufw {name}/tcp")
-        elif kind == "utilisateur":
-            if lance(["id", name], check=False).returncode == 0:
-                lance(["userdel", name], check=False)
-                removed.append(f"utilisateur {name}")
-    if not SANS_SYSTEMD:
-        lance(["systemctl", "daemon-reload"], check=False)
-    now, before = etat_systeme(), inv["avant_installation"]
-    left = list(refused)
-    for key in ("unites", "utilisateur", "ufw", "ports_libres", "dossiers"):
-        if now[key] != before[key]:
-            left.append(f"{key} : avant {before[key]}, maintenant {now[key]}")
-    procs = set()
-    for pattern in (f"lanceur_fautes.py {NOEUD}", f"{OUTIL}/deploy/essai_multisite.py gardien"):
-        procs |= {p for p in lance(["pgrep", "-f", pattern], check=False).stdout.split() if int(p) != os.getpid()}
-    left += [f"processus {p} de l'essai" for p in sorted(procs)]
-    if not left:
-        os.remove(INVENTAIRE)
+                path = f"/etc/systemd/system/{item['nom']}.service"
+                units[item["nom"]] = os.path.exists(path) and f"{MARQUE} {TENTATIVE}" in open(path).read()
+        if SANS_SYSTEMD:
+            for name in ("gardien", "noeud"):
+                pid = _pid(name)
+                if pid is not None:
+                    os.kill(pid, signal.SIGKILL)
+                    for _ in range(50):
+                        if _pid(name) is None:
+                            break
+                        time.sleep(0.1)
+        else:
+            for name in (SERVICE_GARDIEN, SERVICE):
+                if units.get(name):
+                    lance(["systemctl", "stop", name], check=False)
+                elif name in units:
+                    refused.append(f"service {name} (pas la marque de cette tentative : pas arrêté)")
+        alarms = list(dict.fromkeys(alarms + alarmes_gardees()))
+        for item in reversed(inv["crees"]):
+            kind, name = item["genre"], item["nom"]
+            if kind == "dossier":
+                if not os.path.lexists(name):
+                    continue
+                if a_nous_appartient(name, TENTATIVE):
+                    shutil.rmtree(name)
+                    removed.append(name)
+                else:
+                    refused.append(f"{name} (pas la marque de cette tentative : laissé en place)")
+            elif kind == "unite":
+                path = f"/etc/systemd/system/{name}.service"
+                if not os.path.exists(path):
+                    continue
+                if units.get(name):
+                    os.remove(path)
+                    lance(["systemctl", "reset-failed", name], check=False)
+                    removed.append(path)
+                else:
+                    refused.append(f"{path} (pas la marque de cette tentative : laissé en place)")
+            elif kind == "nft":
+                table = table_nft()
+                if table is None:
+                    continue
+                if f"{MARQUE} {TENTATIVE}" in table:
+                    lance(["nft", "delete", "table", "inet", TABLE_NFT], check=False)
+                    removed.append(f"table nftables {TABLE_NFT}")
+                else:
+                    refused.append(f"table nftables {TABLE_NFT} (pas la marque de cette tentative)")
+            elif kind == "ufw":
+                lance(["ufw", "delete", "allow", "from", name, "to", "any", "port", str(PORT), "proto", "tcp"], check=False)
+                removed.append(f"règle ufw {name} -> {PORT}/tcp")
+            elif kind == "utilisateur":
+                if lance(["id", name], check=False).returncode == 0:
+                    lance(["userdel", name], check=False)
+                    removed.append(f"utilisateur {name}")
+        if not SANS_SYSTEMD:
+            lance(["systemctl", "daemon-reload"], check=False)
+        now, before = etat_systeme(), inv["avant_installation"]
+        left = list(refused)
+        for key in ("unites", "utilisateur", "ufw", "nft", "ports_libres", "dossiers"):
+            if now.get(key) != before.get(key):
+                left.append(f"{key} : avant {before.get(key)}, maintenant {now.get(key)}")
+        procs = set()
+        for pattern in (f"lanceur_fautes.py {NOEUD}", f"{OUTIL}/deploy/essai_multisite.py gardien"):
+            procs |= {p for p in lance(["pgrep", "-f", pattern], check=False).stdout.split() if int(p) != os.getpid()}
+        left += [f"processus {p} de l'essai" for p in sorted(procs)]
+        if not left:
+            os.remove(INVENTAIRE)
+        else:
+            inv["alarmes"] = alarms
+            ecrit_json(INVENTAIRE, inv, mode=0o600)
     dit(f"{nom_serveur()} : essai enlevé ({', '.join(removed) or 'rien à enlever'})")
+    for line in alarms:
+        dit(f"  ALARME GARDÉE POUR LE VERDICT : {line}")
     seen = mainnet()
     if seen["present"]:
-        dit(f"  mainnet : {', '.join(seen['services']) or 'SERVICE ARRÊTÉ'}, hauteur {seen['hauteur']}")
-    resultat(nettoye=dict(enleve=removed, reste=left, etat_initial=not left))
+        dit(f"  mainnet : {'en marche' if seen['service'] else 'SERVICE ARRÊTÉ'}, hauteur {seen['hauteur']}")
+    resultat(nettoye=dict(enleve=removed, reste=left, etat_initial=not left, alarmes=alarms))
     if left:
-        echec("le serveur n'est pas revenu à son état d'avant l'essai : " + " ; ".join(left))
+        echec("le serveur n'est pas revenu à son état d'avant l'essai (l'inventaire est gardé) : " + " ; ".join(left))
     dit(f"{nom_serveur()} : vérifié, le serveur est revenu à son état d'avant l'essai")
 
 
@@ -1714,15 +2306,17 @@ def main():
         for flags, kw in args:
             s.add_argument(*flags, **kw)
     nom = (("--nom",), dict(default=""))
-    action("releve", a_releve, (("--adresse",), dict(default="")), (("--autres",), dict(default="")))
+    action("releve", a_releve, (("--adresse",), dict(default="")))
     action("identite", a_identite)
-    action("joindre", a_joindre, (("--adresses",), dict(required=True)), (("--moi",), dict(default="")))
     action("installer", a_installer, (("--depot",), dict(required=True)), (("--outil",), dict(required=True)),
-           (("--avant",), dict(required=True)), (("--apres",), dict(required=True)))
+           (("--avant",), dict(required=True)), (("--apres",), dict(required=True)),
+           (("--adresse",), dict(default="")), (("--sources",), dict(required=True)))
     action("empreinte-pilote", a_empreinte_pilote)
     action("battement", a_battement)
     action("gardien-demarrer", a_gardien_demarrer)
     action("gardien", a_gardien)
+    action("joindre", a_joindre, (("--adresses",), dict(required=True)), (("--moi",), dict(default="")))
+    action("limites", a_limites)
     action("creer", a_creer, (("--adresses",), dict(required=True)), (("--epoque",), dict(type=int, default=150)),
            (("--bloc-ms",), dict(type=int, default=0)))
     action("emballer", a_emballer, (("numero",), dict(type=int)))
@@ -1732,8 +2326,9 @@ def main():
     action("arreter", a_arreter)
     action("tuer", a_tuer)
     action("version", a_version, (("commit",), {}))
-    action("etat", a_etat)
+    action("etat", a_etat, (("--pour",), dict(default="")))
     action("hauteur", a_hauteur)
+    action("bloc", a_bloc, (("--hauteur",), dict(type=int, required=True)))
     action("attendre", a_attendre, nom, (("--pairs",), dict(type=int, default=VALIDATEURS - 1)),
            (("--isole",), dict(action="store_true")), (("--tenir",), dict(type=float, default=20)),
            (("--delai",), dict(type=float, default=RETOUR_MAX + 60)), (("--hauteur-min",), dict(type=int, default=0)))
@@ -1741,6 +2336,7 @@ def main():
            (("--comite",), dict(required=True)), (("--ecart",), dict(type=int, default=15)),
            (("--participation",), dict(action="store_true")))
     action("mainnet", a_mainnet)
+    action("comparer-mainnet", a_comparer_mainnet, (("--serveurs",), dict(type=int, default=VALIDATEURS)))
     action("fiche", a_fiche)
     action("verifier", a_verifier, nom, (("--attendu",), dict(type=int, default=VALIDATEURS - 1)),
            (("--differentes",), dict(type=int, default=0)), (("--fixees",), dict(action="store_true")))
@@ -1756,7 +2352,8 @@ def main():
     action("sauvegarder", a_sauvegarder)
     action("effacer-noeud", a_effacer_noeud)
     action("restaurer", a_restaurer, (("--sans-cle-pq",), dict(action="store_true")))
-    action("reprendre-signature", a_reprendre_signature, (("--hauteur-min",), dict(type=int, default=0)))
+    action("reprendre-signature", a_reprendre_signature, (("--hauteur-min",), dict(type=int, default=0)),
+           (("--bloc",), dict(action="append", default=[])))
     action("remettre-cle-pq", a_remettre_cle_pq)
     action("rapport", a_rapport, (("--fichier",), dict(required=True)))
     action("nettoyer", a_nettoyer)
