@@ -392,8 +392,8 @@ remplacer ce qui n'est pas un fichier.
    sont pas démontrés.*
 2. Un essai sur un réseau d'essai, entre des serveurs éloignés : mise à jour un par un,
    fiches, `pinned`, retour arrière, rotation, restauration. *Le plan, les commandes, les
-   seuils et ce qui arrête l'essai : [ESSAI-MULTISITE.md](ESSAI-MULTISITE.md). Pas encore
-   lancé.*
+   seuils et ce qui arrête l'essai : [ESSAI-MULTISITE.md](ESSAI-MULTISITE.md) (version 3).
+   Pas encore lancé : attend une nouvelle relecture indépendante.*
 3. Le rejeu d'une copie du mainnet.
 4. La sauvegarde de `node_pq_key.json` prévue dans la procédure de chaque validateur.
 5. Sur le mainnet : rester en `learn` tant que les vingt associations ne sont pas

@@ -10,354 +10,193 @@ serveurs éloignés, la reprise après incident et le rejeu de la chaîne ne son
 démontrés. Ce document est le plan de cet essai. Il est écrit **avant** l'essai, pour être
 relu avant tout lancement : ce qui est mesuré, ce qui est attendu, ce qui arrête tout.
 
-**État.** Rien n'a été lancé. L'essai ne se lance qu'à la main, par l'opérateur, depuis son
-ordinateur.
+**État.** Rien n'a été lancé sur un serveur. Le lancement sur les cinq serveurs attend une
+nouvelle relecture indépendante de cette version 4. L'essai ne se lance qu'à la main, par
+l'opérateur, depuis son ordinateur.
 
-**Version 2 du plan (16 décembre 2026)**, après la relecture du plan par ChatGPT, qui a
-refusé le lancement de la version 1 pour cinq raisons, toutes fondées et corrigées ici :
+## 0. Version 4 du plan (16 décembre 2026)
 
-| Relecture | Correction |
-| --- | --- |
-| Un validateur du mainnet disparu (service et API) pouvait passer pour « pas de validateur ici », donc pour un succès | Sur un vrai serveur, un validateur du mainnet est **toujours attendu** : son absence est une alarme (chapitre 5) |
-| Le mainnet n'était regardé qu'à certains moments | Un **gardien** sur chaque serveur le regarde toutes les 3 secondes et arrête l'essai seul (chapitre 5) |
-| La restauration oubliait l'état de signature | La sauvegarde comprend `sign_state.json`, elle est faite nœud arrêté, et un nœud ne démarre pas sans elle (phase 4) |
-| Jusqu'à 1,5 Go de mémoire d'essai sur un serveur | 512 Mo pour le nœud, 256 Mo pour le témoin ; 1,5 Go libres exigés ; le gardien garde 700 Mo au serveur |
-| Le nettoyage pouvait enlever ce qui existait avant, et dire « réussi » malgré une erreur | Il n'enlève que ce que l'essai a créé (inventaire), puis vérifie qu'il ne reste rien, sinon il échoue |
-| Les cinq p95 étaient calculés sur les mêmes horodatages | Chaque serveur mesure l'arrivée des blocs **à sa propre horloge** |
-| Une mesure absente ne doit jamais donner un succès | Verdict global : RÉUSSI, ÉCHEC ou **INCOMPLET** |
-| Les pluies ne doivent pas toucher les validateurs réels | **La phase 5 n'est pas faite sur ces serveurs** |
-| Une seule mesure de référence | Deux, et la moins bonne sert de référence |
-| Le réglage `pinned` réellement chargé | Lu dans ce que le nœud écrit à son démarrage |
-| Versions figées avant l'installation | `installer` exige la version essayée, en entier |
+La relecture de la version 3 (ChatGPT Codex, commit `c9d9190adbe8`) a refusé le lancement :
+les 20 contrôles de la version 2 passaient, mais 18 des 20 contrôles complémentaires
+échouaient. Chaque observation a d'abord été **vérifiée dans le code** de la version 3 ;
+toutes étaient fondées. Les corrections sont dans l'outil d'un serveur
+(`deploy/essai_multisite.py`, « outil ») et la commande de l'ordinateur
+(`deploy/essai-multisite.sh`, « pilote »). Les essais : `tests/test_essai_multisite.py`
+(ceux de la version 3, conservés et adaptés) et `tests/test_essai_multisite_v4.py` (un ou
+plusieurs par observation). Le dossier de relecture donne, pour chaque fonction citée, son
+numéro de ligne dans le commit relu.
+
+| # | Observation (vérifiée dans la V3) | Correction | Où | Essai |
+| --- | --- | --- | --- | --- |
+| 1 | Le battement survivait au pilote (15 battements après sa mort) ; cinq envois ratés donnaient un succès ; un pilote bloqué n'était pas vu | Le processus du signal vérifie à chaque tour que le pilote vit (`kill -0`) et qu'il a avancé depuis moins de 40 min ; chaque envoi est contrôlé (réponse `BATTEMENT ok` exigée) ; premier envoi raté ou trois ratés de suite vers un serveur : la tentative s'arrête | pilote : `battre`, `battre_une_fois`, `avance` ; outil : `a_battement` | `test_1_the_signal_dies_with_the_pilot…`, `test_1_every_send_of_the_signal_is_checked`, `test_1_a_blocked_pilot_sends_no_more_signal` |
+| 2 | Une API sans rôle de validateur, sans pair, sur une autre chaîne était acceptée | Avant l'installation et pendant l'essai : service `regam-validator` actif, `is_validator`, réseau 7342, genèse officielle (celle de `regam/upgrades.py`), au moins un pair, progression ; les cinq comparés entre eux (même bloc à une hauteur commune) à chaque phase | outil : `mainnet`, `mainnet_defauts`, `mainnet_avance`, `gardien_regarde`, `a_comparer_mainnet` ; pilote : `mainnet_partout` | `test_2_…` (dont l'installation refusée pour 4 mainnets faux) |
+| 3 | Gardien : pas de premier regard exigé, pas de preuve qu'il tourne encore, arrêt non contrôlé, alarme perdue au nettoyage, tentative prise du signal | Le gardien écrit chaque regard (`gardien-vu.json`) ; il ne compte que s'il a regardé depuis moins de 15 s, sans rien trouver, pour la tentative de l'inventaire ; aucun nœud ne démarre avant un premier regard bon ; l'arrêt du nœud est vérifié (sinon « LE NŒUD NE S'ARRÊTE PAS », nouvel arrêt à chaque tour) ; le nettoyage garde toutes les alarmes pour le verdict ; la tentative vient de l'inventaire validé, aussi au redémarrage du gardien | outil : `a_gardien`, `gardien_actif`, `gardien_note`, `demarre`, `gardien_arrete_noeud`, `alarmes_gardees` | `test_3_…`, `test_a_trial_stops_by_itself…` |
+| 4 | Un `releve` interrompu lançait cinq nettoyages ; une tentative t2 effaçait les dossiers de t3 | `releve` ne nettoie jamais (un arrêt ne nettoie que si cette tentative a installé quelque chose) ; toute action qui modifie exige que la tentative soit celle de l'inventaire ET que l'inventaire soit de cette machine ; services arrêtés seulement s'ils portent la marque de la tentative ; inventaire gardé si le nettoyage échoue ; verrou sur chaque serveur (installation, nettoyage) et sur l'ordinateur ; dossier propre à chaque tentative sur l'ordinateur ; `nettoyer` n'utilise que l'outil de la tentative (jamais celui de `main`) | outil : `garde_fous`, `inventaire_valide`, `Verrou`, `a_nettoyer` ; pilote : `arret`, `verrou`, `ouvrir`, `cmd_nettoyer` | `test_4_…`, `test_an_install_cut_short…` |
+| 5 | Manifeste illisible : clé rendue avec une hauteur ramenée à 0 ; clé modifiée acceptée | La clé n'est rendue que si : manifeste entier, archive et chacun de ses fichiers conformes, état de signature de l'archive égal au manifeste ; clé en attente identique à celle de la sauvegarde ; nœud observateur, son propre état de signature sans rien au-dessus ; hauteur strictement au-dessus de la dernière signée et à celle des autres ; même bloc final récent que les quatre autres ; aucun bloc depuis la sauvegarde signé avec sa clé. Sinon il reste observateur | outil : `manifeste_strict`, `etat_signature`, `a_reprendre_signature` ; pilote : `rendre_cle` | `test_5_…` (13 cas) |
+| 6 | Port 28600 ouvert à tous | Table nftables propre à l'essai (`regam_essai`, marquée) : 28600 seulement depuis les quatre autres serveurs, 28601 seulement depuis la machine, IPv6 refusé ; avec `ufw` actif, une règle par source ; chaque nœud n'accepte que les quatre identités (`allowed_peers`) et ne découvre aucun pair (`discover: false`) ; filtrage vérifié avant tout démarrage (une adresse qui n'est pas des quatre n'obtient aucune réponse) ; aucun essai de charge | outil : `regles_nft`, `a_installer`, `a_joindre`, `a_creer`, `a_comparer` | `test_6_…`, dont un essai qui charge la vraie table sur la machine de test et constate le filtrage |
+| 7 | Retour 4d annoncé à 0,0 ou 0,5 s pour 16,4 s réels ; retour de 300 s accepté | Le chronomètre part au **premier arrêt** de l'incident et n'est jamais remis à zéro avant la confirmation du retour stable ; tous les retours sont limités à 240 s ; le verdict recalcule chaque durée depuis les arrêts écrits par le serveur et échoue si elle diffère de plus de 3 s | outil : `arrete`, `a_attendre`, `verdict` | `test_7_…` |
+| 8 | Deux réponses à 0 et 20 s validaient un isolement (79 manquantes sur 81) | Observation **continue** exigée : une réponse manquante ou un trou de plus de 2 s la fait recommencer à zéro ; jamais continue assez longtemps : INCOMPLET. Même règle pour le retour stable | outil : `isole`, `retour_stable`, `a_attendre` | `test_8_…` |
+| 9 | 218 résultats supprimés : toujours RÉUSSI ; huit autres situations aussi | Le verdict dérive du plan complet la liste de toutes les preuves, par tentative, phase, serveur et action, et vérifie la machine de chaque résultat ; preuve manquante : INCOMPLET ; violation : ÉCHEC ; aucune erreur n'est retirée du bilan ; arrêt par un problème : ÉCHEC, par l'opérateur : INCOMPLET | outil : `plan`, `verdict` | `test_9_…` (chaque sorte de preuve supprimée, et les huit situations) |
+| 10 | 601e faute ignorée ; erreur de connexion justifiée par n'importe quel arrêt ; 161 blocs comptés pour 160 | Toutes les fautes gardées et analysées ; une « poignée de main ratée » n'est expliquée que par l'arrêt du pair dont elle vient (son adresse) ; la liste doit avoir autant d'entrées que le compte ; les tours manqués portent sur les `n` blocs dont l'arrivée est mesurée | outil : `fautes`, `a_fautes`, `verdict`, `a_mesurer` | `test_10_…` |
+| 11 | Ressources de git et des commandes auxiliaires non bornées ; volumes et limites effectives non vérifiés | git, `regam init`, `regam pq` : priorité la plus basse (`nice 19`, `ionice` inactif) et, sous systemd, 256 Mo et un quart de cœur (`systemd-run --scope`) ; code au plus 600 Mo, données au plus 2 Go, disque libre au moins 2 Go (le gardien y veille) ; action `limites` : lit dans systemd les limites réellement appliquées aux deux services, échec sinon | outil : `auxiliaire`, `a_limites`, `gardien_regarde` | `test_11_…`, dont `systemd-analyze verify` des deux services |
+| 12 | Répétition complète V4 | Tous les essais existants gardés ; répétition courte ; **répétition au profil complet** (160 blocs, époques de 150, durée de bloc normale, isolement de 20 s, retours limités à 240 s) ; seulement sur la machine de test | essais | chapitre 11 |
 
 ## 1. Ce que l'essai est, et ce qu'il n'est pas
 
 Un **réseau d'essai** de cinq validateurs, un par serveur, sur les cinq serveurs qui
 portent aujourd'hui les validateurs du mainnet : mêmes machines, mêmes distances, mêmes
-liaisons. Ce réseau a sa propre genèse, son propre numéro de réseau (le code refuse celui
-du mainnet), des clés créées pour l'essai et sans aucune valeur. Il parcourt, sur ces
-machines, tout ce qu'une mise en service de la 0.9.5 demanderait : la mise à jour un
-serveur à la fois, les fiches, le passage en `pinned`, les incidents, le retour arrière.
+liaisons. Ce réseau a sa propre genèse, son propre numéro de réseau (refusé s'il était
+celui du mainnet), des clés créées pour l'essai et sans aucune valeur. Il parcourt tout ce
+qu'une mise en service de la 0.9.5 demanderait : la mise à jour un serveur à la fois, les
+fiches, le passage en `pinned`, les incidents, le retour arrière.
 
-Ce n'est pas :
+**Le minage automatique.** Comme sur le mainnet, chaque nœud d'essai mine : il produit des
+tickets et des transactions **fictives**, sur le réseau d'essai seulement, sans valeur.
+Elles apparaissent dans les journaux (« ticket de minage résolu ») ; elles n'existent sur
+aucune autre chaîne.
 
-- **une installation sur le mainnet.** Les validateurs du mainnet ne sont ni arrêtés, ni
-  mis à jour, ni reconfigurés. Leurs dossiers, leurs clés et leur code ne sont pas
-  ouverts en écriture ;
-- **une attestation des identités réelles.** Les fiches de l'essai sont celles de clés
-  d'essai. Les vingt associations du mainnet restent à vérifier le jour venu ;
-- **un rejeu du mainnet.** Voir le chapitre 7 ;
-- **une preuve de sécurité.** Un essai montre qu'un parcours fonctionne, pas qu'un
-  protocole est sûr.
+Ce n'est pas : une installation sur le mainnet ; une attestation des identités réelles ; un
+essai de charge (chapitre 7) ; un rejeu du mainnet ; une preuve de sécurité.
 
 ## 2. Ce que l'essai installe sur un serveur, à côté du mainnet
 
 | | Essai | Mainnet (jamais modifié) |
 | --- | --- | --- |
-| Code | `/opt/regam-essai` | `/opt/regam` |
-| Données | `/var/lib/regam-essai` | `/var/lib/regam`, `/var/lib/regam-validator` |
-| Services | `regam-essai`, `regam-essai-temoin` | `regam-validator`, `regam-node@N` |
-| Ports | 28600 (réseau), 28601 (API locale) ; témoin : 28610, 28611 | 26600 à 26607 |
+| Code | `/opt/regam-essai` (600 Mo au plus) | `/opt/regam` |
+| Données | `/var/lib/regam-essai` (2 Go au plus) | `/var/lib/regam`, `/var/lib/regam-validator` |
+| Inventaire | `/var/lib/regam-essai.inventaire.json` | |
+| Services | `regam-essai`, `regam-essai-gardien` | `regam-validator`, `regam-node@N` |
+| Ports | 28600 (seulement les quatre autres serveurs), 28601 (seulement la machine) | 26600 à 26607 |
+| Pare-feu | table nftables `regam_essai`, qui ne touche que ces deux ports | ses règles, jamais touchées |
 | Utilisateur | `regam-essai` | `regam` |
 
-Le nœud d'essai tourne sous un autre utilisateur que le validateur : il ne peut pas lire
-ses clés. Il a les mêmes isolements (`ProtectSystem=strict`, un seul dossier en
-écriture…) et **passe après lui** : un demi-cœur au plus (`CPUQuota=50%`), 512 Mo au
-plus (le témoin : 256 Mo), priorité basse (`CPUWeight=20`, `IOWeight=20`, `Nice=10`). Il n'est pas relancé
-tout seul et ne démarre pas avec le serveur. Si le pare-feu `ufw` est actif, les ports
-28600 et 28610 sont ouverts, et refermés au nettoyage.
+| Ressource | Nœud | Gardien | Commandes auxiliaires |
+| --- | --- | --- | --- |
+| Mémoire | 512 Mo | 96 Mo | 256 Mo (sous systemd) |
+| Processeur | ½ cœur, priorité basse | 1/10 de cœur | ¼ de cœur, priorité la plus basse |
 
-L'outil refuse de travailler ailleurs que dans ses propres dossiers et sur ses propres
-ports (`garde_fous`, `deploy/essai_multisite.py` ; essai :
-`test_the_server_tool_never_works_on_the_folders_or_ports_of_the_mainnet`).
+Total au plus 864 Mo ; 1 600 Mo libres exigés avant d'installer, 700 Mo gardés au serveur
+par le gardien. **L'inventaire** est écrit avant toute création ; chaque ressource y est
+notée avant d'être créée ; chaque dossier, service et la table portent la marque de la
+tentative. Rien n'est installé si l'un d'eux existe déjà, ni pendant une autre
+installation.
 
-**Ce que l'essai lit du mainnet**, et rien d'autre : le service tourne-t-il, quelle
-version est installée, la hauteur avance-t-elle. Ces trois lectures servent de
-garde-fou (chapitre 5).
+## 3. Les versions, et ce qui est figé
 
-## 3. Les versions
-
-- **Avant** : `997a32de344e`, la dernière version sans la preuve qui suit **les mêmes
-  règles de chaîne** que la version essayée.
-- **Essayée** : la tête de `main` au moment de l'installation (0.9.5 avec ses
-  précisions). Notée dans le rapport.
-
-Pourquoi pas la version réellement installée sur les validateurs ? Un réseau d'essai
-applique toutes les règles dès le premier bloc, dont `DEPOSIT_SHARES`, que les versions
-plus anciennes ne connaissent pas : les mêler sur un réseau d'essai l'arrête à la
-première fin d'époque, pour une raison sans rapport avec la preuve. Sur le mainnet cette
-règle n'est pas programmée. La différence entre la version installée et la version
-essayée est donc qualifiée autrement : par le rejeu d'une copie de la chaîne (chapitre 7).
-Le relevé note la version installée sur chaque serveur.
-
-Le réseau d'essai a la durée de bloc du mainnet et des époques de 150 blocs : chaque
-mesure (160 blocs) traverse une fin d'époque.
+**Avant** : `997a32de344e14ed701914c670e5596ed49a40ee`. **Essayée** : un commit complet donné
+à `essai` ; l'outil et le pilote sont ceux de ce commit. Au début de chaque tentative sont
+figés : son identifiant ; les commits complets ; l'empreinte SHA-256 du pilote, comparée à
+celle de la version figée ; les cinq serveurs dans l'ordre, avec l'identité de chaque
+machine, revérifiée au début de chaque phase et portée par chaque résultat.
 
 ## 4. Les commandes
 
-Tout se lance depuis l'ordinateur de l'opérateur, qui a déjà sa clé SSH sur les cinq
-serveurs (liste : `~/.regam/serveurs.txt`, celle des mises à jour).
-
 | Commande | Ce qu'elle fait | Durée |
 | --- | --- | --- |
-| `releve` | regarde les cinq serveurs. **Ne change rien.** | 1 min |
-| `installer <commit>` | installe le réseau d'essai sur les cinq serveurs et le démarre, version d'avant. `<commit>` : la version essayée, en entier (40 chiffres), figée pour tout l'essai | 5 min |
-| `essai` | l'essai entier, puis le rapport | 50 min environ |
-| `essai 3` | reprend à la phase 3 (après un arrêt) | |
-| `etat` | où en est le réseau d'essai, et le mainnet | |
-| `rapport` | refait le rapport à partir de ce qui a été mesuré | |
-| `nettoyer` | enlève tout l'essai des cinq serveurs | 1 min |
+| `releve` (avec `REGAM_ESSAI_OUTIL=<commit>`) | regarde les cinq serveurs. **Ne change rien, ne nettoie rien.** | 1 min |
+| `essai <commit>` | une tentative entière : installation, phases, nettoyage vérifié, verdict | 1 h 30 environ |
+| `etat` | la tentative en cours, et le mainnet | |
+| `rapport` | refait le rapport de la dernière tentative | |
+| `nettoyer [<tentative>]` | enlève ce qui reste d'une tentative, avec **son** outil | 1 min |
 
-`installer` commence par le relevé et **n'installe rien** si un serveur a un obstacle :
-port occupé, moins de 1,5 Go de mémoire libre, moins de 3 Go de disque, bibliothèque
-manquante, ou un validateur du mainnet qui ne répond pas.
+Code de sortie de `essai` et `rapport` : **0 RÉUSSI, 1 ÉCHEC, 2 INCOMPLET**. Pas de reprise à
+une phase. Une seule commande `essai` ou `nettoyer` à la fois sur l'ordinateur.
 
-**Les ports, avant d'installer.** Les nœuds d'essai se joignent sur le port 28600 (TCP),
-et le témoin de la phase 5 sur le port 28610 du deuxième serveur de la liste. Trois
-pare-feu peuvent se trouver sur le chemin :
-
-- `ufw`, sur le serveur : `installer` y ouvre les deux ports, `nettoyer` les referme ;
-- **le pare-feu de l'hébergeur**, réglé dans son panneau : l'essai ne peut pas le
-  changer. Si un serveur en a un qui ne laisse passer que certains ports, il faut y
-  ajouter 28600/tcp (et 28610/tcp sur le deuxième serveur de la liste) avant
-  d'installer, et retirer cette règle après le nettoyage. Le relevé signale un serveur
-  qui ne répond pas sur ce port ; `installer` vérifie, avant de créer le réseau d'essai,
-  que chaque serveur obtient une réponse du port des quatre autres, et s'arrête sinon,
-  en nommant le serveur fermé.
-
-Les clés des cinq validateurs d'essai sont créées sur le premier serveur, envoyées à
-chaque serveur à travers l'ordinateur de l'opérateur (qui n'en garde rien), puis effacées
-du premier serveur.
+**Le port, avant d'installer.** Le pare-feu de l'hébergeur, réglé dans son panneau, ne peut
+pas être changé par l'essai : là où il ne laisse passer que certains ports (Boston), il faut
+y ajouter 28600/tcp **depuis les quatre autres adresses seulement**, avant, et le retirer
+après.
 
 ## 5. Ce qui arrête l'essai
 
-**Le gardien.** Sur chaque serveur, un service à part (`regam-essai-gardien`) tourne tant
-que l'essai est installé, et démarre avant tout nœud d'essai. Toutes les 3 secondes, il
-regarde, et il **arrête seul les nœuds d'essai de son serveur**, sans attendre l'ordinateur
-de l'opérateur, si :
+**Le signal de présence.** Tant que le pilote vit et avance, il envoie chaque minute à
+chaque serveur un signal portant la tentative ; chaque envoi est contrôlé. Pilote mort ou
+bloqué depuis 40 minutes : plus de signal. Trois envois ratés de suite vers un serveur :
+arrêt.
 
-- le validateur du mainnet de ce serveur ne répond plus, ou sa hauteur ne bouge plus
-  depuis 40 secondes. Sur un vrai serveur, ce validateur est **toujours attendu** : s'il
-  a disparu (service et API), c'est une alarme ;
-- l'ordinateur de l'opérateur n'a envoyé aucune commande depuis 10 minutes (connexion
-  perdue, ordinateur éteint) ;
-- la mémoire libre du serveur passe sous 700 Mo.
+**Le gardien** (un par serveur, démarré avant tout nœud) arrête seul le nœud d'essai de son
+serveur, vérifie qu'il est arrêté, et le maintient arrêté, si : le validateur du mainnet de
+ce serveur n'est plus validateur, plus sur le mainnet, sans pair depuis 40 s, immobile
+depuis 40 s, ou si sa hauteur recule ; son service s'arrête ; le signal manque, est
+illisible, a plus de 10 minutes, est daté dans le futur ou d'une autre tentative ; la
+mémoire ou le disque manquent ; les données dépassent 2 Go. Sans gardien qui a regardé
+depuis moins de 15 s, aucune action ne continue.
 
-Il écrit pourquoi dans `/var/lib/regam-essai/alarme.txt` ; ensuite plus rien de l'essai ne
-démarre sur ce serveur, et l'essai s'arrête au premier échange. Le gardien ne touche
-jamais au validateur du mainnet.
-
-L'essai s'arrête aussi **tout de suite**, laisse le réseau d'essai tel quel et le dit, dans
-chacun de ces cas :
-
-1. **Le validateur du mainnet d'un serveur ne suit plus sa chaîne** : vu par le gardien,
-   et aussi vérifié par l'ordinateur après chaque mise à jour, chaque passage en `pinned`
-   et à la fin de chaque phase.
-2. **Divergence** : deux serveurs n'ont pas le même bloc à la même hauteur.
-3. Le comité d'essai n'a plus cinq validateurs, ou un serveur n'a plus ses quatre pairs
-   alors qu'il devrait les avoir.
-4. Un serveur relancé ne retrouve pas ses pairs et la chaîne en 240 secondes.
-5. Une vérification de fiches ne donne pas ce qui est attendu (quatre associations
-   garanties par serveur ; ou une seule différente, pendant la rotation).
-6. Un serveur qui devrait être refusé par les autres ne l'est pas.
-7. Une commande échoue sur un serveur.
-
-Après un arrêt : `etat` pour voir, `essai N` pour reprendre à une phase, `nettoyer` pour
-tout enlever.
+La tentative s'arrête aussi tout de suite (tout est enlevé et vérifié, verdict ÉCHEC, ou
+INCOMPLET si c'est l'opérateur) : mainnet incohérent entre les serveurs ; divergence ;
+serveur mal relié ; retour au-delà de 240 s ; vérification de fiches non conforme ; pair
+admis à tort ; machine changée ; filtrage pas en vigueur ; limites systemd non appliquées ;
+commande en échec.
 
 ## 6. Les phases
 
-Les serveurs sont numérotés dans l'ordre de la liste. Les incidents de la phase 4 se font
-sur le cinquième ; les pluies de la phase 5 vont du premier vers le deuxième.
+Comme en version 3 (phases 0, 1, 2, 3, 4a à 4e, 6 ; pas de phase 5), avec :
 
-### Phase 0 : la mesure de référence
-
-Les cinq serveurs sont sur la version d'avant. **Deux** mesures de 160 blocs sur chacun,
-en même temps : l'attente entre l'arrivée de deux blocs **sur ce serveur, à sa propre
-horloge** (médiane, p95, p99, maximum), tours manqués, calcul et mémoire du nœud (au plus
-haut), lignes écrites au journal, fautes comptées contre un pair. **Les seuils du
-chapitre 8 se calculent sur la moins bonne des deux**, serveur par serveur.
-
-### Phase 1 : la mise à jour, un serveur à la fois, en `learn`
-
-Pour chaque serveur : arrêt, changement de version, démarrage (ce que fait
-`deploy/mise-a-jour.sh`) ; attente de son retour (ses quatre pairs, la chaîne rattrapée) ;
-accord des cinq ; lecture du mainnet de ce serveur. Les deux versions tournent donc
-ensemble à chaque étape, à 1 contre 4, 2 contre 3, 3 contre 2, 4 contre 1. Puis la même
-mesure que la référence, et le relevé des fautes.
-
-Attendu : aucune divergence ; chaque serveur revient ; aucune faute comptée contre un
-pair ; mesure dans les seuils.
-
-### Phase 2 : les fiches et les vingt associations
-
-Chaque serveur donne sa fiche signée (`regam pq --fiche`). Les cinq sont rassemblées en un
-fichier. Sur chaque serveur : `--verifier` (attendu : quatre associations identiques,
-quatre garanties par un membre du comité), `--fixer`, `--verifier` de nouveau (attendu :
-les quatre « fixée par fiche »). Puis chaque serveur est **relancé**, un à la fois, et
-vérifié de nouveau.
-
-Attendu : **vingt associations sur vingt**, à trois moments : avant de fixer, après, et
-après la relance de chaque serveur. La commande est lancée en root, comme le fera
-l'opérateur : elle quitte root pour l'utilisateur du service (c'est la correction B,
-essayée ici sur un vrai système).
-
-### Phase 3 : la preuve est exigée (`pinned`), un serveur à la fois
-
-Pour chaque serveur : `regam pq --mode pinned`, relance, et vérification que le nœud
-**dit avoir chargé** `pinned` à son démarrage ; retour, accord des cinq, lecture du
-mainnet. Puis la mesure, et les vingt associations de nouveau.
-
-Attendu : comme la phase 1.
-
-### Phase 4 : les incidents, sur un serveur, les quatre autres en `pinned`
-
-| | Ce qui est fait | Attendu |
-| --- | --- | --- |
-| 4a | le nœud est tué sans prévenir (`SIGKILL`), puis relancé | il revient ; ses quatre empreintes sont intactes |
-| 4b | le nœud est **arrêté**, ses fichiers sauvegardés (clés, clé post-quantique, empreintes, réglage, **état de signature**) ; son dossier est **effacé**, chaîne comprise ; restauration ; démarrage | il rattrape toute la chaîne et il est accepté ; quatre associations |
-| 4c | nouvelle sauvegarde, nœud arrêté ; dossier effacé ; restauration **sans** `node_pq_key.json` : le nœud se fait une nouvelle clé | les quatre autres le **refusent**, et chacun l'écrit dans son journal (exigé) ; il reste sans aucun pair ; **la chaîne continue à quatre** ; puis le fichier de la sauvegarde est remis : il est accepté de nouveau |
-| 4d | changement de clé voulu (`--nouvelle-cle`) | refusé par les quatre autres ; sa nouvelle fiche donne « DIFFÉRENTE » chez chacun ; `--fixer --rotation` chez chacun, **sans les relancer** : il est accepté ; vingt associations de nouveau |
-| 4e | retour à la version d'avant sur ce serveur | refusé par les quatre autres (il ne prouve plus sa clé), et chacun l'écrit (exigé) ; la chaîne continue à quatre ; remis sur la version essayée : accepté |
-
-**L'état de signature.** Une sauvegarde est toujours faite nœud arrêté, et le nœud reste
-arrêté : sauvegarder un validateur qui tourne donnerait un état de signature déjà en
-retard, et un nœud restauré depuis elle pourrait signer une seconde fois des hauteurs
-déjà signées. Pour la même raison, l'outil refuse d'effacer le dossier d'un nœud relancé
-depuis sa sauvegarde, et refuse une sauvegarde sans `sign_state.json`. C'est aussi la
-règle à suivre pour les sauvegardes des vrais validateurs.
-
-En 4c, 4d et 4e le réseau tourne à quatre validateurs sur cinq pendant une à deux minutes.
-C'est ce que coûte, en `pinned`, un validateur qui perd sa clé ou revient en arrière :
-l'essai le montre au lieu de le cacher.
-
-### Phase 5 : les pluies de poignées de main, d'un serveur vers un autre
-
-**Pas faite sur les cinq serveurs des validateurs du mainnet** (décision du
-16 décembre 2026, après la relecture). Elle ne se lance qu'avec `REGAM_ESSAI_PLUIES=1`,
-sur des serveurs qui ne portent aucun validateur du mainnet. Elle est répétée sur une
-machine (chapitre 11). Ce qui suit la décrit pour ce jour-là.
-
-Le premier serveur envoie 60 poignées de main par seconde pendant 30 secondes au
-deuxième, quatre fois (des inconnus qui prouvent une clé ; sans preuve ; preuves fausses ;
-poignées de main jamais finies), dans deux situations :
-
-- **adresse exemptée** : vers le validateur d'essai du deuxième serveur. Le premier
-  serveur est l'un de ses pairs configurés : aucune limite ne s'applique. C'est le pire
-  cas pour le calcul ;
-- **adresse non exemptée** : vers un **témoin**, un nœud observateur installé pour
-  l'occasion sur le deuxième serveur, qui ne connaît que le validateur d'essai de ce
-  serveur. Pour lui, le premier serveur est une adresse ordinaire : limitée à deux
-  connexions par seconde (dix d'affilée), huit à la fois, et bannie quand elle accumule
-  les fautes.
-
-Pour chaque pluie : ce que le nœud visé a fait de chaque poignée de main (acceptée — son
-premier message chiffré est arrivé —, refusée, sans réponse), et pendant ce temps sur le
-serveur visé : l'attente entre deux blocs, le calcul, la mémoire, le journal. Une mesure
-au calme précède.
-
-Attendu : la chaîne garde son rythme ; les cinq validateurs restent connectés ; le témoin
-continue de suivre la chaîne ; le validateur du mainnet des deux serveurs n'est pas gêné.
-
-Ce que cette phase ne peut pas mesurer : la limite de 50 nouvelles connexions par seconde
-**toutes adresses inconnues confondues**. Il faudrait plus de 25 adresses ; l'essai en a
-une. Elle reste couverte par le test local (`tests/test_pq_disponibilite.py`).
-
-### Phase 6 : l'état final
-
-Accord des cinq, vingt associations, total des fautes, lecture du mainnet partout. Puis le
-rapport.
+- chaque accord porte sur des états pris **pour lui** (`etat --pour`) ;
+- en 4b et 4c, le nœud restauré reste observateur jusqu'à `reprendre-signature`, qui
+  reçoit des quatre autres le même bloc final récent ;
+- chaque retour est chronométré depuis le premier arrêt de l'incident (en 4c et 4d, le
+  temps d'isolement et de vérification est donc compris) ;
+- les isolements de 4c, 4d et 4e : 20 s d'observation **continue** sans aucun pair.
 
 ## 7. Ce que l'essai ne couvre pas
 
-- **La différence entre la version installée sur le mainnet et la version essayée.**
-  Elle se qualifie par le rejeu d'une copie de la chaîne (`deploy/verifier-rejeu.sh`) :
-  les deux versions doivent donner le même état aux mêmes hauteurs. C'est une étape à
-  part, hors ligne, à faire avant toute installation.
-- **Les identités réelles** des cinq validateurs.
-- **La limite globale des connexions entrantes** (phase 5).
-- **Le nœud Rust** : l'essai porte sur le nœud Python, celui des validateurs.
-- **Une coupure entre deux centres** (partition du réseau), un disque plein, une horloge
-  déréglée.
-- Le chargement réel du mainnet : le réseau d'essai ne porte ni transactions ni tickets
-  de mineurs.
+Les essais de charge (jamais sur des machines qui portent le mainnet) ; la différence entre
+la version installée sur le mainnet et la version essayée (rejeu hors ligne) ; les
+identités réelles ; le nœud Rust ; une coupure entre deux centres, un disque plein, une
+horloge déréglée ; le chargement réel du mainnet.
 
-## 8. Les seuils, fixés avant l'essai
+## 8. Le verdict et les seuils
 
-La référence est la phase 0, serveur par serveur (la moins bonne des deux mesures). Le
-rapport écrit « dans les seuils » ou « À EXAMINER » pour les mesures des phases 1 et 3,
-puis **un verdict global** en tête :
-
-- **RÉUSSI** : toutes les phases faites, toutes les mesures présentes et dans les seuils,
-  20 associations garanties à chaque moment, aucune faute AUTRE, le mainnet toujours en
-  marche, aucune alarme du gardien ;
-- **ÉCHEC** : un seuil dépassé, une association manquante, une faute AUTRE, le mainnet
-  arrêté ou une alarme ;
-- **INCOMPLET** : une mesure ou une vérification manque, ou l'essai n'est pas allé au
-  bout. Jamais un succès.
+Seule compte **la dernière tentative**. Le verdict dérive du plan la liste complète des
+preuves (installation, gardiens, filtrage, limites, chaque phase, chaque accord et ses
+états, chaque retour, mise à jour, réglage, mesure, association, isolement, refus écrit,
+sauvegarde, restauration, reprise, relevé du mainnet et sa cohérence, fautes, nettoyage),
+chacune attendue d'un serveur précis à une phase précise, venant de la machine figée pour
+ce serveur. Preuve absente : **INCOMPLET** ; violation : **ÉCHEC** ; toutes listées.
 
 | Grandeur | Seuil |
 | --- | --- |
-| Divergence, perte du mainnet | aucune : arrêt immédiat (chapitre 5) |
-| Attente entre l'arrivée de deux blocs sur le serveur, p95 | au plus 1,25 fois la référence, plus 250 ms |
-| Tours manqués sur 160 blocs, les cinq validateurs présents | au plus la référence, plus 2 |
+| Attente entre l'arrivée de deux blocs, p95 | au plus 1,25 fois la référence, plus 250 ms |
+| Tours manqués sur 160 blocs | au plus la référence, plus 2 |
 | Mémoire du nœud, au plus haut | au plus la référence, plus 64 Mo |
-| Retour d'un serveur relancé | 240 secondes au plus (au-delà : arrêt) ; à relever |
-| Fautes comptées contre un pair | le rapport classe chaque faute : envoyée exprès par une pluie ; « poignée de main ratée » pendant l'arrêt d'un nœud ; ou **AUTRE**. Attendu : **aucune faute AUTRE** |
-| Associations | 20 sur 20, garanties, à chaque moment |
-| Sous la pluie | la chaîne continue ; aucun validateur d'essai ne perd un pair ; à relever : attente, calcul, mémoire |
-
-Un dépassement n'est pas un échec caché : il est écrit dans le rapport, avec les chiffres.
-
-Sur les fautes « pendant l'arrêt d'un nœud ». Arrêter un nœud coupe les poignées de main
-qu'il avait en cours : celui d'en face en compte une comme ratée. C'est connu
-([QUALIFICATION-0.9.5.md](QUALIFICATION-0.9.5.md), chapitre 3), cela existait avant la
-preuve, et cela se voit surtout en phase 4 : un serveur refusé par les autres les
-rappelle sans cesse, et chaque arrêt a de bonnes chances de tomber pendant un appel.
-Entre validateurs ces fautes ne mènent à aucun bannissement (les pairs configurés ne
-sont jamais bannis). Le rapport les compte à part, pour qu'on voie leur nombre.
+| Retour d'un serveur, du premier arrêt à la confirmation | 240 s au plus |
+| Fautes | seule est expliquée une « poignée de main ratée » venue d'un pair pendant son propre arrêt |
 
 ## 9. Ce que l'essai produit
 
-Sur l'ordinateur de l'opérateur, dans `~/.regam/essai-multisite/` :
+Sur l'ordinateur, un dossier par tentative (`~/.regam/essai-multisite/tentatives/<tentative>/`)
+avec l'outil utilisé, la transcription complète et le rapport.
 
-- `rapport-essai-multisite.md` : les serveurs avant l'essai (dont la version installée
-  sur le mainnet), chaque mesure, chaque retour de serveur, les associations à chaque
-  moment, les incidents, les pluies, les fautes, les lectures du mainnet, la comparaison
-  avec la référence ;
-- `transcription.txt` : tout ce qui s'est affiché, et chaque résultat brut (les lignes
-  `RESULTAT`).
+## 10. Quand le lancer
 
-Ce sont ces deux fichiers qui vont à la relecture.
+Seulement après une nouvelle relecture indépendante de cette version 4 ; pas le vendredi
+18 décembre 2026 autour du bloc 523 801 ; pas pendant une mise à jour ; l'ordinateur allumé
+et connecté pendant toute la tentative.
 
-## 10. Quand le lancer, et quand ne pas le lancer
+## 11. Ce qui a été répété avant, et ce qui ne l'a pas été
 
-- **Pas le vendredi 18 décembre 2026** autour du bloc 523 801 du mainnet (le passage au
-  minage version 2), ni dans les heures qui suivent tant que ce passage n'est pas vérifié.
-- Pas pendant une mise à jour des validateurs ou du système d'un serveur.
-- Pas en même temps qu'un autre essai lourd sur le serveur de Paris (testnet RSVM,
-  validateur Rust à l'essai).
-- L'ordinateur doit rester allumé et connecté pendant les 50 minutes.
+Uniquement sur la machine de test, **sans aucun validateur réel, aucune clé réelle, aucun
+serveur**. Le mainnet de chaque serveur est remplacé par un simulateur dont la hauteur
+avance avec le temps.
 
-Après l'essai : `nettoyer`. Il n'enlève que ce que l'essai a créé (noté dans un inventaire
-au moment de l'installation : un utilisateur, une règle de pare-feu ou un service qui
-existaient avant restent), puis vérifie sur chaque serveur qu'il ne reste ni dossier, ni
-service, ni processus, ni port pris, ni règle ajoutée. S'il reste quelque chose, il le dit
-et échoue.
+Les résultats réels (nombre d'essais, durées, rapports) sont dans le dossier de relecture
+qui accompagne ce commit.
 
-## 11. Ce qui a été répété avant
+**Limites honnêtes, encore vraies :**
 
-Tout le parcours (relevé, installation, les sept phases, rapport, nettoyage) est rejoué
-par `tests/test_essai_multisite.py` sur une seule machine : cinq « serveurs » qui ont
-chacun leurs dossiers et leurs ports, la commande de l'ordinateur telle quelle, l'outil
-du serveur tel quel, et **un mainnet simulé** à côté. Une fois l'essai fini, ce mainnet
-simulé est figé : les cinq gardiens arrêtent seuls les nœuds d'essai, et l'essai refuse
-de continuer. Le silence de l'ordinateur de l'opérateur et le manque de mémoire sont
-vérifiés à part (`test_the_watchdog_stops_the_trial_when_the_mainnet_or_the_operator_goes_silent`). Ce que cette répétition **ne montre pas**, et que seuls les vrais
-serveurs montreront : les services systemd et leurs limites, l'utilisateur `regam-essai`
-et l'abandon de root par `regam pq`, le pare-feu, les vraies distances, et la
-cohabitation avec le validateur du mainnet. La commande est écrite pour le bash du Mac
-(3.2) mais n'a pu être essayée que sous le bash de Linux.
-
-C'est pourquoi la première commande à lancer sur les serveurs est `releve`, qui ne change
-rien, et pourquoi `installer` s'arrête au premier obstacle.
+1. **Pas de répétition sous systemd, avec des utilisateurs séparés et cinq machines
+   indépendantes** : la machine de test n'a pas systemd comme premier processus. Ce qui a
+   été fait à la place : `systemd-analyze verify` des deux services (aucune remarque), la
+   vraie table nftables chargée et son filtrage constaté sur la machine de test. Ce qui
+   reste à voir sur une machine qui n'est pas un serveur du mainnet (par exemple une machine
+   virtuelle Ubuntu sur l'ordinateur de l'opérateur, avec cinq conteneurs) : le démarrage
+   des services, les limites lues par l'action `limites`, l'utilisateur `regam-essai`,
+   `systemd-run --scope`, `ufw`.
+2. Les cinq « serveurs » de la répétition partagent une adresse (127.0.0.1) : le lien entre
+   une faute et l'arrêt du pair dont elle vient y est moins strict que sur cinq adresses.
+3. Le filtrage « une adresse qui n'est pas des quatre n'obtient aucune réponse » est vérifié
+   depuis la machine elle-même (son adresse publique) ; il ne remplace pas un essai depuis
+   une sixième machine.
+4. Le pilote est écrit pour le bash du Mac (3.2) mais n'a été essayé que sous Linux.
+5. Le minage automatique produit des tickets et transactions fictives sur le réseau d'essai.
