@@ -86,9 +86,9 @@ Rules:
                 stays in the pool for the next epoch, as before.
 
                 The first pool shared this way is the one of the epoch that ends
-                just before this height. Not scheduled on the mainnet: written on
-                15 December 2026 at the request of Aziz Mernissi, who chooses the
-                height (docs/PARTS-SELON-DEPOT.md).
+                just before this height. Written on 15 December 2026 at the request
+                of Aziz Mernissi; on the mainnet from block 682 201, chosen by him on
+                16 December 2026 (docs/PARTS-SELON-DEPOT.md).
 
 Restart of a stopped chain (RECOVERIES, decided 13 December 2026). When a third of the
 votes or more stop voting for good (a server lost, a key lost), no block is final any
@@ -158,8 +158,16 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         # chosen here. CONTRACT_RECEIPTS (RSVM v0.1) is absent for the same reason.
         # CALL_TOKENS (tokens joined to a contract call) is absent: it has no meaning
         # without CONTRACTS, and follows the same path as it.
-        # DEPOSIT_SHARES (the miners' pool shared by deposit) is absent: on the mainnet
-        # every ticket still has one equal share, until a height is chosen here.
+        # The miners' pool shared by deposit, one share per 1 000 RGC still locked
+        # (docs/PARTS-SELON-DEPOT.md). Block 682 201 opens epoch 379, on Tuesday
+        # 22 December 2026 around 12:40 UTC at the pace of the chain (2.14 s per
+        # block, measured on 16 December). The first pool shared this way is the one
+        # of epoch 378, paid at this block. Decided by Aziz Mernissi on 16 December
+        # 2026, after five addresses on one computer took five shares (15 December).
+        # The five validators and the public gateway must run this version before
+        # then: one that does not pays the pool by ticket and leaves the chain there.
+        # Miners have nothing to download: the ticket does not change.
+        DEPOSIT_SHARES: 682_201,
     },
 }
 

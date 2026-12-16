@@ -79,7 +79,7 @@ Bitcoin does two things at once: it distributes the currency and it decides whic
 ### The BFT committee
 
 - An epoch lasts 1,800 blocks, that is 1 hour.
-- The candidates for the committee are the ticket holders who declare themselves candidates: only identities that run a validator node do so. A light miner without a node does not sit, and keeps its equal share of the ticket pool.
+- The candidates for the committee are the ticket holders who declare themselves candidates: only identities that run a validator node do so. A light miner without a node does not sit, and keeps its share of the ticket pool.
 - Each tranche of 1,000 RGC locked by a candidate gives it one vote, up to 100 votes per identity. What weighs is the deposit, not the number of identities.
 - As long as there are 201 candidates or fewer, all of them sit with all their votes: there is no draw, so no element of chance. Beyond that, 201 votes are drawn at random among all the candidates' votes.
 - At each block, a proposer proposes and the committee votes in two rounds. The block is final with more than 2/3 of the votes (135 out of 201), so there is no fork as long as fewer than 1/3 of the votes are dishonest.
@@ -102,7 +102,7 @@ Without a draw, these thresholds depend on no chance: an attacker that holds les
 1. **Deposit**: lock at least 1,000 RGC (parameter to be adjusted), returned 21 days after leaving.
 2. **Work**: solve a puzzle with fixed difficulty. Final version proposed on 13 December 2026 (rule POLW2): **Equihash** (n = 96, k = 5), about one second and a few dozen MB on an ordinary PC, a little more on a phone, and **a few microseconds** to verify.
 3. **Ticket**: only one ticket per identity and per epoch. More hardware does not give more tickets, so there is no ASIC race.
-4. **Reward**: an equal share of the epoch's pool for each valid ticket.
+4. **Reward**: the epoch's pool is shared by deposit. Each valid ticket counts one share per 1,000 RGC its author still has locked when the epoch is paid: several identities earn nothing more than one with the same deposit (rule `DEPOSIT_SHARES`, `docs/PARTS-SELON-DEPOT.md`). On the mainnet, from block 682,201 (decision of 16 December 2026); before that block, each ticket had an equal share.
 
 The difficulty does not rise when the network grows: this is what keeps consumption low.
 
@@ -205,7 +205,7 @@ No blockchain is "flawless". REGAM aims for defence in depth: several independen
 | Threat | Planned defence |
 | --- | --- |
 | Control of the committee (1/3 of the votes or more blocks, more than 1/3 can have two blocks finalised, more than 2/3 falsifies) | one vote per share of deposit, no draw up to 201 validators, deposits confiscated in case of double voting |
-| Fake identities (Sybil) | votes proportional to the deposit, minimum deposit, puzzle per identity, a single ticket per epoch |
+| Fake identities (Sybil) | votes and pool shares proportional to the deposit, minimum deposit, puzzle per identity, a single ticket per epoch |
 | Double spending | immediate finality with more than 2/3 of the votes, account nonce |
 | Transaction replay | chain\_id and nonce in every transaction |
 | Spam | fixed fees, limit per account, capped block size |
@@ -416,7 +416,7 @@ Carried in v0.3 to chapters 4 and 10. To decide: replace the puzzle with a proof
 
 Version 0.2 drew the committee at random among all ticket holders. But a light miner that has no node would be drawn without ever voting. As soon as these silent seats exceed one third of the committee, the chain stops: a local trial of the testnet stopped for this reason.
 
-Rule adopted in the code: each ticket states whether its author is a candidate for the committee, and only identities that run a validator node declare themselves candidates. The draw is made among the candidates. Light miners keep their equal share of the pool.
+Rule adopted in the code: each ticket states whether its author is a candidate for the committee, and only identities that run a validator node declare themselves candidates. The draw is made among the candidates. Light miners keep their share of the pool.
 
 Carried in v0.3 to chapters 3 and 4. One question remained (chapter 10): a committee member that stopped voting kept its seat until the next draw, without penalty. Decision of 1 December 2026: exclusion without a fine. The code has applied it since version 0.8: 300 blocks missed in a row, one day out of the committee, doubled at each repeat (chapters 4 and 10).
 

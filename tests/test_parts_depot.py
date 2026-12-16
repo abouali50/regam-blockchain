@@ -4,11 +4,12 @@ With one equal share per ticket, a person who splits a deposit between five addr
 takes five shares. With one share per `min_deposit` locked, five addresses of one
 deposit earn exactly what one address of five deposits earns. These tests check the
 division itself, that splitting brings nothing, the deposit counted (the one locked
-when the epoch is paid), the switch at a height, and that a network listed without
-the rule (the mainnet today) keeps its equal shares. Author: Aziz Mernissi."""
+when the epoch is paid), the switch at a height, that a network listed without the
+rule keeps its equal shares, and the height chosen for the mainnet (block 682 201).
+Author: Aziz Mernissi."""
 from regam import UNIT, KeyPair, stake, unstake
 from regam.state import State
-from regam.upgrades import ACTIVATIONS, DEPOSIT_SHARES, NEVER, RULES, activation_heights
+from regam.upgrades import ACTIVATIONS, DEPOSIT_SHARES, NEVER, POLW2, RULES, activation_heights
 from test_regam import CID, FEE, P, REWARD, make_net, run_to_epoch
 
 MAINNET = "0568fed9d5d2378f056064cd9a5ba1a59536f775bf0b273016557c9d8ff16bcd"
@@ -171,10 +172,19 @@ def test_the_deposit_counted_is_the_one_locked_when_the_epoch_is_paid():
     assert st.check_supply() and len({n.chain.state.root() for n in net.nodes}) == 1
 
 
+def test_the_mainnet_shares_its_pool_by_deposit_from_block_682201():
+    """Decided by Aziz Mernissi on 16 December 2026: the first block of epoch 379, after
+    the switch to mining version 2. Before it, every block of the mainnet was paid by
+    ticket, and replays the same."""
+    assert DEPOSIT_SHARES in RULES and ACTIVATIONS[MAINNET][DEPOSIT_SHARES] == 682_201
+    height = activation_heights(bytes.fromhex(MAINNET))[DEPOSIT_SHARES]
+    assert height == 682_201 and (height - 1) % 1800 == 0 and (height - 1) // 1800 == 379
+    assert height > ACTIVATIONS[MAINNET][POLW2]
+
+
 def test_a_network_listed_without_the_rule_keeps_its_equal_shares():
-    """The mainnet today: the rule is not scheduled there, and nothing changes."""
-    assert DEPOSIT_SHARES in RULES and DEPOSIT_SHARES not in ACTIVATIONS[MAINNET]
-    assert activation_heights(bytes.fromhex(MAINNET))[DEPOSIT_SHARES] == NEVER
+    """A network whose table does not schedule the rule (the mainnet before block
+    682 201): nothing changes, one equal share per ticket."""
     net, vkeys, (carol, dave, _), _ = make_net()
     with_rule(net, NEVER)
     st = net.nodes[0].chain.state
