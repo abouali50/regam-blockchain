@@ -40,7 +40,7 @@ import time
 import urllib.error
 import urllib.request
 
-OWN = {"is_validator", "peers", "known_addresses"}      # what depends on the node itself
+OWN = {"is_validator", "peers", "known_addresses", "version"}   # what depends on the node itself
 MEASURED = {"exec_ms", "gas_used", "exec_source"}       # timings a node takes for itself
 BLOCKS = 30                                             # blocks asked for, from the tip down
 
