@@ -21,6 +21,7 @@ use regam_core::crypto::{format_address, parse_address, Address};
 use regam_core::exec::{is_nft_kind, is_token_kind, onion_of};
 use regam_core::rsvm::receipt::{call_token, call_token_amount, CALL_TOKEN_HEAD};
 use regam_core::tx::*;
+use regam_core::rules::NEVER;
 use regam_core::{assets, polw, Transaction};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -93,12 +94,20 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
             let height = chain.height();
             (200, J::Obj(vec![
                 ("chain_id", J::n(p.chain_id)),
+                // the version of this program (what depends on the node itself, like peers)
+                ("version", J::s(env!("CARGO_PKG_VERSION"))),
                 ("tokens", J::Bool(next >= chain.rules.tokens)),
                 ("contracts", J::Bool(next >= chain.rules.contracts)),
                 ("contract_receipts", J::Bool(next >= chain.rules.contract_receipts)),
                 ("polw2", J::Bool(next >= chain.rules.polw2)),
                 ("call_tokens", J::Bool(call_tokens)),
                 ("deposit_shares", J::Bool(next >= chain.rules.deposit_shares)),
+                // the block from which the pool will be shared by deposit, while it is not yet
+                ("deposit_shares_from", if next < chain.rules.deposit_shares && chain.rules.deposit_shares < NEVER {
+                    J::n(chain.rules.deposit_shares)
+                } else {
+                    J::Null
+                }),
                 // the gas schedule: 2 where the rule CALL_TOKENS applies, 1 elsewhere
                 ("gas_schedule", J::n(if call_tokens { 2 } else { 1 })),
                 ("create_fee", J::Num(chain.rules.create_fee(next) as i128)),
