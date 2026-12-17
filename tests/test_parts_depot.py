@@ -319,3 +319,32 @@ def test_with_a_partial_confiscation_a_barred_identity_would_keep_its_remaining_
     # 4 deposits, half confiscated: 2 left, as many shares as the identity never barred
     assert st.get(keys[1].address).stake == 2 * D and st.get(keys[1].address).jailed
     assert [st.get(kp.address).balance - b for kp, b in zip(keys, before)] == [300 * UNIT, 300 * UNIT]
+
+
+def test_a_barred_identity_that_deposits_again_is_paid_on_its_earlier_ticket():
+    """What the code does today (final review of 0.9.3.1, point D8). The chain refuses a new
+    ticket from a barred identity, but not a new deposit: a STAKE transaction is not
+    refused for a barred account. A ticket recorded before the sanction, in the same
+    epoch, then has a deposit behind it again when the epoch is paid, and is paid by
+    deposit like anyone else's. No rule was changed: excluding barred accounts from the
+    payment would be a new consensus rule, to be decided separately."""
+    from regam.state import apply_tx
+    pool = 900 * UNIT
+    st, keys = a_state([D, 2 * D, 5 * D], pool)
+    barred = keys[2]
+    st.slash(barred.address)
+    acc = st.get(barred.address)
+    assert acc.jailed and acc.stake == 0
+    # a new deposit of 3 D, sent after the sanction and before the end of the epoch
+    st.mut(barred.address).balance = 3 * D + FEE
+    st.total_supply += 3 * D + FEE
+    part = apply_tx(st, stake(barred, 3 * D, acc.nonce, FEE, CID), FEE, 1)
+    st.mut(KeyPair.generate().address).balance += part           # the block's proposer
+    acc = st.get(barred.address)
+    assert acc.jailed and acc.stake == 3 * D                    # accepted while barred
+    # 6 deposits behind the 3 tickets: 1, 2 and 3 shares of 150 RGC
+    assert gains(st, keys) == [pool // 6, 2 * (pool // 6), 3 * (pool // 6)]
+    # without the new deposit, the same ticket receives nothing
+    st, keys = a_state([D, 2 * D, 5 * D], pool)
+    st.slash(keys[2].address)
+    assert gains(st, keys) == [pool // 3, 2 * (pool // 3), 0]
