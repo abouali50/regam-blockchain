@@ -85,7 +85,14 @@ arreter() {
   rm -f $S/superviseur $S/main
 }
 case "$1" in
-  daemon-reload) [ -f $U ] && cp $U $S/unite-chargee; couper daemon-reload; exit 0 ;;
+  daemon-reload)
+    [ -f $U ] && cp $U $S/unite-chargee
+    # ESSAI_PANNE_RETOUR=<pid>: when the code in place is 0.9.3 again (the return), that
+    # process (another validator) is killed, then the command takes 4 s more
+    if [ -n "${ESSAI_PANNE_RETOUR:-}" ] && [ "$(git rev-parse HEAD 2>/dev/null)" = "${ESSAI_ANCIENNE:-}" ]; then
+      kill -9 "$ESSAI_PANNE_RETOUR" 2>/dev/null; echo "panne d un autre validateur" >> $S/journal; sleep 4
+    fi
+    couper daemon-reload; exit 0 ;;
   enable) touch $S/activee; exit 0 ;;
   show)
     if [ "$last" != regam-validator ]; then
@@ -393,8 +400,11 @@ def net():
         n.stop()
 
 
-def disagreeing_reference(net):
-    """A reference that answers for validator 2, with other state roots: a disagreement."""
+def disagreeing_reference(net, on_first_block=None):
+    """A reference that answers for validator 2, with other state roots: a disagreement.
+    `on_first_block`: called once, at the first block it is asked for."""
+    asked = threading.Event()
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/peers":
@@ -403,6 +413,9 @@ def disagreeing_reference(net):
                 body = api(net.rpc[1], self.path)
                 if self.path.startswith("/block/"):
                     body["state_root"] = "00" * 32
+                    if on_first_block and not asked.is_set():
+                        asked.set()
+                        on_first_block()
             data = json.dumps(body).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
@@ -513,3 +526,42 @@ def test_ctrl_c_during_the_preparation_puts_0_9_3_and_its_unit_back(net):
     assert net.head() == OLD and net.pid1() == pid and net.restarts() == 1
     assert UNIT.read_text() == before
     assert not (net.server / ".git" / "regam-maj-en-cours").exists()
+
+
+# ---- R5 ----------------------------------------------------------------------------------
+
+def test_r5_going_back_is_refused_when_another_validator_stops_first(net):
+    """The reference disagrees and, as it is read, validator 3 falls: 40 votes left, 30
+    without validator 1. Going back would stop the chain: refused, code 2, the new
+    version stays and the chain goes on with it (the coverage of R3, given back)."""
+    server = disagreeing_reference(net, on_first_block=lambda: net.kill(3))
+    try:
+        code, out = net.update(net.essai, REGAM_REFERENCE=f"http://127.0.0.1:{server.server_address[1]}")
+    finally:
+        server.shutdown()
+    assert code == 2, out
+    assert "RACINE D ETAT DIFFERENTE" in out and "quorum avant le retour" in out and "RETOUR REFUSE" in out
+    assert net.head() == net.essai and net.restarts() == 2              # stopped once, for the update only
+    assert net.advances() and net.signs_again(1)
+
+
+def test_r5_01_a_validator_that_stops_during_the_old_command_refuses_the_return(net):
+    """The reference disagrees: back to 0.9.3; the quorum holds at the decision. Then, while
+    the command of 0.9.3 prepares (its daemon-reload), validator 3 falls and 4 s pass: the
+    new blocks have 30 votes without validator 1. R4 restarted it all the same. The guard
+    reads those blocks at the restart request: refused, code 2, nothing restarted, the new
+    version and its unit stay, and the chain goes on."""
+    server = disagreeing_reference(net)
+    try:
+        code, out = net.update(net.essai, REGAM_REFERENCE=f"http://127.0.0.1:{server.server_address[1]}",
+                               ESSAI_PANNE_RETOUR=str(net.procs[3].pid), ESSAI_ANCIENNE=OLD)
+    finally:
+        server.shutdown()
+    assert "panne d un autre validateur" in (net.state / "journal").read_text()
+    assert net.restarts() == 2, out                                      # the update's only
+    assert code == 2, out
+    assert "quorum avant le retour" in out and "RETOUR REFUSE juste avant la demande de relance" in out
+    assert "devenus verifiables depuis la decision" in out and "sans celui-ci, pas de quorum" in out
+    assert net.head() == net.essai and "regam-reseau-" in UNIT.read_text()
+    assert net.advances() and net.signs_again(1)
+

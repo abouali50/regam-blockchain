@@ -48,7 +48,11 @@ SCRIPT = Path(os.environ.get("REGAM_SCRIPT_MAJ") or ROOT / "deploy" / "mise-a-jo
 
 
 def control_source():
-    body = SCRIPT.read_text().split("controle() {", 1)[1]
+    text = SCRIPT.read_text()
+    mark = 'cat > "$CONTROLE_PY" <<\'PY\''
+    if mark in text:                                   # R5: the checks are a file of their own
+        return text.split(mark, 1)[1].split("\n", 1)[1].split("\nPY\n", 1)[0]
+    body = text.split("controle() {", 1)[1]
     return body.split("<<'PY'\n", 1)[1].split("\nPY\n}", 1)[0]
 
 
@@ -118,15 +122,24 @@ class Bench:
     def tick(self, _seconds):
         self.step(self.per_tick.pop(self.target.chain.height + 1, 1))
 
+    def confirm(self, label, age=30, limit=0):
+        """The guard's check at the restart request (R5): `confirmer`."""
+        return self.run(["-", "26601", str(self.base), str(ROOT), "30", "confirmer", self.me, label, str(age),
+                         str(limit), str(self.decision)])
+
     def check(self, label):
         source = control_source()
-        if "def counted(" in source:                                   # this revision
+        if "def counted(" in source:                                   # R4 and after
             argv = ["-", "26601", str(self.base), str(ROOT), "30", "quorum", self.me, "90", label,
                     "arret-comite", str(self.decision)]
         elif "def quorum_check(me, wait, label, observed=5)" in source:  # R2 and before
             argv = ["-", "26601", "quorum", self.me, "90", label]
         else:                                                          # R3
             argv = ["-", "26601", "quorum", self.me, "90", label, "arret-comite"]
+        return self.run(argv)
+
+    def run(self, argv):
+        source = control_source()
         out = io.StringIO()
         with patch.object(urllib.request, "urlopen", self.urlopen), patch.object(time, "sleep", self.tick), \
                 patch.object(sys, "argv", argv), patch.object(sys, "stdout", out):
@@ -218,7 +231,7 @@ def test_with_the_five_voting_the_check_says_go_and_writes_its_decision(tmp_path
         code, out = bench.check(label)
         assert code == 0, out
         assert "au dernier bloc : 40 voix" in out
-    tip, when = bench.decision.read_text().split()
+    tip, when = bench.decision.read_text().split()[:2]
     assert int(tip) == bench.target.chain.height and abs(float(when) - time.time()) < 60
     # and stopping the target then is safe: the four others finalize without it
     height = bench.target.chain.height
@@ -232,3 +245,53 @@ def test_a_peer_already_silent_before_the_check_is_never_counted(tmp_path):
     bench.step()
     code, out = bench.check("controle juste avant l'arret")
     assert code == 1 and "au dernier bloc : 30 voix" in out, out
+
+
+# ---- R5-01: the confirmation at the restart request ------------------------------------
+
+def test_r5_01_new_blocks_without_the_quorum_refuse_the_request(tmp_path):
+    """The decision is taken with the five voting; then a peer stops and three blocks come.
+    At the request, those blocks are read: 30 votes without the target (quorum 34)."""
+    bench = Bench(tmp_path)
+    bench.step()
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 0, out
+    bench.silent_from = bench.target.chain.height + 1
+    bench.step(3)
+    code, out = bench.confirm("confirmation juste avant la relance")
+    assert code == 1, out
+    assert "devenus verifiables depuis la decision" in out and "sans celui-ci, pas de quorum" in out
+    assert "30" in out.split("voix sans celui-ci : ", 1)[1].split("]", 1)[0]
+    assert bench.stopping_the_target_stops_the_chain()
+
+
+def test_r5_01_new_blocks_with_the_quorum_let_the_request_go(tmp_path):
+    bench = Bench(tmp_path)
+    bench.step()
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 0, out
+    bench.step(3)
+    code, out = bench.confirm("confirmation juste avant la relance")
+    assert code == 0 and "le quorum tient toujours sans celui-ci" in out, out
+
+
+def test_r5_01_no_new_block_keeps_a_fresh_decision(tmp_path):
+    bench = Bench(tmp_path)
+    bench.step()
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 0, out
+    code, out = bench.confirm("confirmation juste avant la relance")
+    assert code == 0 and "aucun bloc nouveau depuis la decision" in out, out
+
+
+def test_r5_01_an_old_decision_or_a_chain_too_near_the_limit_refuses(tmp_path):
+    bench = Bench(tmp_path)
+    bench.step()
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 0, out
+    code, out = bench.confirm("confirmation", age=-1)
+    assert code == 1 and "plus de -1 s" in out, out
+    bench.step(2)
+    code, out = bench.confirm("confirmation", limit=bench.target.chain.height)
+    assert code == 1 and "trop pres de la regle nouvelle" in out, out
+

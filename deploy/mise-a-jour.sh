@@ -26,14 +26,18 @@
 #      dont les votes sont connus (celui d'avant la pointe), doit garder le quorum sans ce
 #      validateur ; au moins 5 nouveaux blocs ; la lecture continue tant que la chaine
 #      avance pendant qu'on lit ; le dernier bloc doit etre recent ;
-#   3. note ce qui est en cours (pour reprendre apres une coupure) et les relances a faire
-#      (passerelle, mineur), PUIS installe la version demandee, efface les caches Python,
-#      verifie qu'elle se charge, compare ses regles a celles de l'ancienne, prepare la
-#      relance (dependances, unite systemd) SANS arreter le validateur, puis compte le
-#      quorum de nouveau ; la relance suit cette decision dans les 5 secondes, sinon rien
-#      n'est arrete ;
-#   4. relance le validateur seul, attend qu'il ait relu la chaine puis rattrape la
-#      hauteur d'avant l'arret ;
+#   3. note ce qui est en cours (pour reprendre apres une coupure), les relances a faire
+#      (passerelle, mineur) et une sauvegarde verifiee de l'unite systemd, PUIS installe la
+#      version demandee, verifie qu'elle se charge, compare ses regles a celles de
+#      l'ancienne, prepare la relance (dependances, unite systemd) SANS arreter le
+#      validateur, efface les caches Python, et seulement alors compte le quorum de
+#      nouveau (la decision finale) ;
+#   4. relance le validateur seul : la demande de redemarrage passe par un garde qui,
+#      a l'instant meme, relit la pointe et les votes devenus verifiables depuis la
+#      decision ; s'ils ne gardent plus le quorum sans ce validateur, la demande ne part
+#      pas, rien n'est arrete, l'ancienne version est remise ;
+#      puis il attend que le validateur ait relu la chaine et rattrape la hauteur d'avant
+#      l'arret ;
 #   5. verifie la version chargee, la genese, le role, que la chaine avance, l'accord
 #      avec une reference recente, independante et complete, et ses votes dans 10
 #      NOUVEAUX blocs, tous posterieurs a une hauteur de reprise lue et validee ;
@@ -44,10 +48,12 @@
 #   8. si le validateur ne va pas avant l'etape 6, remet l'ancienne version avec SA PROPRE
 #      commande de mise a jour (bash deploy/validator.sh, sans argument : elle existe dans
 #      toutes les versions, 0.9.3 comprise), SAUF si l'ancienne ne pourrait plus suivre la
-#      chaine (une regle qu'elle ne connait pas est active ou proche), ou si le
-#      validateur peut encore voter et que le quorum des autres sans lui n'est pas
-#      demontre : une API qui ne repond pas, ou un etat de systemd autre que « arrete »,
-#      ne prouve jamais qu'il ne vote pas. La nouvelle version reste alors, code 2.
+#      chaine (une regle qu'elle ne connait pas est active ou proche : verifie au debut,
+#      juste avant cette commande, et a la demande de redemarrage), ou si le validateur
+#      peut encore voter et que le quorum des autres sans lui n'est pas demontre : une API
+#      qui ne repond pas, ou un etat de systemd autre que « arrete », ne prouve jamais
+#      qu'il ne vote pas. La demande de redemarrage de cette commande passe par le meme
+#      garde qu'a l'etape 4. La nouvelle version reste alors, code 2.
 # Si la version demandee est deja installee, rien n'est relance pour le validateur : le
 # script fait les memes verifications ; il relance la passerelle ou le mineur qui ont une
 # relance en attente pour cette version, ou qui ne vont pas.
@@ -62,8 +68,9 @@
 #   1  echec : l'ancienne version est en place (ou rien n'a ete change) ;
 #   2  echec, a regarder tout de suite : la nouvelle version reste (retour impossible ou
 #      refuse pour garder le quorum), ou le validateur ne va plus au controle final, ou
-#      l'ancienne version remise ne vote pas ; ou le journal du serveur n'a pas tout recu
-#      (dit apres la ligne RESULTAT) ;
+#      l'ancienne version remise ne vote pas ; ou l'unite systemd d'avant n'a pas pu etre
+#      remise de facon verifiee (sa sauvegarde est gardee) ; ou le journal du serveur n'a
+#      pas tout recu (dit apres la ligne RESULTAT) ;
 #   3  arret : la version tourne et suit la chaine, mais le validateur est mis a l'ecart
 #      (ou n'est plus au comite) : il ne vote pas encore ;
 #   4  arret : le validateur est a jour et vote, mais la passerelle ou le mineur de cette
@@ -117,7 +124,7 @@ ATTENTE_VOTE="${REGAM_ATTENTE_VOTE:-240}"                  # secondes : revoir s
 MARGE_RETOUR="${REGAM_MARGE_RETOUR:-1800}"                 # une epoque, environ une heure
 PAUSE_SERVICE="${REGAM_PAUSE_SERVICE:-10}"                 # un service relance tient-il ?
 ATTENTE_REF="${REGAM_ATTENTE_REFERENCE:-90}"               # une reference a plus de 30 blocs
-AGE_DECISION=5                                             # s : une decision de quorum plus vieille ne sert pas
+AGE_DECISION=30                                            # s : au-dela, une decision de quorum ne sert plus
 FRAICHEUR=30                                               # s : age maximal du dernier bloc examine
 VERROU="${REGAM_VERROU:-/run/lock/regam-mise-a-jour.lock}"
 JOURNAL="${REGAM_JOURNAL:-/var/log/regam/mise-a-jour.log}"
@@ -137,11 +144,14 @@ fi
 AUXILIAIRES="regam-public regam-mineur"
 DEBUT="$(date +%s)"
 PHASE=avant
+PREPARE_FAIT=0                            # la preparation (unite systemd) a-t-elle pu avoir lieu ?
 TEE=""
 ARBRE=""
 CACHE_PY="$(mktemp -d)"   # le cache des Python de ce script : vide, rien n'y est ecrit
-chmod 755 "$CACHE_PY"
-nettoyer() { rm -rf "$CACHE_PY" ${ARBRE:+"$ARBRE"} ${DECISION:+"$DECISION"}; }
+GARDE="$(mktemp -d)"      # le Python des controles, et le garde de la relance
+chmod 755 "$CACHE_PY" "$GARDE"
+CONTROLE_PY="$GARDE/controle.py"
+nettoyer() { rm -rf "$CACHE_PY" "$GARDE" ${ARBRE:+"$ARBRE"} ${DECISION:+"$DECISION"}; }
 trap nettoyer EXIT
 
 # La fin, toujours par une ligne RESULTAT ; puis le journal du serveur doit avoir tout recu
@@ -388,8 +398,12 @@ controle() {
     p="$(stat -c %U "$BASE" 2>/dev/null || echo root)"
     [ "$p" = root ] || qui=(runuser -u "$p" --)
   fi
-  ${qui[@]+"${qui[@]}"} python3 -I -B -X pycache_prefix="$CACHE_PY" - "$RPC_PORT" "$BASE" "${ARBRE_VOTES:-}" "$FRAICHEUR" "$@" <<'PY'
-import json, os, pathlib, sqlite3, sys, time, urllib.request
+  ${qui[@]+"${qui[@]}"} python3 -I -B -X pycache_prefix="$CACHE_PY" "$CONTROLE_PY" "$RPC_PORT" "$BASE" "${ARBRE_VOTES:-}" "$FRAICHEUR" "$@"
+}
+# Le Python des controles, ecrit une fois dans un fichier neuf (lisible par le compte de la
+# base) : le script s'en sert, et le garde de la relance aussi (plus bas).
+cat > "$CONTROLE_PY" <<'PY' || fin "ECHEC - le fichier des controles ne peut pas etre ecrit ($CONTROLE_PY) ; rien n'a ete change" 1
+import hashlib, json, os, pathlib, sqlite3, sys, time, urllib.request
 
 port, base, tree, fresh, what, args = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6:]
 LOCAL = f"http://127.0.0.1:{port}"
@@ -499,6 +513,11 @@ def counted(h):
 
 def quorum(total):               # regam/consensus.py : plus des deux tiers
     return total * 2 // 3 + 1
+
+
+def fingerprint(seats, excluded):
+    """The committee (seats and set-aside members), in 16 hex digits."""
+    return hashlib.sha256(json.dumps([sorted(seats.items()), sorted(excluded.items())]).encode()).hexdigest()[:16]
 
 
 def short(a):
@@ -617,11 +636,77 @@ def quorum_check(me, wait, label, mode, decision, observed=5):
         # « fd:3 » : le fichier ouvert par le script (root) ; ce Python tourne sous le
         # compte de la base et n'a pas a pouvoir l'ouvrir lui-meme
         with (os.fdopen(int(decision[3:]), "w") if decision.startswith("fd:") else open(decision, "w")) as f:
-            f.write(f"{tip} {time.time():.3f}\n")
+            f.write(f"{tip} {time.time():.3f} {fingerprint(seats, excluded)}\n")
         print(f"  decision a la pointe {tip} : le quorum tient sans celui-ci, jusqu'au bloc {blocks[-1]}")
         return 0
     print(f"{label} : pas d'observation fraiche et stable en trois essais : le quorum n'est pas demontre")
     return 1
+
+
+def confirm(me, label, age_max, limit, decision):
+    # Juste avant la demande de redemarrage (appele par le garde de la relance) : depuis la
+    # decision (pointe T, ses blocs jusqu'a T-1 verifies), CHAQUE bloc devenu verifiable
+    # (de T a la pointe moins un) doit avoir le quorum sans celui-ci ; la derniere lecture
+    # est celle de la pointe, qui n'a pas bouge ; le comite est celui de la decision ; la
+    # decision a au plus `age_max` secondes ; le dernier bloc lu a au plus `fresh` secondes ;
+    # la pointe reste sous `limit` (0 : pas de limite ; sinon le premier bloc trop pres d'une
+    # regle que l'ancienne version ne connait pas). Rien que des lectures : la demande suit.
+    with (os.fdopen(int(decision[3:])) if decision.startswith("fd:") else open(decision)) as f:
+        parts = f.read().split()
+    if len(parts) != 3 or not parts[0].isdigit():
+        print(f"{label} : pas de decision de quorum lisible")
+        return 1
+    top, when, fp = int(parts[0]), float(parts[1]), parts[2]
+    age = time.time() - when
+    if age > age_max:
+        print(f"{label} : la decision de quorum a {int(age)} s, plus de {age_max} s")
+        return 1
+    seen, stamp = {}, {}
+    end = time.time() + 30
+    while True:
+        tip = height()
+        for h in range(top, tip):
+            if h not in seen:
+                seen[h], stamp[h] = counted(h)
+        seats, excluded = committee()
+        if height() == tip:
+            break
+        if time.time() > end:
+            print(f"{label} : la chaine avance plus vite que la lecture de ses votes")
+            return 1
+    if fingerprint(seats, excluded) != fp:
+        print(f"{label} : le comite a change depuis la decision")
+        return 1
+    if limit and tip >= limit:
+        print(f"{label} : la chaine est au bloc {tip} : trop pres de la regle nouvelle (limite {limit})")
+        return 1
+    need = quorum(sum(seats.values()))
+    blocks = sorted(seen)
+    if not blocks:
+        # Rien de nouveau a verifier : la decision tient tant que la chaine n'est pas
+        # arretee (un dernier bloc ancien ne demontre plus rien).
+        _, last = counted(tip - 1)
+        old = time.time() - last / 1000
+        if old > fresh:
+            print(f"{label} : la chaine n'a pas avance depuis la decision ; son bloc {tip} date de {int(old)} s "
+                  f"(plus de {fresh} s) : le quorum n'est plus demontre")
+            return 1
+        print(f"{label} : aucun bloc nouveau depuis la decision ({age:.1f} s, pointe {tip}, "
+              f"dernier bloc de {old:.0f} s) : elle tient")
+        return 0
+    weights = [sum(n for a, n in seats.items() if a in seen[h] and a != me) for h in blocks]
+    print(f"{label} : blocs {blocks[0]} a {blocks[-1]}, devenus verifiables depuis la decision (pointe {tip}) ; "
+          f"voix sans celui-ci : {weights} ; quorum : {need}")
+    old = time.time() - stamp[blocks[-1]] / 1000
+    if old > fresh:
+        print(f"  le bloc {tip} date de {int(old)} s (plus de {fresh} s) : trop ancien")
+        return 1
+    low = [h for h, w in zip(blocks, weights) if w < need]
+    if low:
+        print(f"  sans celui-ci, pas de quorum au bloc {', '.join(map(str, low))}")
+        return 1
+    print("  le quorum tient toujours sans celui-ci")
+    return 0
 
 
 def compare(ref, genesis, own, wait):
@@ -761,6 +846,8 @@ try:
         sys.exit(quorum_check(args[0], int(args[1]), args[2], args[3], args[4]))
     if what == "votes":
         sys.exit(votes(args[0], int(args[1]), int(args[2])))
+    if what == "confirmer":
+        sys.exit(confirm(args[0], args[1], int(args[2]), int(args[3]), args[4]))
     if what == "reference":
         genesis, public_port, gateway, wait, refs = args[0], args[1], args[2], int(args[3]), args[4:]
         try:
@@ -782,7 +869,6 @@ except Local as e:
     print(f"erreur locale : ce validateur ne repond pas, ou mal : {e}")
     sys.exit(6)
 PY
-}
 # L'adresse de ce validateur, lue dans sa cle (seule l'adresse publique est affichee).
 adresse() {
   if essai && [ -n "${REGAM_ADRESSE:-}" ]; then echo "$REGAM_ADRESSE"; return; fi
@@ -795,13 +881,60 @@ print(format_address(KeyPair.from_seed(bytes.fromhex(json.load(open(sys.argv[2])
 PY
 }
 quorum_tient() { controle quorum "$ADRESSE" "$ATTENTE_BLOC" "$1" "${2:-arret-$SIEGE0}" fd:3 3>"$DECISION"; }
-# La decision de quorum a-t-elle au plus AGE_DECISION secondes ? (pointe dans DECISION_POINTE)
-decision_fraiche() {
-  local t
-  read -r DECISION_POINTE t < "$DECISION" 2>/dev/null || return 1
-  [[ "$DECISION_POINTE" =~ ^[0-9]+$ ]] || return 1
-  python3 -I -c 'import sys, time; sys.exit(0 if time.time() - float(sys.argv[1]) <= float(sys.argv[2]) else 1)' "$t" "$AGE_DECISION"
+
+# Le garde de la relance : un « systemctl » place devant le vrai, le temps de la commande
+# qui relance le validateur (celle de la nouvelle version : « relancer » ; celle de
+# l'ancienne pour un retour : sa mise a jour sans argument, inchangee). Il transmet tout
+# au vrai systemctl, sauf une demande qui redemarre, demarre ou arrete le validateur
+# (restart, start, stop, kill, try-restart...), qui ne part qu'apres une confirmation faite
+# a cet instant, apres tout ce que la commande fait avant :
+#   quorum : chaque bloc devenu verifiable depuis la derniere decision de quorum garde le
+#            quorum sans ce validateur, le comite n'a pas change, la decision a au plus
+#            AGE_DECISION secondes, et la pointe reste sous la limite donnee (la marge avant
+#            une regle que l'ancienne version ne connait pas) ;
+#   arrete : systemd dit encore que le validateur est arrete (inactive ou failed).
+# Un refus laisse le fichier $GARDE/refus, et la commande echoue : rien n'est redemarre.
+ecrire_garde() {
+  local mode="$1" limite="${2:-0}" reel compte="" p
+  reel="$(command -v systemctl)" || return 1
+  if [ "$(id -u)" = 0 ] && [ -e "$BASE" ]; then
+    p="$(stat -c %U "$BASE" 2>/dev/null || echo root)"
+    [ "$p" = root ] || compte="runuser -u $(printf %q "$p") --"
+  fi
+  rm -f "$GARDE/refus" || return 1
+  {
+    echo '#!/bin/bash'
+    echo '# deploy/mise-a-jour.sh : la demande de redemarrage du validateur ne part qu apres une confirmation.'
+    printf 'REEL=%q\n' "$reel"
+    echo 'verbe=""; cible=0'
+    echo 'for a in "$@"; do'
+    echo '  case "$a" in -*) ;; *) [ -n "$verbe" ] || verbe="$a" ;; esac'
+    echo '  case "$a" in regam-validator|regam-validator.service) cible=1 ;; esac'
+    echo 'done'
+    echo 'case "$verbe" in'
+    echo '  restart|start|stop|kill|try-restart|reload-or-restart|try-reload-or-restart|condrestart|force-reload) ;;'
+    echo '  *) cible=0 ;;'
+    echo 'esac'
+    echo 'if [ "$cible" = 1 ]; then'
+    if [ "$mode" = quorum ]; then
+      printf '  if ! %s python3 -I -B -X pycache_prefix=%q %q %q %q %q %q confirmer %q %q %q %q fd:3 3<%q; then\n' \
+        "$compte" "$CACHE_PY" "$CONTROLE_PY" "$RPC_PORT" "$BASE" "${ARBRE_VOTES:-}" "$FRAICHEUR" "$ADRESSE" \
+        "confirmation juste avant la relance" "$AGE_DECISION" "$limite" "$DECISION"
+    else
+      echo '  e="$("$REEL" show -p ActiveState --value regam-validator 2>/dev/null)"'
+      echo '  echo "confirmation juste avant la relance : systemd dit que le validateur est ${e:-illisible}"'
+      echo '  if [ "$e" != inactive ] && [ "$e" != failed ]; then'
+    fi
+    printf '    : > %q\n' "$GARDE/refus"
+    echo '    echo "RELANCE DU VALIDATEUR REFUSEE juste avant la demande (systemctl $verbe, voir ci-dessus) : rien n est redemarre"'
+    echo '    exit 1'
+    echo '  fi'
+    echo 'fi'
+    echo 'exec "$REEL" "$@"'
+  } > "$GARDE/systemctl" || return 1
+  chmod 755 "$GARDE/systemctl"
 }
+avec_garde() { PATH="$GARDE:$PATH" "$@"; }
 
 # La machine, l'identite, le lien entre la cle et le service. Sort du script (ECHEC,
 # code 1) si l'un manque ; rien n'a encore ete change.
@@ -877,62 +1010,141 @@ else
 fi
 
 # --- ce qui est en cours, et les relances obligatoires de la passerelle et du mineur ---
-fin_marqueur() { rm -rf "$EN_COURS" "$SAUVEGARDE"; }
+fin_marqueur() { rm -rf "$EN_COURS" "$SAUVEGARDE" "$SAUVEGARDE.tmp"; }
+# Dans une fonction appelee avec && ou ||, bash n'arrete rien tout seul (set -e n'y joue
+# pas) : chaque etape ci-dessous est verifiee une par une.
 ecrire() {   # $1 fichier, puis ses lignes : ecrit a cote, mis sur le disque, puis renomme
   local f="$1"; shift
-  printf '%s\n' "$@" > "$f.tmp" || return 1
-  sync "$f.tmp" 2>/dev/null || true
-  mv "$f.tmp" "$f"
+  if [ "$#" -gt 0 ]; then printf '%s\n' "$@" > "$f.tmp" || return 1; else : > "$f.tmp" || return 1; fi
+  sync "$f.tmp" || return 1
+  mv -f "$f.tmp" "$f" || return 1
 }
 # Une relance obligatoire : « commit service ». Notee pour chaque service de la liste,
 # quel que soit ce que systemd en dit sur le moment, AVANT que le code change ; retiree
 # seulement apres une relance verifiee (nouveau processus qui tient), ou quand systemd
-# dit pour sur que le service n'existe pas, ou ne tourne pas et n'est pas active.
-en_attente() { [ -f "$EN_ATTENTE" ] && grep -qx "$(git rev-parse HEAD) $1" "$EN_ATTENTE"; }
-noter_obligations() {   # « $1 service » pour chaque service ; les lignes des autres commits restent
-  local s lignes=()
-  if [ -f "$EN_ATTENTE" ]; then mapfile -t lignes < <(grep -v "^$1 " "$EN_ATTENTE" || true); fi
-  for s in $AUXILIAIRES; do lignes+=("$1 $s"); done
-  ecrire "$EN_ATTENTE" "${lignes[@]}"
+# dit pour sur que le service n'existe pas, ou ne tourne pas et n'est pas active. Le
+# fichier doit etre un fichier ordinaire et lisible : sinon, rien ne commence ; et un
+# service dont l'obligation ne peut pas etre lue est relance, par prudence.
+lire_obligations() {   # les lignes qui ne correspondent pas au motif $1 ; code 1 si illisible
+  [ -e "$EN_ATTENTE" ] || return 0
+  [ -f "$EN_ATTENTE" ] || return 1
+  grep -v -- "$1" "$EN_ATTENTE"
+  [ "$?" -le 1 ]
 }
-filtrer_attente() {   # garde les lignes qui ne correspondent pas au motif $1
-  [ -f "$EN_ATTENTE" ] || return 0
-  grep -v -- "$1" "$EN_ATTENTE" > "$EN_ATTENTE.tmp" || true
-  mv "$EN_ATTENTE.tmp" "$EN_ATTENTE"
+en_attente() {
+  local c
+  [ -e "$EN_ATTENTE" ] || return 1
+  grep -qx -- "$(git rev-parse HEAD) $1" "$EN_ATTENTE" 2>/dev/null && c=0 || c=$?
+  [ "$c" != 1 ] || return 1
+  [ "$c" = 0 ] || echo "$1 : les relances obligatoires ($EN_ATTENTE) ne peuvent pas etre lues : relance par prudence"
+  return 0
+}
+noter_obligations() {   # « $1 service » pour chaque service ; les lignes des autres commits restent
+  local s out lignes=()
+  out="$(lire_obligations "^$1 ")" || { echo "les relances obligatoires ($EN_ATTENTE) ne peuvent pas etre lues"; return 1; }
+  [ -z "$out" ] || mapfile -t lignes <<< "$out"
+  for s in $AUXILIAIRES; do lignes+=("$1 $s"); done
+  ecrire "$EN_ATTENTE" "${lignes[@]}" || { echo "les relances obligatoires ($EN_ATTENTE) ne peuvent pas etre ecrites"; return 1; }
+}
+filtrer_attente() {   # enleve les lignes du motif $1 ; un echec laisse une relance de trop, jamais de moins
+  local out lignes=()
+  [ -e "$EN_ATTENTE" ] || return 0
+  if out="$(lire_obligations "$1")"; then
+    [ -z "$out" ] || mapfile -t lignes <<< "$out"
+    ecrire "$EN_ATTENTE" ${lignes[@]+"${lignes[@]}"} && return 0
+  fi
+  echo "ATTENTION : $EN_ATTENTE ne peut pas etre mis a jour (une relance de trop au prochain lancement)"
 }
 retirer_attente() { filtrer_attente "^$(git rev-parse HEAD) $1\$"; }   # faite, pour ce service
 retirer_commit() { filtrer_attente "^$1 "; }                          # ce code n'est plus en place
 garder_en_place() {   # a la fin : les lignes des autres commits ne servent plus
-  [ -f "$EN_ATTENTE" ] || return 0
-  grep "^$(git rev-parse HEAD) " "$EN_ATTENTE" > "$EN_ATTENTE.tmp" || true
-  mv "$EN_ATTENTE.tmp" "$EN_ATTENTE"
+  local out c lignes=()
+  [ -e "$EN_ATTENTE" ] || return 0
+  if [ -f "$EN_ATTENTE" ]; then
+    out="$(grep -- "^$(git rev-parse HEAD) " "$EN_ATTENTE")" && c=0 || c=$?
+    if [ "$c" -le 1 ]; then
+      [ -z "$out" ] || mapfile -t lignes <<< "$out"
+      ecrire "$EN_ATTENTE" ${lignes[@]+"${lignes[@]}"} && return 0
+    fi
+  fi
+  echo "ATTENTION : $EN_ATTENTE ne peut pas etre nettoye"
 }
-# L'unite systemd et le raccourci, tels qu'avant la preparation : remis tels quels si la
-# mise a jour est annulee avant la relance (l'ancienne version n'a pas a savoir les ecrire).
+# L'unite systemd et le raccourci, tels qu'avant la preparation, pour les remettre tels quels
+# si la mise a jour est annulee avant la relance (l'ancienne version n'a pas a savoir les
+# ecrire). La sauvegarde est faite dans un dossier temporaire : chaque fichier copie,
+# compare octet pour octet a l'original, son empreinte notee dans un manifeste ecrit en
+# dernier ; le dossier ne devient la sauvegarde qu'une fois tout verifie. Une restauration
+# ne met en place qu'une copie dont l'empreinte est celle du manifeste, d'abord a cote,
+# puis par renommage. Si l'integrite ne peut pas etre demontree, rien de douteux n'est mis
+# en place et la sauvegarde est gardee (fichier « a-regarder » : le lancement suivant
+# s'arrete tant qu'elle est la).
+empreinte() { local e; e="$(sha256sum < "$1")" || return 1; echo "${e%% *}"; }
+cible_de() {
+  case "$1" in
+    "$(basename "$UNITE_FICHIER")") echo "$UNITE_FICHIER" ;;
+    "$(basename "$RACCOURCI")") echo "$RACCOURCI" ;;
+    *) return 1 ;;
+  esac
+}
 sauver_unite() {
-  local f
-  mkdir -p "$SAUVEGARDE"
+  local f n e t="$SAUVEGARDE.tmp"
+  rm -rf "$t" || return 1
+  mkdir -p "$t" || return 1
+  : > "$t/manifeste.part" || return 1
   for f in "$UNITE_FICHIER" "$RACCOURCI"; do
-    if [ -e "$f" ]; then cp -p "$f" "$SAUVEGARDE/$(basename "$f")"; else : > "$SAUVEGARDE/$(basename "$f").absent"; fi
-  done
-}
-restaurer_unite() {
-  local f b ok=0
-  [ -d "$SAUVEGARDE" ] || return 0
-  for f in "$UNITE_FICHIER" "$RACCOURCI"; do
-    b="$SAUVEGARDE/$(basename "$f")"
-    if [ -e "$b" ]; then cmp -s "$b" "$f" || cp -p "$b" "$f" || ok=1
-    elif [ -e "$b.absent" ]; then rm -f "$f" || ok=1
+    n="$(basename "$f")"
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      if [ ! -f "$f" ] || [ -L "$f" ]; then echo "sauvegarde : $f n'est pas un fichier ordinaire"; return 1; fi
+      cp -p "$f" "$t/$n" || { echo "sauvegarde : la copie de $f a echoue"; return 1; }
+      cmp -s "$f" "$t/$n" || { echo "sauvegarde : la copie de $f n'est pas identique a l'original"; return 1; }
+      e="$(empreinte "$t/$n")" || return 1
+      echo "$e $n" >> "$t/manifeste.part" || return 1
+    else
+      echo "absent $n" >> "$t/manifeste.part" || return 1
     fi
   done
-  systemctl daemon-reload 2>/dev/null || ok=1
-  return "$ok"
+  sync "$t"/* || return 1
+  mv "$t/manifeste.part" "$t/manifeste" || return 1
+  rm -rf "$SAUVEGARDE" || return 1
+  mv "$t" "$SAUVEGARDE" || return 1
+}
+sauvegarde_valide() {   # le manifeste est la, et chaque copie a l'empreinte qu'il donne
+  local e n
+  [ -f "$SAUVEGARDE/manifeste" ] || return 1
+  while read -r e n; do
+    [ -n "$n" ] && cible_de "$n" >/dev/null || return 1
+    [ "$e" = absent ] && continue
+    [ "$(empreinte "$SAUVEGARDE/$n" 2>/dev/null)" = "$e" ] || return 1
+  done < "$SAUVEGARDE/manifeste"
+}
+# 0 : remis tels quels et verifies (ou rien a remettre : la preparation n'a pas eu lieu) ;
+# 1 : integrite non demontree, la sauvegarde est gardee.
+restaurer_unite() {
+  local e n f tmp
+  [ "$PREPARE_FAIT" = 1 ] || return 0
+  if ! sauvegarde_valide; then
+    echo "restauration : la sauvegarde ($SAUVEGARDE) est absente ou abimee : rien n'est remis"; return 1
+  fi
+  while read -r e n; do
+    f="$(cible_de "$n")" || return 1
+    if [ "$e" = absent ]; then rm -f "$f" || return 1; continue; fi
+    [ "$(empreinte "$f" 2>/dev/null)" = "$e" ] && continue          # deja tel quel
+    tmp="$f.regam-restauration"
+    cp -p "$SAUVEGARDE/$n" "$tmp" && [ "$(empreinte "$tmp" 2>/dev/null)" = "$e" ] \
+      || { rm -f "$tmp"; echo "restauration : la copie de $n n'est pas celle de la sauvegarde : rien n'est remis"; return 1; }
+    mv -f "$tmp" "$f" || { rm -f "$tmp"; echo "restauration : $f ne peut pas etre remplace"; return 1; }
+    [ "$(empreinte "$f" 2>/dev/null)" = "$e" ] || { echo "restauration : $f n'a pas l'empreinte de la sauvegarde"; return 1; }
+  done < "$SAUVEGARDE/manifeste"
+  systemctl daemon-reload || { echo "restauration : systemctl daemon-reload a echoue"; return 1; }
 }
 
 # Une mise a jour coupee (le fichier EN_COURS dit d'ou elle venait) reprend la ou elle en
 # etait. Le code de la version demandee est en place : le validateur a-t-il ete relance
 # dessus ? Sa version le dit ; une API qui repond sans version (0.9.3) : non.
 REPRISE_MAJ=0
+if [ -e "$SAUVEGARDE/a-regarder" ]; then
+  fin "ECHEC - une mise a jour precedente n'a pas pu remettre l'unite systemd d'avant de facon verifiee : sa sauvegarde est gardee dans $SAUVEGARDE ; a regarder (puis supprimer ce dossier) ; rien n'a ete change" 1
+fi
 if [ -f "$EN_COURS" ]; then
   read -r EC_AVANT EC_APRES < "$EN_COURS" || true
   if [ "${EC_APRES:-}" = "$AVANT" ] && [ "$AVANT" = "$APRES" ]; then
@@ -942,7 +1154,7 @@ if [ -f "$EN_COURS" ]; then
       || fin "ECHEC - une mise a jour vers ce commit a ete coupee, et le validateur ne repond pas (version illisible) : relancer quand son API repond ; rien n'a ete change" 1
     if [ "$EC_VERSION" != "$NOUVELLE" ]; then
       echo "reprise : une mise a jour de $(git rev-parse --short "$EC_AVANT") vers $(git rev-parse --short "$APRES") a ete coupee avant la relance (le validateur tourne encore : $EC_VERSION)"
-      AVANT="$EC_AVANT"; REPRISE_MAJ=1
+      AVANT="$EC_AVANT"; REPRISE_MAJ=1; PREPARE_FAIT=1    # la mise a jour coupee a pu preparer
     else
       echo "une mise a jour vers ce commit a ete coupee apres la relance (le validateur tourne $EC_VERSION) : tout est verifie ci-dessous"
       fin_marqueur
@@ -1111,8 +1323,12 @@ hauteur_estimee() { local h e=$(( H0 + ($(date +%s) - DEBUT) / 2 )); h="$(hauteu
 annuler() {
   git reset -q --hard "$AVANT"
   purger_caches || echo "ATTENTION : des caches Python restent dans $CODE : a effacer avant toute relance"
-  restaurer_unite || echo "ATTENTION : l'unite systemd ou le raccourci d'avant n'ont pas pu etre remis : a regarder"
   retirer_commit "$APRES"
+  if ! restaurer_unite; then
+    rm -f "$EN_COURS"
+    [ ! -d "$SAUVEGARDE" ] || : > "$SAUVEGARDE/a-regarder" || true
+    fin "ECHEC - l'ancienne version est remise et rien n'a ete relance, mais l'unite systemd ou le raccourci d'avant n'ont pas pu etre remis de facon verifiee (voir ci-dessus) : la sauvegarde est gardee dans $SAUVEGARDE ; a regarder maintenant" 2
+  fi
   fin_marqueur
 }
 interrompu() {
@@ -1136,8 +1352,8 @@ if [ "$REPRISE_MAJ" = 0 ]; then
     || { retirer_commit "$APRES"; fin_marqueur; fin "ECHEC - l'etat de la mise a jour ne peut pas etre ecrit dans $GITDIR ; rien n'a ete change" 1; }
   git merge -q --ff-only "$APRES" || { annuler; fin "ECHEC - git merge a echoue ; l'ancienne version est restee en place" 1; }
 else
-  { [ -d "$SAUVEGARDE" ] || sauver_unite; } && { grep -q "^$APRES " "$EN_ATTENTE" 2>/dev/null || noter_obligations "$APRES"; } \
-    || fin "ECHEC - l'etat de la mise a jour ne peut pas etre ecrit dans $GITDIR ; rien n'a ete change" 1
+  sauvegarde_valide || fin "ECHEC - reprise : la sauvegarde de l'unite systemd faite au debut de la mise a jour coupee est absente ou abimee ($SAUVEGARDE) : a regarder ; rien n'a ete change" 1
+  noter_obligations "$APRES" || fin "ECHEC - l'etat de la mise a jour ne peut pas etre ecrit dans $GITDIR ; rien n'a ete change" 1
 fi
 purger_caches || { annuler; fin "ECHEC - les caches Python du code ne peuvent pas etre effaces ; l'ancienne version est remise, rien n'a ete relance" 1; }
 if ! VERSION="$(version_du_code 2>&1)"; then
@@ -1156,33 +1372,40 @@ fi
 retour_possible() {   # l'ancienne version pourrait-elle encore suivre la chaine ?
   [ -z "$DIVERGE" ] || [ $(( $(hauteur_estimee) + MARGE_RETOUR )) -lt "$DIVERGE" ]
 }
+# Toutes les preparations d'abord (dependances, unite systemd, caches effaces) ; puis la
+# derniere decision de quorum ; puis la commande de relance, dont la demande de
+# redemarrage passe par le garde (une confirmation a l'instant meme).
 echo "preparation de la relance (le validateur continue de tourner)"
+PREPARE_FAIT=1
 if ! $PREPARER; then
   annuler
   fin "ECHEC - la preparation de la relance a echoue ; l'ancienne version est remise, rien n'a ete relance" 1
 fi
+purger_caches || { annuler; fin "ECHEC - les caches Python du code ne peuvent pas etre effaces ; l'ancienne version est remise, rien n'a ete relance" 1; }
 H_ARRET=""
 if [ "${REGAM_FORCER:-0}" != 1 ]; then
   if ! quorum_tient "quorum juste avant l'arret"; then
     annuler
     fin "ECHEC - juste avant l'arret, ceux qui votent n'ont plus le quorum sans ce validateur (ou ce n'est pas demontre, ou son identite ou son role ont change) ; l'ancienne version est restee en place, rien n'a ete relance" 1
   fi
-  purger_caches || { annuler; fin "ECHEC - les caches Python du code ne peuvent pas etre effaces ; l'ancienne version est remise, rien n'a ete relance" 1; }
-  if ! decision_fraiche; then
-    annuler
-    fin "ECHEC - la decision de quorum a plus de $AGE_DECISION s au moment de l'arret : elle ne sert plus ; l'ancienne version est remise, rien n'a ete relance" 1
-  fi
-  H_ARRET="$DECISION_POINTE"
-else
-  purger_caches || { annuler; fin "ECHEC - les caches Python du code ne peuvent pas etre effaces ; l'ancienne version est remise, rien n'a ete relance" 1; }
+  read -r H_ARRET _ < "$DECISION" || H_ARRET=""
+  ecrire_garde quorum || { annuler; fin "ECHEC - le garde de la relance ne peut pas etre ecrit ; l'ancienne version est remise, rien n'a ete relance" 1; }
 fi
 [ -n "$H_ARRET" ] || H_ARRET="$(hauteur_sure)" || H_ARRET="$H0"
+
+# Le retour n'a pas lieu : le code de la nouvelle version, celle qui tourne, est remis, avec
+# son unite systemd (la commande de l'ancienne a pu ecrire la sienne avant d'etre arretee).
+remettre_nouvelle() {
+  git reset -q --hard "$APRES"
+  purger_caches || echo "ATTENTION : des caches Python restent dans $CODE : a effacer avant toute relance"
+  $PREPARER > /dev/null 2>&1 || echo "ATTENTION : l'unite systemd de la nouvelle version n'a pas pu etre reecrite (deploy/validator.sh preparer) : a regarder"
+}
 
 # Remet l'ancienne version apres la relance, avec SA commande de mise a jour. Arreter de
 # nouveau ce validateur retire sa voix s'il vote : sauf si systemd dit pour sur qu'il
 # est arrete, le quorum des autres sans lui doit etre demontre d'abord (lu dans sa base,
-# frais), et le redemarrage suivre cette decision dans les AGE_DECISION secondes. Une API
-# qui ne repond pas ne prouve pas qu'il ne vote pas : retour refuse (code 2).
+# frais), puis confirme par le garde a la demande de redemarrage. Une API qui ne repond
+# pas ne prouve pas qu'il ne vote pas : retour refuse (code 2).
 revenir() {
   local e certain=0
   PHASE=retour
@@ -1204,18 +1427,29 @@ revenir() {
   echo "== Retour a l'ancienne version $(git rev-parse --short "$AVANT"), avec sa propre commande ($RETOUR)"
   git reset -q --hard "$AVANT"
   if ! purger_caches; then
-    git reset -q --hard "$APRES"
+    remettre_nouvelle
     fin "ECHEC - $1 ; les caches Python ne peuvent pas etre effaces : retour abandonne, la nouvelle version reste en place, a regarder maintenant" 2
   fi
-  if [ "$certain" = 0 ] && ! decision_fraiche; then
-    git reset -q --hard "$APRES"
-    fin "ECHEC - $1 ; la decision de quorum a plus de $AGE_DECISION s : retour abandonne, la nouvelle version reste en place, a regarder maintenant" 2
+  # La marge avant une regle que l'ancienne version ne connait pas, de nouveau ; puis le
+  # garde : la demande de redemarrage que fera la commande de l'ancienne version ne part
+  # qu'apres une confirmation a cet instant (quorum, ou systemd qui dit encore « arrete »),
+  # la pointe sous la marge.
+  if ! retour_possible; then
+    remettre_nouvelle
+    fin "ECHEC - $1 ; RETOUR IMPOSSIBLE : la chaine est maintenant a moins de $MARGE_RETOUR blocs du bloc $DIVERGE, ou l'ancienne version ne pourrait plus la suivre ; la nouvelle version reste en place, a regarder maintenant" 2
   fi
+  local limite=0 reprise v r
+  [ -z "$DIVERGE" ] || limite=$((DIVERGE - MARGE_RETOUR))
+  if [ "$certain" = 1 ]; then ecrire_garde arrete; else ecrire_garde quorum "$limite"; fi \
+    || { remettre_nouvelle; fin "ECHEC - $1 ; le garde de la relance ne peut pas etre ecrit : retour abandonne, la nouvelle version reste en place" 2; }
+  # shellcheck disable=SC2086
+  avec_garde $RETOUR && r=0 || r=$?
+  if [ -e "$GARDE/refus" ]; then
+    remettre_nouvelle
+    fin "ECHEC - $1 ; RETOUR REFUSE juste avant la demande de relance (voir ci-dessus) : rien n'a ete redemarre ; la nouvelle version reste en place, a regarder maintenant (journalctl -u $SERVICE -n 80)" 2
+  fi
+  [ "$r" = 0 ] || fin "ECHEC - $1 ; la commande de mise a jour de l'ancienne version a echoue (voir ci-dessus) : journalctl -u $SERVICE -n 50" 2
   retirer_commit "$APRES"
-  local reprise v r
-  if ! $RETOUR; then
-    fin "ECHEC - $1 ; la commande de mise a jour de l'ancienne version a echoue (voir ci-dessus) : journalctl -u $SERVICE -n 50" 2
-  fi
   if ! attendre_api || ! reprise="$(hauteur_sure)" || ! avance "$ATTENTE_BLOC"; then
     fin "ECHEC - $1 ; l'ancienne version ne rouvre pas son API ou ne suit pas la chaine : journalctl -u $SERVICE -n 50" 2
   fi
@@ -1239,7 +1473,17 @@ revenir() {
 
 echo "== 4/7 Relance du validateur (hauteur avant l'arret : $H_ARRET)"
 PHASE=relance
-$RELANCE && R=0 || R=$?
+if [ "${REGAM_FORCER:-0}" = 1 ]; then
+  $RELANCE && R=0 || R=$?
+else
+  # shellcheck disable=SC2086
+  avec_garde $RELANCE && R=0 || R=$?
+  if [ -e "$GARDE/refus" ]; then     # la demande de redemarrage n'est pas partie
+    PHASE=code
+    annuler
+    fin "ECHEC - juste avant la demande de relance, le quorum sans ce validateur n'etait plus demontre (voir ci-dessus) ; rien n'a ete arrete, l'ancienne version est remise" 1
+  fi
+fi
 fin_marqueur                       # la relance a eu lieu (ou a ete tentee) : plus rien a reprendre
 [ "$R" = 0 ] || revenir "le validateur ne redemarre pas"
 

@@ -61,15 +61,23 @@ Ce que le script vérifie, dans l'ordre :
    plus), puis refus.
 3. **Avant que le code change**, le script note sur le disque ce qu'il fait (pour reprendre
    après une coupure), les relances de la passerelle et du mineur qui seront obligatoires,
-   et l'unité systemd telle qu'elle est. Puis **la nouvelle version** est installée, les
-   **caches Python** du code sont effacés (voir plus bas), elle se charge, et ses règles sont
+   et une **sauvegarde vérifiée** de l'unité systemd et du raccourci `regam` (voir plus
+   bas). Puis **la nouvelle version** est installée, elle se charge, et ses règles sont
    comparées à celles de l'ancienne (le premier bloc où elles diffèrent est affiché). La
    relance est **préparée** (dépendances, unité systemd : `deploy/validator.sh preparer`)
-   **sans arrêter le validateur**. Puis le quorum est compté **de nouveau**, avec le siège et
-   le rôle ; la relance doit suivre cette décision **dans les 5 secondes**, sinon rien n'est
-   arrêté. Si le quorum ne tient plus, ou si ce validateur a quitté le comité depuis le
-   début, l'ancienne version est remise, avec l'unité systemd d'avant, et rien n'est relancé.
-4. **La relance du validateur seul** (`deploy/validator.sh relancer`), puis **la relecture
+   **sans arrêter le validateur**, et les **caches Python** du code sont effacés (voir plus
+   bas). Toutes les préparations sont finies : alors seulement, le quorum est compté **de
+   nouveau** (la décision finale), avec le siège et le rôle. Si le quorum ne tient plus, ou
+   si ce validateur a quitté le comité depuis le début, l'ancienne version est remise, avec
+   l'unité systemd d'avant, et rien n'est relancé.
+4. **La relance du validateur seul** (`deploy/validator.sh relancer`). Sa **demande de
+   redémarrage** (`systemctl restart regam-validator`) passe par un **garde** : à
+   l'instant même, il relit la dernière hauteur et **les votes devenus vérifiables depuis
+   la décision** ; chacun de ces blocs doit garder le quorum sans ce validateur, le comité
+   doit être celui de la décision, et la décision doit avoir au plus 30 secondes. Si
+   aucun bloc n'est venu depuis, le dernier bloc doit avoir au plus 30 secondes (une
+   chaîne arrêtée ne démontre rien). Sinon, la demande **ne part pas** : rien n'est
+   arrêté, l'ancienne version est remise, code 1. Puis **la relecture
    de la chaîne** : quelques secondes depuis le point de reprise ; sans lui, toute la chaîne
    (454 039 blocs en 1 317 s à Paris le 16 décembre 2026). Le script attend tant que **le
    même programme** tourne. Puis il attend que le validateur ait **rattrapé la hauteur
@@ -129,15 +137,19 @@ version que la nouvelle), suit la chaîne, et **vote** dans 10 nouveaux blocs ; 
 code 2. Le retour est **refusé** :
 
 - si l'ancienne version ne pourrait plus suivre la chaîne (une règle qu'elle ne connaît pas
-  est active, ou le sera dans moins de 1 800 blocs) : « RETOUR IMPOSSIBLE », code 2 ;
+  est active, ou le sera dans moins de 1 800 blocs) : « RETOUR IMPOSSIBLE », code 2. C'est
+  vérifié au début du retour, **de nouveau juste avant** la commande de l'ancienne
+  version, et une troisième fois par le garde, à sa demande de redémarrage ;
 - si le validateur **peut encore voter** et que le quorum des autres sans lui **n'est pas
   démontré** : « RETOUR REFUSE », code 2. Seul « arrêté » dans systemd (inactive ou failed)
   dit qu'il ne vote pas. Une API qui ne répond pas, un service que systemd relance en
   boucle, ou une lecture ratée de systemd **ne prouvent pas** qu'il ne vote pas : le quorum
-  des autres doit alors être démontré, avec les votes comptés, sur des blocs récents, et le
-  redémarrage doit suivre cette décision dans les 5 secondes. Si la participation ne peut
-  pas être lue, le retour est refusé : la nouvelle version reste, et la ligne RESULTAT
-  donne la commande du retour à la main, à lancer seulement après avoir vérifié le quorum.
+  des autres doit alors être démontré, avec les votes comptés, sur des blocs récents, puis
+  **confirmé par le même garde** à la demande de redémarrage de la commande de l'ancienne
+  version (et, si systemd disait « arrêté », le garde vérifie qu'il le dit encore). Si la
+  participation ne peut pas être lue, ou si le garde refuse, le retour est refusé : la
+  nouvelle version reste (avec son unité systemd), et la ligne RESULTAT donne la commande
+  du retour à la main, à lancer seulement après avoir vérifié le quorum.
 
 **Déjà à jour.** Si la version demandée est déjà installée, le validateur n'est pas
 relancé, mais tout est vérifié comme après une mise à jour (étapes 1, 5, 6 et 7). La
@@ -156,6 +168,17 @@ seconde, partageraient un cache, et l'ancien code serait chargé. Les Python du 
 lisent aucun cache (`-X pycache_prefix` vers un dossier vide, `-B`) ; les caches du code
 (`__pycache__`) sont effacés à chaque changement de version, avant toute relance, dans
 les deux sens.
+
+**La sauvegarde de l'unité systemd.** Avant que le code change, l'unité
+`regam-validator.service` et le raccourci `/usr/local/bin/regam` sont copiés dans un
+dossier temporaire ; chaque copie est **comparée à l'original** et son empreinte SHA-256
+est écrite dans un manifeste ; seulement alors le dossier devient la sauvegarde. Une copie
+incomplète (disque plein) arrête tout : rien n'a été changé, l'original reste intact. Pour
+remettre l'unité d'avant (annulation), la sauvegarde doit avoir les empreintes de son
+manifeste ; chaque fichier est copié à côté, vérifié, puis mis en place, puis vérifié de
+nouveau. Si l'intégrité ne peut pas être démontrée, rien n'est remis, **la sauvegarde est
+gardée**, le code est **2**, et le lancement suivant refuse de commencer tant que quelqu'un
+n'a pas regardé (puis supprimé le dossier `.git/regam-maj-sauvegarde`).
 
 **Une seule mise à jour à la fois** sur un serveur (verrou `/run/lock/regam-mise-a-jour.lock`).
 
@@ -183,8 +206,9 @@ La dernière ligne affichée dit le résultat :
   80`), ne rien mettre à jour d'autre avant : **retour impossible** (une règle que
   l'ancienne version ne connaît pas est active ou proche), **retour refusé** (le quorum ne
   tiendrait pas, ou la participation du validateur ne peut pas être lue), l'ancienne
-  version remise **ne vote pas**, ou le validateur **ne va plus au contrôle final** ;
-  ou bien le journal du serveur n'a pas tout reçu (dit après la ligne RESULTAT) ;
+  version remise **ne vote pas**, ou le validateur **ne va plus au contrôle final**, ou
+  l'unité systemd d'avant **n'a pas pu être remise de façon vérifiée** (sa sauvegarde est
+  gardée) ; ou bien le journal du serveur n'a pas tout reçu (dit après la ligne RESULTAT) ;
 - `RESULTAT : ARRET` (code 3) : la version tourne et suit la chaîne, mais le validateur ne
   vote pas : il a été mis à l'écart (absence trop longue), ou n'est plus au comité. On
   attend qu'il revote, puis on relance la même commande, avant le serveur suivant ;
@@ -234,8 +258,9 @@ Ce que fait le lot :
    tous les serveurs** (mêmes identités qu'au premier, toutes avec un siège actif) ; et la
    chaîne de ce serveur est **comparée à celle d'un autre serveur** (même genèse, au plus
    30 blocs d'écart, un bloc commun : même empreinte, même racine d'état). Chaque lecture
-   par SSH est vérifiée (le code de la commande distante) **avant** que ses valeurs
-   servent : une ligne complète suivie d'une connexion coupée n'est pas lue.
+   par SSH est vérifiée (le code de la commande distante, et **exactement une ligne de deux
+   valeurs**) **avant** que ses valeurs servent : une ligne complète suivie d'une connexion
+   coupée, ou d'une autre ligne, n'est pas lue.
 
 Au premier écart, tout s'arrête : les serveurs suivants ne sont pas touchés, et « TOUS LES
 SERVEURS SONT A JOUR » n'est jamais affiché. Un seul lot à la fois sur l'ordinateur (verrou

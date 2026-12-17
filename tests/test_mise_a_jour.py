@@ -24,6 +24,7 @@ in tests/test_mise_a_jour_quorum.py.
 import hashlib
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -347,6 +348,9 @@ RELANCE = r'''#!/bin/sh
 S={state}
 echo "relance $(git rev-parse HEAD)" >> {log}
 V="$(python3 -B -c "import regam; print(regam.__version__)" 2>/dev/null)"
+# what the command does before asking systemd (for the version AVANT_RELANCE_V), then the request
+if [ -n "$AVANT_RELANCE" ] && [ "$V" = "$AVANT_RELANCE_V" ]; then eval "$AVANT_RELANCE"; fi
+systemctl restart regam-validator || exit 1
 H="$(python3 -c "import json,urllib.request; print(json.load(urllib.request.urlopen('http://127.0.0.1:$REGAM_RPC_PORT/status'))['height'])" 2>/dev/null || echo 0)"
 [ -n "$NO_VERSION" ] || echo "$V" > $S/running_version
 [ -z "$REPLAY" ] || python3 -c "import time; print(time.time() + $REPLAY)" > $S/down_until
@@ -369,6 +373,9 @@ exec {relance}
 PREPARER = r'''#!/bin/sh
 echo "preparer $(git rev-parse HEAD)" >> {log}
 [ -z "$PREPARE_SLEEP" ] || sleep "$PREPARE_SLEEP"
+# the preparation writes its unit; PREPARE_ABIME_SAUVEGARDE damages the backup meanwhile
+[ -z "$PREPARE_ECRIT_UNITE" ] || printf '%s\n' "$PREPARE_ECRIT_UNITE" > "$REGAM_UNITE_FICHIER"
+[ -z "$PREPARE_ABIME_SAUVEGARDE" ] || head -c 8 "$REGAM_UNITE_FICHIER" > .git/regam-maj-sauvegarde/regam-validator.service
 exit ${{PREPARE_CODE:-0}}
 '''
 
@@ -454,7 +461,12 @@ def restarted(world):
     """What was restarted: the validator (relance ; retour : the old version's own update
     command, which restarts it too) and the services."""
     return [line for line in journal(world).splitlines()
-            if line.startswith(("relance", "retour", "systemctl restart"))]
+            if line.startswith(("relance", "retour", "systemctl restart")) and line != "systemctl restart regam-validator"]
+
+
+def requests(world):
+    """How many restart requests of the validator reached systemd."""
+    return journal(world).splitlines().count("systemctl restart regam-validator")
 
 
 def reference(world, **attrs):
@@ -561,6 +573,7 @@ def fleet(world, servers, target, ssh_ok=None, lines=None, expected=None, **extr
                     'bash -c "$cmd"; c=$?\n'
                     'if [ -n "$STUB_EXTRA" ] && [[ "$cmd" == *REGAM_LOT=1* ]] && [[ "$cmd" != *--identite* ]]; then echo "une autre ligne de fin"; fi\n'
                     'if [ -n "$STUB_SSH_255" ] && [[ "$cmd" == "python3 - "* ]]; then exit 255; fi\n'
+                    'if [ -n "$STUB_SSH_DEUX_LIGNES" ] && [[ "$cmd" == "python3 - "* ]]; then echo "une ligne de trop"; fi\n'
                     'if [ -n "$STUB_AFTER_UPDATE" ] && [[ "$cmd" == *REGAM_LOT=1* ]] && [[ "$cmd" != *--identite* ]]; then eval "$STUB_AFTER_UPDATE"; fi\n'
                     'exit $c\n')
     stub.chmod(0o755)
@@ -1435,10 +1448,148 @@ def test_r4_01_an_observation_of_old_blocks_decides_nothing(world):
 
 
 def test_r4_01_a_quorum_decision_that_got_old_stops_nothing(world):
-    """The restart must follow the decision at once (5 s at most). Here the allowed age is
-    0 s (tests only): the decision is always too old when the restart comes. Nothing is
-    stopped, the old version is put back."""
+    """A decision older than allowed when the restart is asked (30 s; here 0 s, tests
+    only): the request does not go. Nothing is stopped, the old version is put back."""
     code, out = update(world, world.v2, REGAM_AGE_DECISION="0")
     assert code == 1, out
-    assert "la decision de quorum a plus de 0 s au moment de l'arret" in out
-    assert head(world) == world.v1 and restarted(world) == []
+    assert "plus de 0 s" in out and "RELANCE DU VALIDATEUR REFUSEE" in out
+    assert head(world) == world.v1 and requests(world) == 0
+
+
+# ---- 17 December 2026: the review of R4 (7be9e65), its counter-examples ---------------
+# Each test below fails with the scripts of 7be9e65 and passes with those of this revision
+# (except test_r5_02_the_unit_of_before_is_put_back_exactly, the same in both).
+
+FAUX_CP = r"""#!/bin/bash
+# cp, as on a full disk: a copy of the unit into the backup area stops after 8 bytes
+dest="${!#}"; src="${@: -2:1}"
+case "$dest" in
+  *regam-maj-sauvegarde*regam-validator.service)
+    head -c 8 "$src" > "$dest"; echo "cp: erreur d'ecriture de $dest : plus de place sur le disque" >&2; exit 1 ;;
+esac
+exec /bin/cp "$@"
+"""
+
+
+def silences(world, member, pause=4):
+    """Shell for a stub: `member` signs nothing from now on, then `pause` seconds pass."""
+    return f"echo 0 > {world.state}/silent_{member}; sleep {pause}"
+
+
+def test_r5_01_a_quorum_lost_between_the_decision_and_the_request_stops_nothing(world):
+    """After the last quorum decision, B stops voting while the command of the new version
+    gets ready to ask for the restart (4 s: the new blocks show 30 votes without this
+    validator, quorum 34). R4 checked the age of the decision only, and the request went.
+    The guard reads the new blocks at the request: it does not go."""
+    code, out = update(world, world.v2, AVANT_RELANCE_V="2.0", AVANT_RELANCE=silences(world, B))
+    assert requests(world) == 0, out
+    assert code == 1, out
+    assert "devenus verifiables depuis la decision" in out and re.search(r"voix sans celui-ci : \[[^\]]*\b30\b", out)
+    assert "RELANCE DU VALIDATEUR REFUSEE" in out and "rien n'a ete arrete, l'ancienne version est remise" in out
+    assert head(world) == world.v1
+
+
+def test_r5_01_a_quorum_lost_during_the_old_command_refuses_the_return(world):
+    """The reference disagrees: back to the old version, the quorum holds at the decision.
+    Then B stops voting while the old version's own command gets ready (4 s). R4 asked
+    for the restart all the same. The guard refuses it: the new version stays, code 2."""
+    other_root = reference(world, root="autre")
+    try:
+        code, out = update(world, world.v2, REGAM_REFERENCE=f"http://127.0.0.1:{other_root.port}",
+                           AVANT_RELANCE_V="1.0", AVANT_RELANCE=silences(world, B))
+    finally:
+        other_root.stop()
+    assert requests(world) == 1, out                                  # the update's only
+    assert code == 2, out
+    assert "quorum avant le retour" in out and "RETOUR REFUSE juste avant la demande de relance" in out
+    assert re.search(r"voix sans celui-ci : \[[^\]]*\b30\b", out) and head(world) == world.v2
+
+
+def test_r5_01_the_margin_is_checked_again_just_before_going_back(world):
+    """The new version applies a rule from block 1300, with a margin of 100 blocks. When
+    the return starts, the chain is far enough; while the quorum is checked for the
+    return, it passes the margin (the test moves the chain 200 blocks on). R4 checked the
+    margin at the start only, and went back. Checked again before the old version's
+    command: no return, code 2."""
+    near = side_version(world, "2.5", {GENESIS: {"regle_a": 1300}})
+    other_root = reference(world, root="autre")
+    done = threading.Event()
+
+    def jump():
+        path = world.tmp / "journal-serveur.log"
+        while not done.is_set():
+            if path.exists() and "== Avant le retour" in path.read_text():
+                for n in (world.node, world.gateway):
+                    n.base += 200
+                return
+            time.sleep(0.1)
+    threading.Thread(target=jump, daemon=True).start()
+    try:
+        code, out = update(world, near, REGAM_REFERENCE=f"http://127.0.0.1:{other_root.port}", REGAM_MARGE_RETOUR="100")
+    finally:
+        done.set()
+        other_root.stop()
+    assert requests(world) == 1, out
+    assert code == 2, out
+    assert "RETOUR IMPOSSIBLE : la chaine est maintenant a moins de 100 blocs du bloc 1300" in out
+    assert head(world) == near
+
+
+def test_r5_02_an_incomplete_copy_of_the_unit_never_replaces_it(world):
+    """The copy of the unit into the backup stops after 8 bytes (a full disk), then the
+    update is cancelled. R4 did not see it (the next copy succeeded), put the 8 bytes in
+    place of the 55 of the unit, said the old version was back and deleted the backup.
+    The copy is compared with the original: nothing starts, the unit is untouched."""
+    unit = world.tmp / "regam-validator.service"
+    before = unit.read_bytes()
+    assert len(before) == 55
+    (world.bin / "cp").write_text(FAUX_CP)
+    (world.bin / "cp").chmod(0o755)
+    code, out = update(world, world.v2, PREPARE_CODE="1")
+    assert unit.read_bytes() == before, out
+    assert code == 1, out
+    assert "la copie de" in out and "rien n'a ete change" in out and head(world) == world.v1
+
+
+def test_r5_02_a_damaged_backup_is_kept_and_never_put_in_place(world):
+    """The preparation writes its unit, the backup is damaged meanwhile (8 bytes left), then
+    the update is cancelled. R4 put the 8 bytes in place and said « remise ». The backup
+    does not have the hash of its manifest: nothing is put in place, it is kept, code 2,
+    and the next run stops until someone has looked."""
+    unit = world.tmp / "regam-validator.service"
+    code, out = update(world, world.v2, PREPARE_ECRIT_UNITE="[Service]\nExecStart=nouvelle",
+                       PREPARE_ABIME_SAUVEGARDE="1", PREPARE_CODE="1")
+    assert unit.read_text() == "[Service]\nExecStart=nouvelle\n", out
+    assert code == 2, out
+    assert "la sauvegarde est gardee" in out and head(world) == world.v1
+    assert (world.server / ".git" / "regam-maj-sauvegarde" / "a-regarder").exists()
+    code, out = update(world, world.v2)
+    assert code == 1 and "a regarder (puis supprimer ce dossier)" in out, out
+
+
+def test_r5_02_the_unit_of_before_is_put_back_exactly(world):
+    """The preparation writes its unit, then fails: the unit of before comes back, byte
+    for byte, and the backup is removed."""
+    unit = world.tmp / "regam-validator.service"
+    before = unit.read_bytes()
+    code, out = update(world, world.v2, PREPARE_ECRIT_UNITE="[Service]\nExecStart=nouvelle", PREPARE_CODE="1")
+    assert code == 1 and unit.read_bytes() == before, out
+    assert not (world.server / ".git" / "regam-maj-sauvegarde").exists()
+
+
+def test_r5_restarts_due_that_cannot_be_read_stop_everything_first(world):
+    """The file of the restarts due is not a file (here a folder): R4 read nothing, wrote
+    nothing, and went on. Nothing starts."""
+    (world.server / ".git" / "regam-maj-auxiliaires").mkdir()
+    (world.state / "with_miner").write_text("")
+    code, out = update(world, world.v2)
+    assert code == 1, out
+    assert "ne peuvent pas etre lues" in out and head(world) == world.v1 and requests(world) == 0
+
+
+def test_r5_a_remote_answer_of_two_lines_is_no_comparison(world):
+    """lire_distant(): a remote answer with a line too many. R4 read the first line."""
+    code, out = fleet(world, ["un", "deux"], world.v2, STUB_SSH_DEUX_LIGNES="1")
+    assert code == 1, out
+    assert "une ligne de deux valeurs attendue" in out and "TOUS LES SERVEURS" not in out
+
