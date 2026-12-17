@@ -295,11 +295,12 @@ def world(tmp_path):
                REGAM_VERROU=str(tmp_path / "verrou"), REGAM_JOURNAL=str(tmp_path / "journal-serveur.log"),
                REGAM_VERROU_LOT=str(tmp_path / "lot.verrou"), REGAM_ATTENTE_REFERENCE="10",
                PYTHONDONTWRITEBYTECODE="1")
-    yield type("World", (), dict(source=source, server=server, v1=v1, v2=v2, broken=broken, node=node,
-                                 gateway=gateway, env=env, log=log, bin=bin_dir, tmp=tmp_path, state=state,
-                                 data=data))
-    node.stop()
-    gateway.stop()
+    world = type("World", (), dict(source=source, server=server, v1=v1, v2=v2, broken=broken, node=node,
+                                   gateway=gateway, env=env, log=log, bin=bin_dir, tmp=tmp_path, state=state,
+                                   data=data, references=[]))
+    yield world
+    for n in [node, gateway, *world.references]:
+        n.stop()
 
 
 def update(world, target, timeout=240, **extra):
@@ -444,9 +445,10 @@ def fleet(world, servers, target, ssh_ok=None, lines=None, expected=None, **extr
     env = {**world.env, "REGAM_SERVEURS": str(listing), "REGAM_SSH": str(stub),
            "REGAM_VALIDATEURS_ATTENDUS": str(expected or len(servers)), **extra}
     # The lot gives its own reference mode (« lot »). An older revision of the lot gives
-    # none: its servers would then use their default, the public gateway of the mainnet.
-    # Never reached from the tests: a local address that answers nothing.
-    env["REGAM_REFERENCE"] = "http://127.0.0.1:9"
+    # none: its servers would then use their default, the public gateway of the mainnet,
+    # never to be reached from the tests. They get an independent node of the test network.
+    world.references.append(reference(world))
+    env["REGAM_REFERENCE"] = f"http://127.0.0.1:{world.references[-1].port}"
     r = subprocess.run(["bash", str(SCRIPTS / "mise-a-jour-tous.sh")] + ([target] if target else []),
                        cwd=world.tmp, env=env, capture_output=True, text=True, timeout=900)
     record("mise-a-jour-tous.sh", r.returncode, r.stdout + r.stderr)
