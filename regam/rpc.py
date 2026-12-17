@@ -708,10 +708,17 @@ class RpcServer:
             # Votes that came after the block was final are carried by the next block:
             # the chain's own record of who signed is the one to show.
             signers = {v.validator for v in commit.votes}
+            # The votes for this block that the chain itself checked and counted: those
+            # the next block carries (each one checked when that block was accepted; the
+            # count of absences uses them), or, for the last block, those checked one by
+            # one as they came. The certificate stored with the block may hold votes its
+            # check left out: `signers` shows them too, `counted_signers` never does.
+            # Read only: nothing here takes part in consensus (deploy/mise-a-jour.sh).
             if height < chain.height:
-                signers |= {v.validator for v in Block.decode(chain.store.get(height + 1)[0]).votes}
+                counted = {v.validator for v in Block.decode(chain.store.get(height + 1)[0]).votes}
             else:
-                signers |= set(chain.tip_votes)
+                counted = set(chain.tip_votes)
+            signers |= counted
             return 200, {
                 "height": hdr.height, "hash": block.hash.hex(),
                 "parent_hash": hdr.parent_hash.hex(), "state_root": hdr.state_root.hex(),
@@ -745,6 +752,7 @@ class RpcServer:
                 "receipts_out": len(chain.outgoing.get(height, ())),
                 "commit_round": commit.round,
                 "signers": [format_address(a) for a in sorted(signers)],
+                "counted_signers": [format_address(a) for a in sorted(counted)],
             }
         if method == "POST" and parts == ["tx"]:
             if not self.allow_tx:

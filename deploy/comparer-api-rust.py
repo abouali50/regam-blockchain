@@ -23,7 +23,9 @@ Deux champs d'un bloc dépendent aussi du nœud qui répond :
   les premiers votes qui lui ont fait un quorum, et y ajoute les votes que le bloc suivant
   porte. Deux nœuds peuvent donc relever des signataires différents pour un même bloc, le
   plus souvent quand des nœuds viennent d'être relancés. Ces blocs sont dits à part, sans
-  être comptés comme des écarts.
+  être comptés comme des écarts. De même `counted_signers` pour le dernier bloc (les votes
+  que chaque nœud a vérifiés en les recevant) ; plus bas, ce sont les votes que porte le
+  bloc suivant, couverts par son empreinte.
 
 La chaîne avance pendant qu'on interroge : une série de questions n'est retenue que si les
 deux nœuds étaient au même bloc au début et à la fin ; sinon elle est refaite.
@@ -109,6 +111,12 @@ class Series:
                 if ja.get("signers") and jb.get("signers") and ja["signers"] != jb["signers"]:
                     self.certificates.append(path.rsplit("/", 1)[1])
                     del ja["signers"], jb["signers"]
+                # the votes counted for the last block are those each node checked as they
+                # came; below it, those the next block carries, covered by its hash
+                if "counted_signers" in ja and "counted_signers" in jb and ja["counted_signers"] != jb["counted_signers"]:
+                    if path.rsplit("/", 1)[1] not in self.certificates:
+                        self.certificates.append(path.rsplit("/", 1)[1])
+                    del ja["counted_signers"], jb["counted_signers"]
         differ = []
         gaps(ja, jb, path.split("/")[1], differ, self.only_python, self.only_rust)
         self.differ += [(path, field.split(".", 1)[-1], x, y) for field, x, y in differ]
