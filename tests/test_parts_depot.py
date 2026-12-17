@@ -7,6 +7,8 @@ division itself, that splitting brings nothing, the deposit counted (the one loc
 when the epoch is paid), the switch at a height, that a network listed without the
 rule keeps its equal shares, and the height chosen for the mainnet (block 682 201).
 Author: Aziz Mernissi."""
+import pytest
+
 from regam import UNIT, KeyPair, stake, unstake
 from regam.state import State
 from regam.upgrades import ACTIVATIONS, DEPOSIT_SHARES, NEVER, POLW2, RULES, activation_heights
@@ -225,3 +227,95 @@ def test_the_switch_at_a_height_on_a_running_network():
     assert carol0 == dave0 == pool0 // 6                       # before the height: per ticket
     assert carol1 == pool1 // 44 and dave1 == 3 * carol1       # from the height: per deposit
     assert st.check_supply() and len({n.chain.state.root() for n in net.nodes}) == 1
+
+
+def test_status_says_the_rule_of_the_next_block_and_the_block_to_come():
+    """Review of 0.9.3.1, point 6: /status answers for the next block. Two blocks before the
+    height: not yet, and the height to come; one block before: the next block applies it;
+    from the height on: in force, no height to come."""
+    from regam.rpc import RpcServer
+    net, _, _, _ = make_net()
+    height = net.nodes[0].chain.height + 3
+    with_rule(net, height)
+
+    class _P2P:
+        book = {}
+
+        def peer_count(self):
+            return 0
+
+    class _Service:
+        node = net.nodes[0]
+        p2p = _P2P()
+    server = RpcServer(_Service(), "127.0.0.1", 0)
+    seen = {}
+    while net.nodes[0].chain.height < height + 1:
+        st = server._route("GET", "/status", b"")[1]
+        seen[st["height"]] = (st["deposit_shares"], st["deposit_shares_from"])
+        net.step()
+    assert seen[height - 2] == (False, height)
+    assert seen[height - 1] == (True, None)
+    assert seen[height] == (True, None)
+    # a network that does not schedule it: never, and no height announced
+    with_rule(net, NEVER)
+    st = server._route("GET", "/status", b"")[1]
+    assert st["deposit_shares"] is False and st["deposit_shares_from"] is None
+    assert st["version"] == regam_version()
+
+
+def regam_version():
+    import regam
+    return regam.__version__
+
+
+# ------------------------------------------------------------- sanctioned accounts
+# Review of 0.9.3.1, point 5 (17 December 2026): no rule changed, the behaviour written down.
+
+def test_a_double_voter_has_no_deposit_left_so_no_share_and_cannot_mine_again():
+    """A double vote confiscates the whole deposit (slash_bps 10 000, locked and on its way
+    out) and bars the identity: a ticket it sent earlier in the epoch has no deposit
+    behind it when the epoch is paid, so no share by deposit; under the equal shares (the
+    mainnet before block 682 201) that same ticket still took one share."""
+    assert P.slash_bps == 10_000
+    pool = 900 * UNIT
+    st, keys = a_state([D, 2 * D, 5 * D], pool)
+    st.mut(keys[2].address).unbonding = ((D, 10 * EB),)
+    st.total_supply += D
+    burnt = st.slash(keys[2].address)
+    assert burnt == 6 * D and st.get(keys[2].address).jailed and st.get(keys[2].address).stake == 0
+    assert gains(st, keys) == [pool // 3, 2 * (pool // 3), 0]
+    st, keys = a_state([D, 2 * D, 5 * D], pool, rule=NEVER)
+    st.slash(keys[2].address)
+    assert gains(st, keys) == [pool // 3] * 3                    # the equal shares: one share each
+    # and once barred, the chain takes no ticket from it, even with a deposit made again
+    from regam.state import apply_tx
+    from regam.transaction import ticket
+    from regam.transaction import TxError
+    barred = keys[2]
+    st.mut(barred.address).pubkey = barred.public
+    st.mut(barred.address).balance = 10 * D
+    st.mut(barred.address).stake = 2 * D
+    st.total_supply += 12 * D
+    with pytest.raises(TxError, match="mining requires the minimum deposit"):
+        apply_tx(st, ticket(barred, 0, bytes(8), 0, FEE, CID), FEE, 1)
+
+
+def test_with_a_partial_confiscation_a_barred_identity_would_keep_its_remaining_shares():
+    """Not the case of the mainnet (the whole deposit is confiscated), written down so that
+    a network with a smaller slash_bps knows it: the deposit left counts, as for anyone."""
+    from dataclasses import replace
+    params = replace(P, slash_bps=5_000)
+    st = State(params)
+    st.activations = {DEPOSIT_SHARES: 0}
+    keys = [KeyPair.generate() for _ in range(2)]
+    for kp, deposit in zip(keys, (2 * D, 4 * D)):
+        st.mut(kp.address).stake = deposit
+        st.total_supply += deposit
+    st.tickets, st.ticket_pool = tuple(kp.address for kp in keys), 600 * UNIT
+    st.total_supply += 600 * UNIT
+    st.slash(keys[1].address)
+    before = [st.get(kp.address).balance for kp in keys]
+    st._close_epoch(SEED, EB + 1)
+    # 4 deposits, half confiscated: 2 left, as many shares as the identity never barred
+    assert st.get(keys[1].address).stake == 2 * D and st.get(keys[1].address).jailed
+    assert [st.get(kp.address).balance - b for kp, b in zip(keys, before)] == [300 * UNIT, 300 * UNIT]

@@ -11,8 +11,9 @@
 #
 # (cree au premier lancement, a remplir). L'ordinateur doit pouvoir s'y connecter par
 # cle SSH, sans mot de passe tape. Le meme commit est installe partout. Chaque serveur
-# doit avoir fini et suivre la chaine avant que le suivant commence ; au premier echec,
-# tout s'arrete : les serveurs suivants ne sont pas touches.
+# doit avoir fini, suivre la chaine et voter de nouveau avant que le suivant commence (voir
+# mise-a-jour.sh : quorum avant l'arret, version chargee, reference, votes recents) ; au
+# premier echec ou arret, tout s'arrete : les serveurs suivants ne sont pas touches.
 # Auteur : Aziz Mernissi
 set -euo pipefail
 

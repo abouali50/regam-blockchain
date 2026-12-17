@@ -844,6 +844,23 @@ async function mineOnce(box) {
   } catch (e) { say(box, e.message, false); return false; }
   finally { mining = false; }
 }
+// What the node says of the pool's sharing (/status), in words.
+function shareText(s) {
+  if (s.deposit_shares) {
+    return 'Le pool de l’heure est partagé selon le dépôt : une part par tranche de ' +
+      keep('1 000 RGC') + ' encore en dépôt quand l’heure est payée. Plusieurs portefeuilles ne rapportent ' +
+      'rien de plus qu’un seul avec le même dépôt.';
+  }
+  let t = 'Le pool de l’heure est partagé à parts égales entre tous les tickets.';
+  if (s.deposit_shares_from && s.epoch_blocks) {
+    // the pool paid at that block is the one of the epoch that ends just before it
+    const paid = Math.floor((s.deposit_shares_from - 1) / s.epoch_blocks) - 1;
+    t += ' À partir du bloc ' + keep(String(s.deposit_shares_from)) + ', il sera partagé selon le dépôt (une part ' +
+      'par tranche de ' + keep('1 000 RGC') + ' encore en dépôt) : le pool de l’époque ' + keep(String(paid)) +
+      ', payé à ce bloc, sera le premier partagé ainsi.';
+  }
+  return t;
+}
 function mineView() {
   const box = mineBox, state = el('p', {class: 'muted'}, '…');
   const go = el('button', {on: {click: async () => { go.disabled = true; await mineOnce(box); go.disabled = false; show(); }}},
@@ -861,13 +878,20 @@ function mineView() {
   auto.addEventListener('change', () => { setAuto(auto.checked); });
   show();
   // How the pool is shared: one equal share per ticket, or, where the network says so
-  // (rule DEPOSIT_SHARES, /status), one share per deposit still locked when the hour is paid.
-  const share = el('span', {}, 'Le pool de l’heure est partagé à parts égales entre tous les tickets.');
-  api('/status').then(s => {
-    if (s.deposit_shares) write(share, 'Le pool de l’heure est partagé selon le dépôt : une part par tranche de ' +
-      keep('1 000 RGC') + ' encore en dépôt quand l’heure est payée. Plusieurs portefeuilles ne rapportent ' +
-      'rien de plus qu’un seul avec le même dépôt.');
-  }, () => {});
+  // (rule DEPOSIT_SHARES, /status), one share per deposit still locked when the hour is
+  // paid. Read again every minute while this view is open, so that a page left open
+  // across the switch says the rule in force; nothing is claimed while the network is
+  // silent (review of 17 December 2026, point 6).
+  const share = el('span', {}, 'Partage du pool : lecture du réseau…');
+  const rule = async () => {
+    try { write(share, shareText(await api('/status'))); }
+    catch (e) { write(share, 'Partage du pool : réseau injoignable, la règle s’affichera dès qu’il répondra.'); }
+  };
+  rule();
+  const every = setInterval(() => {
+    if (!share.isConnected) { clearInterval(every); return; }     // the view was left
+    rule(); show();
+  }, 60000);
   return el('div', {}, el('h2', {}, 'Miner'),
     el('p', {class: 'muted'}, 'Un ticket par heure et par identité : le puzzle prend quelques secondes à une minute, ' +
        'sur un téléphone comme sur un ordinateur. Il faut un dépôt de ' + keep('1 000 RGC') + ' (onglet « Dépôt »). ',

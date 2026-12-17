@@ -68,11 +68,47 @@ dépôt, ils gagnent la même chose.
 - **Elle n'interdit pas plusieurs portefeuilles.** Rien ne peut l'interdire sur une chaîne
   ouverte. Elle les rend inutiles.
 - **Celui qui dépose plus gagne plus**, comme sur les chaînes à preuve d'enjeu. Le livre
-  blanc promet « une part égale du pool pour chaque ticket » (chapitre 4) : cette phrase
-  est à corriger le jour où un bloc est choisi pour le mainnet.
+  blanc le dit (chapitre 4) depuis le choix du bloc du mainnet.
 - Les deux autres voies ont été écartées le 15 décembre 2026. Une liste de personnes
   vérifiées interdirait vraiment, mais il faudrait une autorité qui tienne la liste. Un
   dépôt minimum plus élevé freinerait sans rien interdire.
+
+## Ce que cela change pour les validateurs
+
+Les validateurs minent eux aussi un ticket par époque, avec leur dépôt de validateur. Sur
+le mainnet, en décembre 2026, chacun des cinq a 10 000 RGC en dépôt : selon le dépôt, chacun
+compte pour 10 parts. Avec les huit autres tickets d'une heure ordinaire, à 1 000 RGC
+chacun (un exemple, les dépôts réels varient) :
+
+| | Parts égales (avant le bloc 682 201) | Selon le dépôt (à partir du bloc) |
+| --- | --- | --- |
+| Les cinq validateurs, du pool des mineurs | 5 parts sur 13 : 38,46 % | 50 parts sur 58 : 86,21 % |
+| Les huit autres mineurs, du pool des mineurs | 8 parts sur 13 : 61,54 % | 8 parts sur 58 : 13,79 % |
+| Un mineur à 1 000 RGC, par heure (pool d'environ 8 560 RGC) | environ 660 RGC | environ 150 RGC |
+
+La moitié de la récompense de chaque bloc va déjà à son proposeur, un validateur. Dans cet
+exemple, les cinq validateurs reçoivent donc ensemble environ 93 % de l'émission des blocs
+(hors frais), contre environ 69 % avec les parts égales.
+
+**Conséquence connue et acceptée** par Aziz Mernissi le 16 décembre 2026, au moment de
+choisir le bloc, puis confirmée par la relecture indépendante du 17 décembre : la règle
+reste telle quelle. Elle change si les dépôts changent : un mineur qui dépose plus reçoit
+plus, un validateur qui retire une partie de son dépôt reçoit moins.
+
+## Les comptes sanctionnés
+
+Un double vote prouvé confisque le dépôt (`slash_bps` vaut 10 000 : tout le dépôt, bloqué
+ou en cours de retrait, est détruit) et marque l'identité (`jailed`) :
+
+- **elle ne peut plus miner** : la chaîne refuse son ticket, même si elle dépose de nouveau ;
+- **un ticket envoyé avant la sanction**, dans la même époque, reste enregistré. Selon le
+  dépôt, il ne reçoit rien : il n'a plus de dépôt derrière lui. Avec les parts égales
+  (avant le bloc 682 201), il recevait une part comme les autres ;
+- sur un réseau qui ne confisquerait qu'une partie du dépôt (un `slash_bps` plus petit),
+  le dépôt restant compterait, comme pour tout le monde. Ce n'est pas le cas du mainnet.
+
+Aucune règle n'a été changée sur ce point (relecture du 17 décembre, point 5) ; ces
+comportements sont écrits et vérifiés par `tests/test_parts_depot.py`.
 
 ## Sur le mainnet
 
@@ -100,9 +136,16 @@ Avant le bloc, dans cet ordre :
    bloc : un validateur resté en 0.9.3 paierait le pool par ticket et quitterait la
    chaîne à ce bloc.
 
-Les mineurs n'ont rien à télécharger : le ticket ne change pas. La page du portefeuille
-lit la règle dans `/status` et dit d'elle-même, à partir du bloc, que le pool est partagé
-selon le dépôt.
+Les mineurs n'ont rien à télécharger : le ticket ne change pas.
+
+**Ce que disent le nœud et la page du portefeuille.** `/status` répond pour le **bloc
+suivant** : `deposit_shares` vaut `false` jusqu'à la hauteur 682 199, `true` à partir de la
+hauteur 682 200 (le bloc suivant, 682 201, applique la règle). Tant que la règle n'est pas
+en vigueur, `deposit_shares_from` donne le bloc où elle le sera (682 201) ; ensuite,
+`null`. La vue « Miner » du portefeuille relit `/status` chaque minute tant qu'elle est
+ouverte : avant le bloc, elle annonce que le pool de l'époque 378, payé à ce bloc, sera le
+premier partagé selon le dépôt ; après, elle dit la règle en vigueur ; si le réseau ne
+répond pas, elle ne dit aucune règle.
 
 ## Sur un réseau d'essai
 
@@ -116,7 +159,13 @@ en gardant sa chaîne : ses anciens blocs ont été payés à parts égales. Il 
 - `tests/test_parts_depot.py` : la division, tranche par tranche ; cinq adresses d'un
   dépôt gagnent ce que gagne une adresse de cinq dépôts ; aucun plafond ; un dépôt en
   cours de retrait ne compte pas ; la bascule à une hauteur sur un réseau en marche ; un
-  réseau listé sans la règle (le mainnet d'aujourd'hui) garde ses parts égales.
+  réseau listé sans la règle garde ses parts égales ; le bloc du mainnet ; ce que dit
+  `/status` autour de la hauteur ; les comptes sanctionnés.
+- `tests/test_concordance_regles.py` : la table du mainnet de `regam/upgrades.py` et celle
+  de `rust/regam-core/src/rules.rs` disent la même chose (règles, hauteurs, numéro du
+  réseau, frais de création), lue directement dans le fichier Rust.
+- `tests/test_portefeuille.py` : une vue « Miner » ouverte avant la bascule, puis après,
+  puis sans réseau, dans un vrai navigateur.
 - Le code Rust (`rust/regam-core/src/exec.rs`) applique la même règle. Les chaînes d'essai
   écrites par Python (`rust/vecteurs_regles.py`) sont rejouées par Rust, bloc par bloc,
   avec la même racine d'état : une chaîne sous la règle depuis le premier bloc, une chaîne
