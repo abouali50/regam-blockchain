@@ -443,7 +443,10 @@ def fleet(world, servers, target, ssh_ok=None, lines=None, expected=None, **extr
     stub.chmod(0o755)
     env = {**world.env, "REGAM_SERVEURS": str(listing), "REGAM_SSH": str(stub),
            "REGAM_VALIDATEURS_ATTENDUS": str(expected or len(servers)), **extra}
-    env.pop("REGAM_REFERENCE")                      # the lot gives its own: « lot »
+    # The lot gives its own reference mode (« lot »). An older revision of the lot gives
+    # none: its servers would then use their default, the public gateway of the mainnet.
+    # Never reached from the tests: a local address that answers nothing.
+    env["REGAM_REFERENCE"] = "http://127.0.0.1:9"
     r = subprocess.run(["bash", str(SCRIPTS / "mise-a-jour-tous.sh")] + ([target] if target else []),
                        cwd=world.tmp, env=env, capture_output=True, text=True, timeout=900)
     record("mise-a-jour-tous.sh", r.returncode, r.stdout + r.stderr)
