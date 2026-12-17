@@ -20,15 +20,18 @@
 # 2. L'inventaire, en lecture seule, AVANT toute mise a jour : sur chaque serveur, le
 #    script de ce commit est extrait, verifie (non vide, meme empreinte git que dans le
 #    commit, syntaxe), puis lu en mode --identite. Il faut autant d'identites DISTINCTES
-#    que de serveurs (deux noms pour une meme machine donnent la meme identite), toutes
-#    au comite, toutes sur la genese attendue.
+#    que de serveurs (deux noms pour une meme machine donnent la meme identite), TOUTES
+#    avec un siege actif au comite (une identite mise a l'ecart, absente du comite, ou
+#    dont le processus ne valide pas arrete tout), toutes sur la genese attendue.
 # 3. Puis, serveur apres serveur : git fetch ; le commit existe ; le script est extrait et
 #    verifie ; il est lance (REGAM_LOT=1 : sans contournement possible) ; il doit finir
 #    par UNE seule ligne « RESULTAT : REUSSI » ou « RESULTAT : DEJA A JOUR », la derniere,
 #    ET le code 0, et son journal doit etre ecrit sans erreur ; le code en place doit etre
-#    ce commit ; enfin la chaine de ce serveur est comparee a celle d'un AUTRE serveur
-#    (meme genese, au plus 30 blocs d'ecart, un bloc commun : meme empreinte, meme racine
-#    d'etat).
+#    ce commit ; l'inventaire est refait sur TOUS les serveurs (memes identites, toutes
+#    au comite et actives) ; enfin la chaine de ce serveur est comparee a celle d'un
+#    AUTRE serveur (meme genese, au plus 30 blocs d'ecart, un bloc commun : meme
+#    empreinte, meme racine d'etat). Chaque lecture par SSH est verifiee (code de sortie
+#    de la commande distante) avant que ses valeurs servent.
 # Au premier ecart, tout s'arrete : les serveurs suivants ne sont pas touches, et le
 # succes general n'est jamais annonce. Un seul lot a la fois sur cet ordinateur (verrou
 # ~/.regam/lot.verrou), une seule mise a jour a la fois sur chaque serveur.
@@ -118,7 +121,8 @@ preparer_distant() {   # git fetch, puis le commit existe
     || arret "la version $COMMIT est indisponible sur ce serveur (git cat-file) ; rien n'a ete change"
 }
 # Lecture seule de l'API du validateur d'un serveur : « hauteur genese » ou, avec un
-# numero de bloc, « empreinte racine ». Code 1 si une valeur manque.
+# numero de bloc, « empreinte racine ». Code 1 si une valeur manque ; le code de SSH
+# (255 : connexion) sinon.
 api_distant() {
   $SSH "$1" "python3 - \${REGAM_RPC_PORT:-26601} ${2:-}" <<'PY'
 import json, sys, urllib.request
@@ -136,12 +140,25 @@ if not all(isinstance(v, (str, int)) and not isinstance(v, bool) and str(v) for 
 print(*values)
 PY
 }
+# Les deux valeurs que donne api_distant ($1 destination, $2 bloc ou rien, $3 nom),
+# dans LU1 et LU2. Le code de la commande distante est verifie AVANT que ses valeurs
+# servent : une ligne complete suivie d'un echec (connexion coupee : 255) n'est pas lue.
+lire_distant() {
+  local out c
+  set +e
+  out="$(api_distant "$1" "${2:-}" < /dev/null)"; c=$?
+  set -e
+  [ "$c" = 0 ] || arret "lecture de l'API du validateur de $3 impossible (code $c${2:+, bloc $2}) : rien n'est compare"
+  LU1=""; LU2=""
+  read -r LU1 LU2 RESTE <<< "$out" || true
+  [ -n "$LU1" ] && [ -n "$LU2" ] && [ -z "${RESTE:-}" ] || arret "reponse inattendue de l'API du validateur de $3 (« $out »)"
+}
 # La chaine du serveur $1 est-elle celle du serveur $2 ?
 comparer_serveurs() {
   local a="$1" b="$2" ha ga hb gb essai commun xa ra xb rb
   for essai in 1 2 3; do
-    read -r ha ga < <(api_distant "$a") || arret "API du validateur illisible sur ${NOMS[$K]}"
-    read -r hb gb < <(api_distant "$b") || arret "API du validateur illisible sur ${NOMS[$J]} (serveur de comparaison)"
+    lire_distant "$a" "" "${NOMS[$K]}"; ha="$LU1"; ga="$LU2"
+    lire_distant "$b" "" "${NOMS[$J]} (serveur de comparaison)"; hb="$LU1"; gb="$LU2"
     [[ "$ha" =~ ^[0-9]+$ && "$hb" =~ ^[0-9]+$ ]] || arret "hauteur illisible (${ha:-?}, ${hb:-?})"
     [ "$ga" = "$GENESE" ] && [ "$gb" = "$GENESE" ] || arret "genese inattendue (${ga:0:16}..., ${gb:0:16}...)"
     [ $(( ha > hb ? ha - hb : hb - ha )) -le 30 ] && break
@@ -150,8 +167,8 @@ comparer_serveurs() {
   done
   commun=$(( (ha < hb ? ha : hb) - 2 ))
   [ "$commun" -ge 1 ] || arret "pas encore de bloc commun"
-  read -r xa ra < <(api_distant "$a" "$commun") || arret "bloc $commun illisible sur ${NOMS[$K]}"
-  read -r xb rb < <(api_distant "$b" "$commun") || arret "bloc $commun illisible sur ${NOMS[$J]}"
+  lire_distant "$a" "$commun" "${NOMS[$K]}"; xa="$LU1"; ra="$LU2"
+  lire_distant "$b" "$commun" "${NOMS[$J]}"; xb="$LU1"; rb="$LU2"
   if [ "$xa" != "$xb" ] || [ "$ra" != "$rb" ]; then
     arret "la chaine de ${NOMS[$K]} n'est pas celle de ${NOMS[$J]} au bloc $commun (empreinte ${xa:0:16}... / ${xb:0:16}..., racine ${ra:0:16}... / ${rb:0:16}...)"
   fi
@@ -159,32 +176,43 @@ comparer_serveurs() {
 }
 
 # --- 2. l'inventaire, en lecture seule ---
-echo "=================== Inventaire (lecture seule, rien n'est change)"
-ADRESSES=()
-for K in "${!NOMS[@]}"; do
-  NOM="${NOMS[$K]}"
-  preparer_distant "${CIBLES[$K]}"
-  set +e
-  SORTIE="$($SSH "${CIBLES[$K]}" "$(lancer_distant --identite)" < /dev/null 2>&1)"
-  CODE_RETOUR=$?
-  set -e
-  [ "$CODE_RETOUR" != 93 ] || arret "le script de la version $COMMIT n'a pas pu etre extrait ou verifie sur ce serveur"
-  LIGNE_ID="$(grep '^IDENTITE ' <<< "$SORTIE" | tail -n 1 || true)"
-  if [ "$CODE_RETOUR" != 0 ] || [[ "$LIGNE_ID" != "IDENTITE adresse="* ]]; then
-    echo "$SORTIE" | tail -n 8
-    arret "identite de ce validateur non etablie (code $CODE_RETOUR)"
-  fi
-  ADRESSE="$(sed -n 's/^IDENTITE adresse=\([^ ]*\) .*/\1/p' <<< "$LIGNE_ID")"
-  SIEGE="$(sed -n 's/.* siege=\([^ ]*\) .*/\1/p' <<< "$LIGNE_ID")"
-  [ -n "$ADRESSE" ] || arret "ligne d'identite mal formee : $LIGNE_ID"
-  for J in "${!ADRESSES[@]}"; do
-    [ "${ADRESSES[$J]}" != "$ADRESSE" ] \
-      || arret "meme identite que ${NOMS[$J]} (${ADRESSE:0:14}...) : deux lignes de la liste designent la meme machine"
+# Sur chaque serveur, l'identite de son validateur : un siege actif au comite (le mode
+# --identite ne rend 0 que dans ce cas), la genese attendue ; toutes distinctes ; apres
+# le premier inventaire, les memes identites qu'au premier.
+ADRESSES=(); INVENTAIRE_FAIT=0
+inventaire() {
+  local k j sortie code ligne adresse siege vues=()
+  for k in "${!NOMS[@]}"; do
+    NOM="${NOMS[$k]}"
+    preparer_distant "${CIBLES[$k]}"
+    set +e
+    sortie="$($SSH "${CIBLES[$k]}" "$(lancer_distant --identite)" < /dev/null 2>&1)"; code=$?
+    set -e
+    [ "$code" != 93 ] || arret "le script de la version $COMMIT n'a pas pu etre extrait ou verifie sur ce serveur"
+    ligne="$(grep '^IDENTITE ' <<< "$sortie" | tail -n 1 || true)"
+    adresse="$(sed -n 's/^IDENTITE adresse=\([^ ]*\) .*/\1/p' <<< "$ligne")"
+    siege="$(sed -n 's/.* siege=\([^ ]*\) .*/\1/p' <<< "$ligne")"
+    if [ "$code" != 0 ] || [ -z "$adresse" ] || [ "$siege" != comite ]; then
+      echo "$sortie" | tail -n 8
+      arret "pas de siege actif au comite pour ce validateur, ou identite non etablie (siege ${siege:-?}, code $code) : les $TOTAL validateurs doivent avoir un siege et voter"
+    fi
+    j=0
+    while [ "$j" -lt "$k" ]; do
+      [ "${vues[$j]}" != "$adresse" ] \
+        || arret "meme identite que ${NOMS[$j]} (${adresse:0:14}...) : deux lignes de la liste designent la meme machine"
+      j=$((j + 1))
+    done
+    vues[$k]="$adresse"
+    if [ "$INVENTAIRE_FAIT" = 1 ] && [ "${ADRESSES[$k]}" != "$adresse" ]; then
+      arret "l'identite de ce validateur a change depuis le premier inventaire (${ADRESSES[$k]:0:14}..., maintenant ${adresse:0:14}...)"
+    fi
+    echo "  $NOM : ${adresse:0:14}...  siege $siege"
   done
-  ADRESSES+=("$ADRESSE")
-  echo "  $NOM : ${ADRESSE:0:14}...  siege $SIEGE"
-done
-echo "  $TOTAL identites distinctes, toutes connues du comite, toutes sur la genese attendue"
+  ADRESSES=("${vues[@]}"); INVENTAIRE_FAIT=1
+  echo "  $TOTAL identites distinctes, toutes avec un siege actif au comite, toutes sur la genese attendue"
+}
+echo "=================== Inventaire (lecture seule, rien n'est change)"
+inventaire
 echo
 
 # --- 3. les mises a jour, un serveur apres l'autre ---
@@ -216,13 +244,9 @@ for K in "${!NOMS[@]}"; do
   EN_PLACE="$($SSH "$CIBLE" "$PREFIXE && \$S git rev-parse HEAD" < /dev/null)" \
     || arret "impossible de lire la version en place apres la mise a jour"
   [ "$EN_PLACE" = "$COMMIT" ] || arret "le code en place est $EN_PLACE, pas $COMMIT"
-  echo "-- etape 4/5 : la meme identite qu'a l'inventaire"
-  set +e
-  SORTIE="$($SSH "$CIBLE" "$(lancer_distant --identite)" < /dev/null 2>&1)"; CODE_RETOUR=$?
-  set -e
-  LIGNE_ID="$(grep '^IDENTITE ' <<< "$SORTIE" | tail -n 1 || true)"
-  [ "$CODE_RETOUR" = 0 ] && [[ "$LIGNE_ID" == "IDENTITE adresse=${ADRESSES[$K]} "* ]] \
-    || arret "identite differente ou illisible apres la mise a jour ($LIGNE_ID)"
+  echo "-- etape 4/5 : l'inventaire de nouveau, sur tous les serveurs (memes identites, toutes au comite et actives)"
+  inventaire
+  NOM="${NOMS[$K]}"
   echo "-- etape 5/5 : la chaine comparee avec un autre serveur"
   comparer_serveurs "$CIBLE" "${CIBLES[$J]}"
   echo "$NOM : $DERNIERE ; code en place $COMMIT"

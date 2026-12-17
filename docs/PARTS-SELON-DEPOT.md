@@ -156,7 +156,7 @@ La branche principale porte aussi la preuve post-quantique de l'identité des n�
 (0.9.4, 0.9.5), qui n'est pas qualifiée pour le mainnet. La 0.9.3.1 est donc la 0.9.3,
 plus cette règle (déjà dans le code, fusionnée le 15 décembre) et son bloc, et rien
 d'autre : partie du commit `997a32de`, la dernière version sans la preuve post-quantique.
-Le candidat en relecture est sur la branche `mainnet/0.9.3.1-r3` (troisième révision, le
+Le candidat en relecture est sur la branche `mainnet/0.9.3.1-r4` (quatrième révision, le
 17 décembre : scripts de mise à jour corrigés ; les règles et le bloc n'ont pas changé
 depuis la branche `mainnet/0.9.3.1`). La branche principale porte le même bloc : une version
 qui en sortira plus tard suivra la même chaîne.

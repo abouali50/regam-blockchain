@@ -1,20 +1,32 @@
 """The quorum check of deploy/mise-a-jour.sh on the real consensus code. Author: Aziz Mernissi.
 
 Five validators of 10 votes run in memory (regam LocalNetwork): they really propose, vote
-and finalize; the validator API is the real one (RpcServer); the check is the very Python
-code of the script, taken from it as it is. Only the HTTP transport and the waiting are
-replaced: each wait of the script lets the network produce one more block.
+and finalize; the validator API is the real one (RpcServer); its base is a real SQLite file
+holding, byte for byte, the blocks the validator accepted (copied from its store after each
+block, in the table of regam/storage.py); the check is the very Python code of the script,
+taken from it as it is. Only the HTTP transport and the waiting are replaced: each wait of
+the script lets the network produce one more block (or several at once, see `burst`).
 
-The second independent review of R2 (17 December 2026, « quorum_local.py ») showed this
-case: a peer stops voting at block 12; the check just before the stop looks at blocks 8 to
-12, where that peer signed 4 times of 5, and counted it as voting: 40 votes without the
-validator to update, so « go ». In fact, from block 12 on, only 30 votes remain without it
-(quorum 34): stopping it, the network produces no block. The check of this revision sees
-the last block, observes again, and refuses.
+Second review of R2 (17 December 2026, « quorum_local.py »): a peer stops voting at block
+12; a check that looks at blocks 8 to 12 sees it in 4 of 5 and counts it as voting.
+
+Third review, of R3 (17 December 2026, R4-01): the chain is at block 14 when the check
+reads; R3 examined blocks 8 to 12, all with 40 votes without the validator to update, and
+said « go », while block 13, already verifiable (block 14 carries its votes), has only 30:
+stopping the validator, the network produces no block. Several blocks can come between two
+readings. The check of this revision reads every block up to the last one whose votes are
+known, and reads again while new ones become readable.
+
+R4-05: a node of version 0.9.3 gives no counted_signers; its `signers` are the stored
+certificate plus the votes the next block carries, and a stored certificate may hold a vote
+its check left out. R3 then read `signers`. The check of this revision reads the votes the
+next block carries in the validator's base, whatever its version.
 """
+import dataclasses
 import io
 import json
 import os
+import sqlite3
 import sys
 import time
 import urllib.request
@@ -26,32 +38,77 @@ from urllib.parse import urlparse
 import pytest
 
 from regam import LocalNetwork, NoQuorum, Params, format_address
+from regam.block import Commit
 from regam.consensus import quorum
 from regam.rpc import RpcServer
 
+ROOT = Path(__file__).resolve().parent.parent
 # REGAM_SCRIPT_MAJ: another copy of the script, to show what an older revision did.
-SCRIPT = Path(os.environ.get("REGAM_SCRIPT_MAJ") or
-              Path(__file__).resolve().parent.parent / "deploy" / "mise-a-jour.sh")
+SCRIPT = Path(os.environ.get("REGAM_SCRIPT_MAJ") or ROOT / "deploy" / "mise-a-jour.sh")
 
 
 def control_source():
-    text = SCRIPT.read_text()
-    return text.split("controle() {", 1)[1].split("\n", 1)[1].split("\nPY\n}", 1)[0]
+    body = SCRIPT.read_text().split("controle() {", 1)[1]
+    return body.split("<<'PY'\n", 1)[1].split("\nPY\n}", 1)[0]
 
 
 class Bench:
-    def __init__(self, silent_from=None):
+    def __init__(self, tmp_path, silent_from=None, old_api=False, forged=False):
         params = Params()
         self.net, _, _ = LocalNetwork.create([10 * params.min_deposit] * 5, {}, params)
         self.target, self.silent = self.net.nodes[0], self.net.nodes[1]
         self.me = format_address(self.target.address)
         self.silent_from = silent_from
+        self.old_api = old_api            # answers as a 0.9.3 node: no counted_signers
+        self.forged = forged              # each stored certificate holds a vote « of » the silent peer
+        self.burst = {}                   # block read -> blocks produced right then (once)
+        self.per_tick = {}                # height -> blocks produced by the wait that reaches it
         service = SimpleNamespace(node=self.target, p2p=SimpleNamespace(peer_count=lambda: 4, book={}))
         self.rpc = RpcServer(service, "127.0.0.1", 0)
+        self.base = tmp_path / "chain.db"
+        self.decision = tmp_path / "decision"
+        db = sqlite3.connect(self.base)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE blocks (height INTEGER PRIMARY KEY, block BLOB NOT NULL, commit_cert BLOB NOT NULL)")
+        db.commit()
+        db.close()
+        self.copied = 0
+
+    def step(self, n=1):
+        for _ in range(n):
+            height = self.target.chain.height + 1
+            away = [self.silent] if self.silent_from is not None and height >= self.silent_from else []
+            self.net.step(offline=away, max_rounds=32)
+            self.copy()
+
+    def copy(self):
+        """The base of the validator: its accepted blocks, as its store holds them."""
+        store = self.target.chain.store
+        rows = []
+        for h in range(self.copied + 1, self.target.chain.height + 1):
+            raw_block, raw_commit = store.get(h)
+            if self.forged:
+                commit = Commit.decode(raw_commit)
+                fake = dataclasses.replace(commit.votes[0], validator=self.silent.address)
+                raw_commit = Commit(commit.height, commit.round, commit.block_hash, commit.votes + (fake,)).encode()
+                store._blocks[h - 1] = (raw_block, raw_commit)
+            rows.append((h, raw_block, raw_commit))
+        db = sqlite3.connect(self.base)
+        with db:
+            db.executemany("INSERT INTO blocks VALUES (?, ?, ?)", rows)
+        db.close()
+        self.copied = self.target.chain.height
 
     def route(self, path):
         status, data = self.rpc._route("GET", path, b"")
         assert status == 200, (path, status)
+        if path.startswith("/block/"):
+            h = int(path.rsplit("/", 1)[1])
+            if h in self.burst:
+                self.step(self.burst.pop(h))
+            if self.old_api:
+                data = dict(data)
+                data.pop("counted_signers", None)
         return data
 
     def urlopen(self, url, timeout=None):
@@ -59,14 +116,17 @@ class Bench:
         return io.BytesIO(json.dumps(self.route(urlparse(url).path)).encode())
 
     def tick(self, _seconds):
-        height = self.target.chain.height + 1
-        away = [self.silent] if self.silent_from is not None and height >= self.silent_from else []
-        self.net.step(offline=away, max_rounds=32)
+        self.step(self.per_tick.pop(self.target.chain.height + 1, 1))
 
     def check(self, label):
         source = control_source()
-        old = "def quorum_check(me, wait, label, observed=5)" in source        # R2 and before
-        argv = ["-", "26601", "quorum", self.me, "90", label] + ([] if old else ["arret-comite"])
+        if "def counted(" in source:                                   # this revision
+            argv = ["-", "26601", str(self.base), str(ROOT), "30", "quorum", self.me, "90", label,
+                    "arret-comite", str(self.decision)]
+        elif "def quorum_check(me, wait, label, observed=5)" in source:  # R2 and before
+            argv = ["-", "26601", "quorum", self.me, "90", label]
+        else:                                                          # R3
+            argv = ["-", "26601", "quorum", self.me, "90", label, "arret-comite"]
         out = io.StringIO()
         with patch.object(urllib.request, "urlopen", self.urlopen), patch.object(time, "sleep", self.tick), \
                 patch.object(sys, "argv", argv), patch.object(sys, "stdout", out):
@@ -78,38 +138,88 @@ class Bench:
 
     def weights_without_target(self, first, last):
         seats = {v["address"]: v["votes"] for v in self.route("/validators")["validators"]}
-        return [sum(seats[a] for a in self.route(f"/block/{h}")["counted_signers"] if a != self.me)
-                for h in range(first, last + 1)], quorum(sum(seats.values()))
+        return [sum(seats[a] for a in self.rpc._route("GET", f"/block/{h}", b"")[1]["counted_signers"]
+                    if a != self.me) for h in range(first, last + 1)], quorum(sum(seats.values()))
+
+    def stopping_the_target_stops_the_chain(self):
+        with pytest.raises(NoQuorum):
+            self.net.step(offline=[self.silent, self.target], max_rounds=8)
+        return True
 
 
-def test_a_peer_that_stops_at_the_last_block_of_the_window_is_seen_and_the_stop_refused():
-    bench = Bench(silent_from=12)
-    bench.net.step()
+def test_r4_01_the_block_before_the_tip_is_examined_even_after_a_jump_of_two_blocks(tmp_path):
+    """The reviewer's case (R4-01): blocks 8 to 13, without the target, [40, 40, 40, 40,
+    40, 30]; the tip is 14 when the check reads (the wait that reaches block 13 lets two
+    blocks come). R3 looked at 8 to 12 and said « go »."""
+    bench = Bench(tmp_path, silent_from=13)
+    bench.step()
     code, out = bench.check("premier controle")
     assert code == 0, out
-    assert bench.target.chain.height == 7                    # blocks 2 to 6, and 7 for their votes
+    assert bench.target.chain.height == 7                           # blocks 2 to 6, and 7 for their votes
+    bench.per_tick[13] = 2                                          # 12 -> 14 in one wait
     code, out = bench.check("controle juste avant l'arret")
-    # the window 8 to 12 shows the peer in 4 blocks of 5, but not in the last one
-    assert "nouveaux blocs 8 a 12" in out, out
-    assert code == 1, out                                     # observed again: refused
-    assert "[40, 40, 40, 40, 30]" in out
-    assert "le dernier bloc examine (12) n'a que 30 voix sans celui-ci" in out
-    weights, need = bench.weights_without_target(12, bench.target.chain.height - 1)
+    assert code == 1, out                                           # refused
+    assert "blocs 8 a 13" in out and "pointe 14" in out, out
+    assert "[40, 40, 40, 40, 40, 30]" in out
+    weights, need = bench.weights_without_target(13, bench.target.chain.height - 1)
     assert need == 34 and set(weights) == {30}
-    # what the refusal spares: without the peer and the target, no block is final
+    assert bench.stopping_the_target_stops_the_chain()              # what the refusal spares
     height = bench.target.chain.height
-    with pytest.raises(NoQuorum):
-        bench.net.step(offline=[bench.silent, bench.target], max_rounds=8)
-    bench.net.step(offline=[bench.silent], max_rounds=32)    # the target is back: the chain goes on
+    bench.net.step(offline=[bench.silent], max_rounds=32)           # the target is back: the chain goes on
     assert bench.target.chain.height == height + 1
 
 
-def test_with_the_five_voting_the_check_says_go():
-    bench = Bench()
-    bench.net.step()
+def test_r4_01_blocks_that_come_while_the_votes_are_read_are_read_too(tmp_path):
+    """Two blocks come while the check reads block 12 (between two readings of the tip):
+    the newest one has only 30 votes without the target. Read again, refused."""
+    bench = Bench(tmp_path, silent_from=14)
+    bench.step()
+    code, out = bench.check("premier controle")
+    assert code == 0, out
+    bench.burst[12] = 2                                             # tip 13 -> 15 during the reading
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 1, out
+    assert "blocs 8 a 14" in out and "pointe 15" in out, out
+    assert bench.stopping_the_target_stops_the_chain()
+
+
+def test_r4_05_a_vote_kept_in_the_certificates_of_an_old_node_is_never_counted(tmp_path):
+    """A 0.9.3 node (no counted_signers): every stored certificate holds a vote « of » the
+    peer that has been silent from the start (its check left it out). R3 read `signers`:
+    40 votes without the target, « go ». In the base, the votes the next block carries:
+    30, refused."""
+    bench = Bench(tmp_path, silent_from=1, old_api=True, forged=True)
+    bench.step(3)
+    shown = bench.route(f"/block/{bench.target.chain.height - 1}")
+    assert format_address(bench.silent.address) in shown["signers"] and "counted_signers" not in shown
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 1, out
+    assert "au dernier bloc : 30 voix" in out
+    assert bench.stopping_the_target_stops_the_chain()
+
+
+def test_r2_a_peer_that_stops_at_the_last_block_of_the_window_is_seen_and_the_stop_refused(tmp_path):
+    bench = Bench(tmp_path, silent_from=12)
+    bench.step()
+    code, out = bench.check("premier controle")
+    assert code == 0, out
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 1, out
+    assert "au dernier bloc : 30 voix" in out
+    weights, need = bench.weights_without_target(12, bench.target.chain.height - 1)
+    assert need == 34 and set(weights) == {30}
+    assert bench.stopping_the_target_stops_the_chain()
+
+
+def test_with_the_five_voting_the_check_says_go_and_writes_its_decision(tmp_path):
+    bench = Bench(tmp_path)
+    bench.step()
     for label in ("premier controle", "controle juste avant l'arret"):
         code, out = bench.check(label)
         assert code == 0, out
+        assert "au dernier bloc : 40 voix" in out
+    tip, when = bench.decision.read_text().split()
+    assert int(tip) == bench.target.chain.height and abs(float(when) - time.time()) < 60
     # and stopping the target then is safe: the four others finalize without it
     height = bench.target.chain.height
     bench.net.step(offline=[bench.target], max_rounds=32)
@@ -117,8 +227,8 @@ def test_with_the_five_voting_the_check_says_go():
     assert bench.silent.chain.height == height + 1
 
 
-def test_a_peer_already_silent_before_the_check_is_never_counted():
-    bench = Bench(silent_from=1)
-    bench.net.step(offline=[bench.silent])
+def test_a_peer_already_silent_before_the_check_is_never_counted(tmp_path):
+    bench = Bench(tmp_path, silent_from=1)
+    bench.step()
     code, out = bench.check("controle juste avant l'arret")
-    assert code == 1 and "sans celui-ci : 30 voix" in out, out
+    assert code == 1 and "au dernier bloc : 30 voix" in out, out

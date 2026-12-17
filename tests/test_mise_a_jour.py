@@ -2,22 +2,30 @@
 
 A throw-away git "origin" holds three versions (a good one, a newer good one, a broken
 one); a clone plays the server's /opt/regam; tiny HTTP servers play the validator's local
-API (status, role, network identity, committee, who signed each block and which of those
-votes the chain counted), the public gateway's, and reference nodes; `systemctl`, the
-preparation and the restart command are stubs that record what they were asked. The
-restart command writes the version it "started", which the fake validator then announces,
-as a real restarted node would; restarting the gateway does the same for the gateway.
+API (status, role, network identity, committee, who signed each block), the public
+gateway's, and reference nodes; a real SQLite base (chain.db, the table of
+regam/storage.py) holds the blocks the fake validator "accepted", each carrying, in the
+real block encoding, the votes the chain counted for the block before it: the script
+reads its counted votes there, as on a server. `systemctl`, the preparation, the restart
+and the old version's own update command are stubs that record what they were asked. The
+restart command writes the version it "started", which the fake validator then
+announces, as a real restarted node would; restarting the gateway does the same for the
+gateway.
 
 The tests named test_d1_... to test_d7_... are the defects found by the independent
 review of 17 December 2026 (version 0.9.3.1, commit 493e8f4). The tests named test_r2_...
-are the counter-examples of the second review (R2, commit f8207d2, same day): each one
-failed with the scripts of f8207d2 and passes with the scripts of this revision. The same
-second review is run on five real validators in tests/test_mise_a_jour_reseau.py, and its
-quorum case on the real consensus in tests/test_mise_a_jour_quorum.py.
+are the counter-examples of the second review (R2, commit f8207d2, same day). The tests
+named test_r4_... are those of the third review (R3, commit 45582b2, same day): each one
+fails with the scripts of 45582b2 and passes with the scripts of this revision. The same
+reviews are run on five real validators, starting from the real version 0.9.3 (commit
+4448d0b), in tests/test_mise_a_jour_reseau.py, and the quorum cases on the real consensus
+in tests/test_mise_a_jour_quorum.py.
 """
+import hashlib
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
@@ -26,18 +34,85 @@ from pathlib import Path
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parent.parent / "deploy"
+from regam.block import PRECOMMIT, Block, Header, Vote
+from regam.crypto import ADDR_LEN, SIG_LEN, format_address, parse_address
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "deploy"
 GIT = ["git", "-c", "user.name=essai", "-c", "user.email=essai@example.org", "-c", "init.defaultBranch=main"]
 GENESIS = "ab" * 32
-ME = "RGme"
-COMMITTEE = {ME: 10, "RGb": 10, "RGc": 10, "RGd": 10, "RGe": 10}
-ADDRESS_OF = {"un": ME, "deux": "RGb", "trois": "RGc", "quatre": "RGd", "cinq": "RGe"}
+
+
+def address(i):
+    """A test address in the real format (no key behind it)."""
+    return format_address(bytes([i]) * ADDR_LEN)
+
+
+ME, B, C, D, E = (address(i) for i in range(1, 6))
+UNKNOWN = address(99)
+COMMITTEE = {ME: 10, B: 10, C: 10, D: 10, E: 10}
+ADDRESS_OF = {"un": ME, "deux": B, "trois": C, "quatre": D, "cinq": E}
+ZERO = bytes(32)
+
+
+def before(h):
+    """The hash of a block older than what the fake base holds."""
+    return hashlib.sha256(b"avant %d" % h).digest()
+
+
+class Store:
+    """The blocks the fake validator accepted, in a real SQLite base with the table of
+    regam/storage.py. Block h carries, encoded as a real block, the votes the chain
+    counted for block h-1 (for block h-1's hash, at height h-1): those the fake node says
+    signed then, never those only shown in a certificate (`uncounted`). Written as the
+    chain grows (from 60 blocks before the first one asked for); each block's hash is the
+    one the API gives."""
+
+    def __init__(self, path, node):
+        self.path, self.node = path, node
+        self.hashes = {}
+        self.top = 0
+        self.lock = threading.Lock()
+        db = sqlite3.connect(path)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE IF NOT EXISTS blocks (height INTEGER PRIMARY KEY, block BLOB NOT NULL, "
+                   "commit_cert BLOB NOT NULL)")
+        db.commit()
+        db.close()
+
+    def hash(self, h):
+        """The hash of block h; the base then holds every block up to the tip, as a node's."""
+        with self.lock:
+            self.sync(max(h, self.node.height()))
+            return self.hashes.get(h) or before(h)
+
+    def sync(self, upto):
+        if upto <= self.top:
+            return
+        first = self.top + 1 if upto - self.top <= 200 else upto - 60
+        rows = []
+        for h in range(first, upto + 1):
+            parent = self.hashes.get(h - 1) or before(h - 1)
+            votes = tuple(Vote(7, 0, h - 1, 0, PRECOMMIT, parent, parse_address(a), bytes(SIG_LEN))
+                          for a in sorted(self.node.counted_at(h - 1))) if h > 1 else ()
+            header = Header(7, 0, h, parent, ZERO, ZERO, ZERO, ZERO, ZERO, Block.votes_root(votes), ZERO,
+                            self.node.stamp(h), bytes(ADDR_LEN), 0, 0)
+            block = Block(header, (), votes=votes)
+            self.hashes[h] = block.hash
+            rows.append((h, block.encode(), b""))
+        db = sqlite3.connect(self.path, timeout=10)
+        with db:
+            db.executemany("INSERT OR REPLACE INTO blocks VALUES (?, ?, ?)", rows)
+        db.close()
+        self.top = upto
 
 
 class FakeNode:
     """Answers like a node's local API: /status (the height follows the clock at `rate`
     blocks a second, unless frozen), /peers (its own network identity), /validators,
-    /block/<h> with `signers` and `counted_signers`.
+    /block/<h> with `signers` and `counted_signers`. With `data`, it also holds the base
+    of the validator (`store`); the other fake nodes of the same network share it, for
+    the same block hashes.
 
     `state` is a folder where the stubs write what happened: the version started
     (`version_file`), how long the replay lasts (down_until), silent_<address> (that
@@ -45,7 +120,7 @@ class FakeNode:
     validator_down (the validator stops answering), local_bad_block (its blocks lose their
     state root), fail_status (the n-th next /status fails once)."""
 
-    def __init__(self, state, base=1000, root="r", rate=2.0, version_file="running_version"):
+    def __init__(self, state, base=1000, root="r", rate=2.0, version_file="running_version", data=None, store=None):
         self.frozen = False
         self.down = False
         self.base = base
@@ -56,11 +131,13 @@ class FakeNode:
         self.silent_from = {}            # member -> first height it does not sign
         self.excluded = {}               # address -> until epoch
         self.uncounted = set()           # shown in signers, never counted by the chain
-        self.counted = True              # False: an older node, without counted_signers
+        self.counted = True              # False: an older node (0.9.3), without counted_signers
         self.role_off = False            # the process says is_validator=false
+        self.peers_fail = set()          # the ports (by identity) whose /peers does not answer
         self.omit_status = set()         # fields left out of /status
         self.omit_block = set()          # fields left out of /block/<h>
         self.state, self.version_file, self.root = state, version_file, root
+        self.store = Store(data / "chain.db", self) if data is not None else store
         self.servers = {}
         self.port = self.port_for(ME)
 
@@ -72,6 +149,19 @@ class FakeNode:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.servers[address] = server
         return self.servers[address].server_address[1]
+
+    def excluded_now(self):
+        excluded = dict(self.excluded)
+        excluded.update({a: 999 for a in COMMITTEE if (self.state / f"excluded_{a}").exists()})
+        return excluded
+
+    def counted_at(self, h):
+        excluded = self.excluded_now()
+        return [a for a in COMMITTEE if a not in excluded and self.signs(a, h, self.state)]
+
+    def stamp(self, h):
+        """When block h was made, in ms: the clock of the fake chain."""
+        return int((self.start + (h - self.base) / self.rate) * 1000)
 
     def handler(self, self_address):
         node, state, version_file = self, self.state, self.version_file
@@ -94,8 +184,7 @@ class FakeNode:
                     countdown.write_text(str(n))
                 height = node.height()
                 running = state / version_file
-                excluded = dict(node.excluded)
-                excluded.update({a: 999 for a in COMMITTEE if (state / f"excluded_{a}").exists()})
+                excluded = node.excluded_now()
                 if self.path == "/status":
                     body = {"height": height, "genesis_hash": GENESIS, "validators": len(COMMITTEE),
                             "peers": 4, "tokens": False,
@@ -105,6 +194,9 @@ class FakeNode:
                     for field in node.omit_status:
                         body.pop(field, None)
                 elif self.path == "/peers":
+                    if self_address in node.peers_fail:
+                        self.send_error(503)
+                        return
                     body = {"node_id": node.node_id, "connected": []}
                 elif self.path == "/validators":
                     body = {"validators": [{"address": a, "votes": n} for a, n in COMMITTEE.items()
@@ -115,9 +207,9 @@ class FakeNode:
                     if h > height:
                         self.send_error(404)
                         return
-                    counted = [a for a in COMMITTEE if a not in excluded and node.signs(a, h, state)]
-                    body = {"height": h, "hash": f"b{h}", "state_root": f"{node.root}{h}",
-                            "signers": sorted(set(counted) | node.uncounted)}
+                    counted = node.counted_at(h)
+                    body = {"height": h, "hash": node.store.hash(h).hex() if node.store else f"b{h}",
+                            "state_root": f"{node.root}{h}", "signers": sorted(set(counted) | node.uncounted)}
                     if node.counted:
                         body["counted_signers"] = counted
                     for field in node.omit_block:
@@ -184,6 +276,7 @@ echo "systemctl $*" >> {log}
 S={state}
 last=""; for a in "$@"; do last="$a"; done
 [ -e $S/systemd_broken ] && exit 1
+[ -e $S/systemd_broken_$last ] && exit 1
 case "$1" in
   show)
     case "$*" in
@@ -205,6 +298,13 @@ case "$1" in
       *MainPID*)
         if [ "$last" = regam-validator ]; then cat $S/main_pid; else cat $S/pid_$last 2>/dev/null || echo 0; fi
         exit 0 ;;
+      *ActiveState*)
+        # active_state_<unit> forces an answer (activating: systemd starting it again)
+        if [ -e $S/active_state_$last ]; then cat $S/active_state_$last; exit 0; fi
+        if [ "$last" = regam-validator ]; then
+          if [ -e $S/service_down ] || [ -e $S/no_validator ]; then echo inactive; else echo active; fi
+        elif [ -e $S/down_$last ]; then echo inactive; else echo active; fi
+        exit 0 ;;
     esac; exit 1 ;;
   restart)
     [ -e $S/fail_$last ] && exit 1
@@ -215,6 +315,7 @@ case "$1" in
     fi
     [ -e $S/kill_validator_on_$last ] && touch $S/validator_down
     exit 0 ;;
+  daemon-reload) exit 0 ;;
   is-enabled)
     # for older revisions of the script, which asked this: the same answers as above
     case "$last" in
@@ -234,10 +335,13 @@ exit 1
 
 # The restart: records what it started; the started node announces its version (unless
 # NO_VERSION), stays silent REPLAY seconds while it reads its chain, and, for the version
-# CRASH_VERSION, falls and is started again by systemd (another program); for the version
-# SILENT_VERSION, it runs but this validator signs nothing from its restart on; with
-# SILENT_OTHER, RGb stops signing when the new version starts; with LOCAL_BAD_BLOCK, the
-# new version's blocks lose their state root.
+# CRASH_VERSION, falls and is started again by systemd (another program; systemd says
+# « activating » meanwhile); for the version SILENT_VERSION, it runs but this validator
+# signs nothing from its restart on; with SILENT_OTHER, the member B stops signing when
+# the new version starts; with LOCAL_BAD_BLOCK, the new version's blocks lose their state
+# root; for the version FAILED_VERSION, it falls for good (systemd says « failed », its API
+# never answers); with KILL_AFTER_RESTART, the script is killed (kill -9) once the
+# validator restarted.
 RELANCE = r'''#!/bin/sh
 S={state}
 echo "relance $(git rev-parse HEAD)" >> {log}
@@ -245,12 +349,21 @@ V="$(python3 -B -c "import regam; print(regam.__version__)" 2>/dev/null)"
 H="$(python3 -c "import json,urllib.request; print(json.load(urllib.request.urlopen('http://127.0.0.1:$REGAM_RPC_PORT/status'))['height'])" 2>/dev/null || echo 0)"
 [ -n "$NO_VERSION" ] || echo "$V" > $S/running_version
 [ -z "$REPLAY" ] || python3 -c "import time; print(time.time() + $REPLAY)" > $S/down_until
-[ "$V" = "$CRASH_VERSION" ] && (sleep 6; echo 5151 > $S/main_pid) &
-[ "$V" = "$CRASH_VERSION" ] || echo 4242 > $S/main_pid
+if [ "$V" = "$CRASH_VERSION" ]; then (sleep 6; echo 5151 > $S/main_pid) & echo activating > $S/active_state_regam-validator
+else echo 4242 > $S/main_pid; rm -f $S/active_state_regam-validator; fi
 if [ "$V" = "$SILENT_VERSION" ]; then echo "$H" > $S/silent_$REGAM_ADRESSE; else rm -f $S/silent_$REGAM_ADRESSE; fi
-if [ -n "$SILENT_OTHER" ] && [ "$V" = "$SILENT_OTHER" ]; then echo "$H" > $S/silent_RGb; fi
+if [ -n "$SILENT_OTHER" ] && [ "$V" = "$SILENT_OTHER" ]; then echo "$H" > $S/silent_{b}; fi
 if [ -n "$LOCAL_BAD_BLOCK" ] && [ "$V" = "$LOCAL_BAD_BLOCK" ]; then touch $S/local_bad_block; else rm -f $S/local_bad_block; fi
+if [ "$V" = "$FAILED_VERSION" ]; then echo failed > $S/active_state_regam-validator; touch $S/validator_down
+elif [ -n "$FAILED_VERSION" ]; then rm -f $S/validator_down; fi
+[ -z "$KILL_AFTER_RESTART" ] || kill -9 $PPID
 exit ${{RELANCE_CODE:-0}}
+'''
+# The old version's own update command (deploy/validator.sh without argument): it
+# restarts the validator on the code in place, like the restart above.
+RETOUR = r'''#!/bin/sh
+echo "retour $(git rev-parse HEAD)" >> {log}
+exec {relance}
 '''
 PREPARER = r'''#!/bin/sh
 echo "preparer $(git rev-parse HEAD)" >> {log}
@@ -280,16 +393,20 @@ def world(tmp_path):
     (state / "pid_regam-public").write_text("1111\n")
     (state / "execstart").write_text(f"{{ path=/usr/bin/env ; argv[]=/usr/bin/env python3 -m regam node "
                                      f"--home {data} ; ignore_errors=no }}\n")
-    for name, text in (("systemctl", SYSTEMCTL), ("relance", RELANCE), ("preparer", PREPARER)):
-        (bin_dir / name).write_text(text.format(log=log, state=state))
+    for name, text in (("systemctl", SYSTEMCTL), ("relance", RELANCE), ("preparer", PREPARER), ("retour", RETOUR)):
+        (bin_dir / name).write_text(text.format(log=log, state=state, b=B, relance=bin_dir / "relance"))
         (bin_dir / name).chmod(0o755)
     (state / "running_version").write_text("1.0\n")
     (state / "gateway_version").write_text("1.0\n")
-    node = FakeNode(state)
-    gateway = FakeNode(state, version_file="gateway_version")
+    node = FakeNode(state, data=data)
+    gateway = FakeNode(state, version_file="gateway_version", store=node.store)
+    gateway.start = node.start
+    (tmp_path / "regam-validator.service").write_text("[Service]\nExecStart=/usr/bin/env python3 -m regam node\n")
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", REGAM_ESSAI="1", REGAM_RPC_PORT=str(node.port),
                REGAM_PUBLIC_RPC_PORT=str(gateway.port), REGAM_RELANCE=str(bin_dir / "relance"),
-               REGAM_PREPARER=str(bin_dir / "preparer"), REGAM_ATTENTE_API="12", REGAM_ATTENTE_BLOC="12",
+               REGAM_PREPARER=str(bin_dir / "preparer"), REGAM_RETOUR=str(bin_dir / "retour"),
+               REGAM_ARBRE_VOTES=str(ROOT), REGAM_UNITE_FICHIER=str(tmp_path / "regam-validator.service"),
+               REGAM_RACCOURCI=str(tmp_path / "raccourci-regam"), REGAM_ATTENTE_API="12", REGAM_ATTENTE_BLOC="12",
                REGAM_ATTENTE_VOTE="20", REGAM_ADRESSE=ME, REGAM_REFERENCE="non", REGAM_PAUSE_SERVICE="1",
                REGAM_GENESE=GENESIS, REGAM_VALIDATOR_DATA=str(data), REGAM_PUBLIC_DATA=str(tmp_path / "public"),
                REGAM_VERROU=str(tmp_path / "verrou"), REGAM_JOURNAL=str(tmp_path / "journal-serveur.log"),
@@ -333,13 +450,15 @@ def journal(world):
 
 
 def restarted(world):
-    """What was restarted: the validator (relance) and the services."""
-    return [line for line in journal(world).splitlines() if line.startswith(("relance", "systemctl restart"))]
+    """What was restarted: the validator (relance ; retour : the old version's own update
+    command, which restarts it too) and the services."""
+    return [line for line in journal(world).splitlines()
+            if line.startswith(("relance", "retour", "systemctl restart"))]
 
 
 def reference(world, **attrs):
     """An independent node of the same network: same chain, same clock, its own identity."""
-    ref = FakeNode(world.state, version_file="version_de_reference")
+    ref = FakeNode(world.state, version_file="version_de_reference", store=world.node.store)
     ref.start = world.node.start
     for k, v in attrs.items():
         setattr(ref, k, v)
@@ -431,15 +550,17 @@ def fleet(world, servers, target, ssh_ok=None, lines=None, expected=None, **extr
             git(world.tmp, "clone", "-q", str(world.source), str(clone))
             git(clone, "reset", "-q", "--hard", world.v1)
     listing.write_text("# commentaire\n" + "\n".join(lines or [f"{s} root@{s}" for s in servers]) + "\n")
-    ports = {a: world.node.port_for(a) for a in [*ADDRESS_OF.values(), "RGinconnu"]}
+    ports = {a: world.node.port_for(a) for a in [*ADDRESS_OF.values(), UNKNOWN]}
     stub = world.bin / "ssh-essai"
     stub.write_text('#!/bin/bash\nhost="${@: -2:1}"; name="${host#*@}"\n'
                     f'case " {" ".join(ssh_ok or servers)} " in *" $name "*) ;; *) echo "connexion refusee" >&2; exit 255;; esac\n'
                     f'cmd="${{@: -1}}"; cmd="${{cmd//\\/opt\\/regam/{world.tmp}/srv-$name}}"\n'
-                    f"export REGAM_ADRESSE=\"$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.argv[2], \"RGinconnu\"))' '{json.dumps(ADDRESS_OF)}' \"$name\")\"\n"
+                    f"export REGAM_ADRESSE=\"$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.argv[2], \"{UNKNOWN}\"))' '{json.dumps(ADDRESS_OF)}' \"$name\")\"\n"
                     f"export REGAM_RPC_PORT=\"$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])' '{json.dumps(ports)}' \"$REGAM_ADRESSE\")\"\n"
                     'bash -c "$cmd"; c=$?\n'
                     'if [ -n "$STUB_EXTRA" ] && [[ "$cmd" == *REGAM_LOT=1* ]] && [[ "$cmd" != *--identite* ]]; then echo "une autre ligne de fin"; fi\n'
+                    'if [ -n "$STUB_SSH_255" ] && [[ "$cmd" == "python3 - "* ]]; then exit 255; fi\n'
+                    'if [ -n "$STUB_AFTER_UPDATE" ] && [[ "$cmd" == *REGAM_LOT=1* ]] && [[ "$cmd" != *--identite* ]]; then eval "$STUB_AFTER_UPDATE"; fi\n'
                     'exit $c\n')
     stub.chmod(0o755)
     env = {**world.env, "REGAM_SERVEURS": str(listing), "REGAM_SSH": str(stub),
@@ -515,14 +636,6 @@ def test_the_wait_follows_the_height_of_the_chain(world):
     assert "jusqu'a 160 min" in out
 
 
-def test_a_node_that_falls_during_the_replay_is_a_failure_and_the_old_version_comes_back(world):
-    """systemd starting another program while the API is still shut: the node fell."""
-    code, out = update(world, world.v2, REPLAY="30", CRASH_VERSION="2.0", REGAM_ATTENTE_API="60")
-    assert code == 1, out
-    assert "il est tombe" in out and "Retour a l'ancienne version" in out
-    assert "le retour ne retire aucune voix" in out and head(world) == world.v1
-
-
 def test_no_going_back_to_a_version_that_cannot_follow_the_chain(world):
     """The new version applies a rule from block 1100, the chain is near it: going back would
     leave the old version unable to follow the chain. The new one stays, and the script says so."""
@@ -560,10 +673,10 @@ def test_rules_that_differ_only_far_ahead_or_not_at_all_are_compared_rule_by_rul
 def test_it_refuses_to_start_when_stopping_this_validator_would_lose_the_quorum(world):
     """Five validators of 10 votes, quorum 34: with one of the others already silent,
     stopping this one leaves 30. Nothing is touched."""
-    world.node.silent = {"RGb"}
+    world.node.silent = {B}
     code, out = update(world, world.v2)
     assert code == 1, out
-    assert "quorum : 34 voix" in out and "sans celui-ci : 30 voix" in out
+    assert "quorum : 34 voix" in out and "au dernier bloc : 30 voix" in out
     assert "n'ont plus le quorum" in out and "rien n'a ete change" in out
     assert head(world) == world.v1 and restarted(world) == []
 
@@ -571,7 +684,7 @@ def test_it_refuses_to_start_when_stopping_this_validator_would_lose_the_quorum(
 def test_with_all_the_others_voting_the_quorum_holds(world):
     code, out = update(world, world.v2)
     assert code == 0, out
-    assert "sans celui-ci : 40 voix" in out and "[40, 40, 40, 40, 40]" in out
+    assert "au dernier bloc : 40 voix" in out and "bloc par bloc : [40, 40, 40, 40, 40" in out
     assert "sa voix est dans 10 des 10 nouveaux blocs" in out and "le validateur suit la chaine et vote" in out
     assert "votes comptes par la chaine" in out
 
@@ -643,25 +756,25 @@ def test_d1_old_signatures_do_not_prove_that_the_validator_votes_again(world):
 
 
 def test_d2_a_member_silent_for_the_last_blocks_is_not_counted_as_voting(world):
-    """Slow blocks; RGb stopped signing just now. In the last 20 blocks it still signs most:
+    """Slow blocks; B stopped signing just now. In the last 20 blocks it still signs most:
     by that history it votes. Counted on new blocks, it does not: without this validator
     30 votes, quorum 34. Nothing is touched."""
     world.node.rate = world.gateway.rate = 0.5
-    world.node.silent_from["RGb"] = world.node.height()
+    world.node.silent_from[B] = world.node.height()
     code, out = update(world, world.v2, REGAM_ATTENTE_BLOC="40")
     assert code == 1, out
-    assert "sans celui-ci : 30 voix" in out and "n'ont plus le quorum" in out
+    assert "au dernier bloc : 30 voix" in out and "n'ont plus le quorum" in out
     assert head(world) == world.v1 and restarted(world) == []
 
 
 def test_d2_a_member_that_stops_after_the_first_check_is_seen_just_before_the_stop(world):
-    """RGb votes during the first check, then stops (the new version, when it is loaded,
-    plays that: it silences RGb). The second check, right before the stop, sees it: the
+    """B votes during the first check, then stops (the new version, when it is loaded,
+    plays that: it silences B). The second check, right before the stop, sees it: the
     old version stays, nothing is restarted."""
-    stop = side_version(world, "2.3", {}, body=f'open({str(world.state / "silent_RGb")!r}, "w").write("0")')
+    stop = side_version(world, "2.3", {}, body=f'open({str(world.state / f"silent_{B}")!r}, "w").write("0")')
     code, out = update(world, stop)
     assert code == 1, out
-    assert out.count("sans celui-ci : 40 voix") == 1 and "sans celui-ci : 30 voix" in out
+    assert out.count("au dernier bloc : 40 voix") == 1 and "au dernier bloc : 30 voix" in out
     assert "juste avant l'arret" in out and "RESULTAT : ECHEC" in out
     assert head(world) == world.v1 and restarted(world) == []
 
@@ -671,7 +784,7 @@ def test_d2_the_quorum_is_checked_again_just_before_the_stop(world):
     restart, after the preparation."""
     code, out = update(world, world.v2)
     assert code == 0, out
-    assert out.count("sans celui-ci : 40 voix") == 2 and "juste avant l'arret" in out
+    assert out.count("au dernier bloc : 40 voix") == 2 and "juste avant l'arret" in out
     assert out.index("preparation de la relance") < out.index("quorum juste avant l'arret")
 
 
@@ -708,7 +821,7 @@ def test_d4_a_validator_whose_identity_cannot_be_read_is_not_updated(world):
 
 
 def test_d4_an_identity_outside_the_committee_is_not_updated(world):
-    code, out = update(world, world.v2, REGAM_ADRESSE="RGinconnu")
+    code, out = update(world, world.v2, REGAM_ADRESSE=UNKNOWN)
     assert code == 1, out
     assert "n'est pas au comite" in out and "rien n'a ete change" in out
     assert head(world) == world.v1 and restarted(world) == []
@@ -944,7 +1057,7 @@ def test_r2_is_validator_a_process_that_does_not_validate_is_no_success(world):
 
 
 def test_r2_rollback_going_back_checks_the_quorum_first(world):
-    """observations « rollback »: RGb goes silent while the new version is checked, then the
+    """observations « rollback »: B goes silent while the new version is checked, then the
     reference disagrees. R2 stopped the validator a second time without looking: 30 votes
     of 50. The quorum is checked before going back; it does not hold: the new version stays."""
     other_root = reference(world, root="autre")
@@ -966,23 +1079,27 @@ def test_r2_rollback_with_the_quorum_held_going_back_proceeds(world):
         other_root.stop()
     assert code == 1, out
     assert "quorum avant le retour" in out and "Retour a l'ancienne version" in out
-    assert restarted(world) == [f"relance {world.v2}", f"relance {world.v1}"] and head(world) == world.v1
+    assert restarted(world) == [f"relance {world.v2}", f"retour {world.v1}", f"relance {world.v1}"]
+    assert head(world) == world.v1
 
 
 def test_r2_a_forged_vote_shown_in_signers_is_never_counted(world):
-    """« Vérifier les votes réellement validés »: RGb is silent, but a stored certificate
+    """« Vérifier les votes réellement validés »: B is silent, but a stored certificate
     shows it among the signers. The counted votes say the truth: 30, refused."""
-    world.node.silent = {"RGb"}
-    world.node.uncounted = {"RGb"}
+    world.node.silent = {B}
+    world.node.uncounted = {B}
     code, out = update(world, world.v2)
-    assert code == 1 and "sans celui-ci : 30 voix" in out, out
+    assert code == 1 and "au dernier bloc : 30 voix" in out, out
 
 
-def test_r2_an_older_node_without_counted_votes_is_said(world):
+def test_r4_05_a_node_without_counted_votes_in_its_api_is_read_in_its_base(world):
+    """A 0.9.3 node gives no counted_signers. The counted votes are read in its base all
+    the same: nothing is read in the raw certificate, there is no warning to give."""
     world.node.counted = False
     code, out = update(world, world.v2)
     assert code == 0, out
-    assert "ATTENTION : votes lus dans le certificat brut" in out
+    assert "votes comptes par la chaine, lus dans la base de ce validateur" in out
+    assert "certificat brut" not in out
 
 
 def test_r2_test_overrides_are_ignored_outside_tests(world):
@@ -1104,3 +1221,200 @@ def test_a_lost_connection_does_not_stop_an_update_half_way(world):
     text = (world.tmp / "journal-serveur.log").read_text()
     assert "RESULTAT : REUSSI - version 2.0" in text, text[-2000:]
     assert proc.returncode == 0 and head(world) == world.v2
+
+
+# ---- 17 December 2026: the third review (R3, 45582b2), its counter-examples ----------
+# Each test below fails with the scripts of 45582b2 and passes with those of this revision
+# (except test_r4_08_..._documentation, which checks that code and documentation agree).
+
+def test_r4_03_a_validator_whose_api_does_not_answer_is_not_taken_for_one_that_does_not_vote(world):
+    """revenir() of R3: the new version falls during its replay and systemd starts it
+    again (« activating »); its API does not answer. R3 concluded that it no longer votes
+    and stopped it again without looking at the quorum. Its participation cannot be read:
+    going back is refused, the new version stays (code 2)."""
+    code, out = update(world, world.v2, REPLAY="30", CRASH_VERSION="2.0", REGAM_ATTENTE_API="60")
+    assert code == 2, out
+    assert "il est tombe" in out and "RETOUR REFUSE" in out and "systemd : activating" in out
+    assert "le retour ne retire aucune voix" not in out
+    assert head(world) == world.v2 and restarted(world) == [f"relance {world.v2}"]
+
+
+def test_r4_03_a_validator_that_systemd_says_stopped_goes_back_without_a_quorum_check(world):
+    """systemd says for sure that no process runs (« failed »): going back takes no vote
+    away. The old version comes back with its own update command, and votes again."""
+    code, out = update(world, world.v2, FAILED_VERSION="2.0")
+    assert code == 1, out
+    assert "systemd dit que le validateur est arrete (failed)" in out and "quorum avant le retour" not in out
+    assert restarted(world) == [f"relance {world.v2}", f"retour {world.v1}", f"relance {world.v1}"]
+    assert head(world) == world.v1 and "elle suit la chaine et vote" in out
+
+
+def test_r4_04_an_update_of_a_node_that_gives_no_version_resumes(world):
+    """The API of 0.9.3 gives no « version ». An update killed between the code and the
+    restart: R3 asked that field and stopped on « version illisible » at every run. An
+    API that answers without it is the old version: the update resumes."""
+    (world.state / "running_version").unlink()                 # the old node says no version
+    proc = start(world, world.v2, PREPARE_SLEEP="30")
+    wait_for(world.log, f"preparer {world.v2}")
+    proc.kill()
+    proc.wait()
+    subprocess.run(["pkill", "-f", "sleep 30"], check=False)
+    assert head(world) == world.v2 and restarted(world) == []
+    code, out = update(world, world.v2)
+    assert code == 0, out
+    assert "reprise : une mise a jour" in out and "le validateur tourne encore : ancienne" in out
+    assert "RESULTAT : REUSSI - version 2.0" in out and restarted(world).count(f"relance {world.v2}") == 1
+
+
+def test_r4_05_a_vote_shown_by_an_old_node_but_never_counted_does_not_make_the_quorum(world):
+    """A 0.9.3 node (no counted_signers) shows B among the signers of every block (a vote
+    kept in a certificate), but the chain never counted it: B is silent. R3 read the raw
+    certificate, found 40 votes without this validator and went on (code 0, a warning).
+    The base says the truth: 30, refused, nothing changed."""
+    world.node.counted = False
+    world.node.silent = {B}
+    world.node.uncounted = {B}
+    code, out = update(world, world.v2)
+    assert code == 1, out
+    assert "au dernier bloc : 30 voix" in out and "rien n'a ete change" in out
+    assert head(world) == world.v1 and restarted(world) == []
+
+
+def test_r4_06_a_miner_is_restarted_after_an_update_killed_right_after_the_validator(world):
+    """The update is killed (kill -9) just after the validator restarted, before R3 noted
+    the miner's restart: the next run said DEJA A JOUR (code 0) and the miner kept its old
+    program. The restarts due are noted before the code changes."""
+    (world.state / "with_miner").write_text("")
+    (world.state / "pid_regam-mineur").write_text("7777\n")
+    code, out = update(world, world.v2, KILL_AFTER_RESTART="1")
+    assert code != 0 and head(world) == world.v2, out
+    assert journal(world).count("systemctl restart regam-mineur") == 0
+    code, out = update(world, world.v2)
+    assert code == 0, out
+    assert "regam-mineur attend sa relance" in out and "regam-public attend sa relance" in out
+    assert journal(world).count("systemctl restart regam-mineur") == 1
+    assert (world.state / "pid_regam-mineur").read_text().strip() != "7777"
+    assert restarted(world).count(f"relance {world.v2}") == 1           # the validator, once only
+
+
+def test_r4_06_a_failed_systemd_read_never_drops_a_restart_due(world):
+    """The miner's unit cannot be read when its turn comes: its restart stays due (code 4);
+    the next run restarts it. R3 then forgot it."""
+    (world.state / "with_miner").write_text("")
+    (world.state / "systemd_broken_regam-mineur").write_text("")
+    code, out = update(world, world.v2)
+    assert code == 4, out
+    assert "regam-mineur : lecture de systemd impossible ; sa relance reste a faire" in out
+    (world.state / "systemd_broken_regam-mineur").unlink()
+    code, out = update(world, world.v2)
+    assert code == 0, out
+    assert "regam-mineur attend sa relance" in out
+    assert journal(world).count("systemctl restart regam-mineur") == 1
+
+
+def test_r4_07_the_lot_refuses_a_validator_set_aside_before_any_update(world):
+    """The third validator is set aside (« siege=ecart »): R3 accepted it at the inventory
+    and updated the others. All must have an active seat, or nothing is touched."""
+    (world.state / f"excluded_{C}").write_text("")
+    code, out = fleet(world, ["un", "deux", "trois"], world.v2)
+    assert code == 1, out
+    assert "ARRET : trois" in out and "siege ecart" in out and "1/3" not in out
+    for name in ("un", "deux", "trois"):
+        assert git(world.tmp / f"srv-{name}", "rev-parse", "HEAD") == world.v1
+
+
+def test_r4_07_the_seats_are_read_again_after_each_update(world):
+    """After server un's update, server trois loses its seat: the lot stops before deux.
+    R3 read again the seat of the updated server only."""
+    code, out = fleet(world, ["un", "deux", "trois"], world.v2,
+                      STUB_AFTER_UPDATE=f"touch {world.state}/excluded_{C}")
+    assert code == 1, out
+    assert "etape 4/5" in out and "ARRET : trois" in out and "2/3" not in out
+    assert git(world.tmp / "srv-un", "rev-parse", "HEAD") == world.v2
+    assert git(world.tmp / "srv-deux", "rev-parse", "HEAD") == world.v1
+
+
+def test_r4_08_a_reference_is_never_independent_while_the_gateway_identity_is_unread(world):
+    """The reference given is the gateway of this very machine, through another address;
+    its /peers does not answer on the local port for a moment. R3 then knew only the
+    validator's identity, found the reference independent and compared the validator
+    with its own gateway: « d'accord ». With an identity of this machine unread, no
+    reference can be judged independent: no comparison (code 5)."""
+    world.gateway.peers_fail = {ME}
+    public = world.gateway.port_for(B)              # the same gateway, another address
+    code, out = update(world, world.v2, REGAM_REFERENCE=f"http://127.0.0.1:{public}")
+    assert code == 5, out
+    assert "l'independance d'une reference ne peut pas etre etablie" in out
+    assert ": d'accord" not in out
+
+
+def test_r4_08_a_reference_far_ahead_is_a_failure_as_the_documentation_says(world):
+    """docs/MISE-A-JOUR.md: a reference more than 30 blocks AHEAD after the wait means that
+    this validator does not follow the chain: a failure (back to the old version), not a
+    reference to skip. (The same in R3: this test checks that code and text agree.)"""
+    ahead = reference(world, base=world.node.height() + 500)
+    try:
+        code, out = update(world, world.v2, REGAM_REFERENCE=f"http://127.0.0.1:{ahead.port}",
+                           REGAM_ATTENTE_REFERENCE="3")
+    finally:
+        ahead.stop()
+    assert code == 1, out
+    assert "blocs de retard sur la reference" in out and "Retour a l'ancienne version" in out
+    assert head(world) == world.v1
+    doc = " ".join((ROOT / "docs" / "MISE-A-JOUR.md").read_text().replace("**", "").split())
+    assert "en avance de plus de 30 blocs, c'est ce validateur qui ne suit pas : c'est un échec" in doc
+
+
+def test_r4_09_a_connection_lost_after_a_full_line_is_no_comparison(world):
+    """api_distant prints a complete line, then the connection drops (code 255). R3 read
+    the line through « read < <(...) », lost the code, compared and said success. The code
+    of every remote command is checked before its values are used."""
+    code, out = fleet(world, ["un", "deux"], world.v2, STUB_SSH_255="1")
+    assert code == 1, out
+    assert "code 255" in out and "TOUS LES SERVEURS" not in out
+
+
+def test_r4_11_an_old_python_cache_is_never_read(world):
+    """Two versions of regam/__init__.py of the same size; the new one gets the date of the
+    old one (checked out in the same second). Python takes the old .pyc for the new source:
+    R3 read « 1.0 » for the new code (as did the restarted service) and said REUSSI for
+    1.0. The caches are cleared when the code changes; the script's own Python never reads
+    one."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+    subprocess.run(["python3", "-c", "import regam"], cwd=world.server, check=True, env=env)
+    assert list((world.server / "regam" / "__pycache__").glob("__init__*.pyc"))   # a cache of 1.0
+    init = world.server / "regam" / "__init__.py"
+    hook = world.server / ".git" / "hooks" / "post-merge"
+    hook.write_text(f"#!/bin/sh\ntouch -d @{int(init.stat().st_mtime)} regam/__init__.py\n")
+    hook.chmod(0o755)
+    code, out = update(world, world.v2)
+    assert code == 0, out
+    assert "RESULTAT : REUSSI - version 2.0" in out
+    assert not list(world.server.rglob("__pycache__"))
+
+
+def test_r4_12_a_server_journal_that_cannot_be_written_stops_everything_first(world):
+    """/dev/full can be opened and refuses every write. R3 went to the end and said REUSSI
+    (code 0) with a journal that holds nothing."""
+    code, out = update(world, world.v2, REGAM_JOURNAL="/dev/full")
+    assert code == 1, out
+    assert "journal du serveur impossible a ecrire" in out
+    assert head(world) == world.v1 and restarted(world) == []
+
+
+def test_r4_12_a_journal_that_fills_up_during_the_update_is_never_a_code_0(world):
+    """The journal is on a disk that fills up during the update (a 4 KiB disk whose journal
+    already holds 3 500 bytes: the first line fits, the rest does not): tee says it, the
+    result is said after the RESULTAT line, and the code is never 0."""
+    small = world.tmp / "petit-disque"
+    small.mkdir()
+    r = subprocess.run(["mount", "-t", "tmpfs", "-o", "size=4k", "tmpfs", str(small)], capture_output=True)
+    if r.returncode != 0:
+        pytest.skip("pas de petit disque ici (mount refuse)")
+    try:
+        (small / "journal.log").write_text("x" * 3499 + "\n")
+        code, out = update(world, world.v2, REGAM_JOURNAL=str(small / "journal.log"))
+    finally:
+        subprocess.run(["umount", "-l", str(small)], check=False)
+    assert code == 2, out
+    assert "RESULTAT : REUSSI" in out and "n'a pas tout recu" in out
