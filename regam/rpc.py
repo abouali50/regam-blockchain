@@ -63,7 +63,7 @@ from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from . import nfts, pools, tokens
-from .upgrades import CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, DEPOSIT_SHARES, POLW2, TOKENS
+from .upgrades import CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, DEPOSIT_SHARES, NEVER, POLW2, TOKENS
 from . import rsvm
 from .transaction import (CALL_TOKEN_HEAD, COLLECTION_CREATE, CONTRACT_CALL_TOKEN, NFT_BURN, NFT_KINDS,
                           NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_KINDS, Transaction, TxError)
@@ -345,8 +345,12 @@ class RpcServer:
         if method == "GET" and parts == ["status"]:
             call_tokens = all(chain.state.rule(rule, chain.height + 1)
                               for rule in (CALL_TOKENS, CONTRACTS, TOKENS))
+            import regam                    # at call time: the package is loaded by then
             return 200, {
                 "chain_id": p.chain_id,
+                # The version of the code this node runs: deploy/mise-a-jour.sh checks that
+                # a restarted validator really runs the version it installed.
+                "version": regam.__version__,
                 # Do native tokens and collections exist in the next block? (upgrades.py)
                 "tokens": chain.state.rule(TOKENS, chain.height + 1),
                 # Do smart contracts (rsvm/) exist in the next block? (upgrades.py)
@@ -360,6 +364,13 @@ class RpcServer:
                 # Is the miners' pool shared by deposit (one share per `min_deposit`
                 # locked) rather than one equal share per ticket? (upgrades.py)
                 "deposit_shares": chain.state.rule(DEPOSIT_SHARES, chain.height + 1),
+                # The block from which this network shares the pool by deposit, while it
+                # does not yet: the wallet page tells the miners in advance. None where
+                # the rule is already in force or not scheduled.
+                "deposit_shares_from": (chain.state.activations.get(DEPOSIT_SHARES, 0)
+                                        if not chain.state.rule(DEPOSIT_SHARES, chain.height + 1)
+                                        and chain.state.activations.get(DEPOSIT_SHARES, 0) < NEVER
+                                        else None),
                 # The gas schedule this node's machine applies to the next block
                 # (rsvm/opcodes.py): 2 where the rule CALL_TOKENS applies, 1 elsewhere.
                 "gas_schedule": rsvm.GAS_SCHEDULE_CALL_TOKENS if call_tokens else rsvm.GAS_SCHEDULE,

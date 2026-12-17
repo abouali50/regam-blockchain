@@ -102,7 +102,7 @@ Without a draw, these thresholds depend on no chance: an attacker that holds les
 1. **Deposit**: lock at least 1,000 RGC (parameter to be adjusted), returned 21 days after leaving.
 2. **Work**: solve a puzzle with fixed difficulty. Final version proposed on 13 December 2026 (rule POLW2): **Equihash** (n = 96, k = 5), about one second and a few dozen MB on an ordinary PC, a little more on a phone, and **a few microseconds** to verify.
 3. **Ticket**: only one ticket per identity and per epoch. More hardware does not give more tickets, so there is no ASIC race.
-4. **Reward**: the epoch's pool is shared by deposit. Each valid ticket counts one share per 1,000 RGC its author still has locked when the epoch is paid: several identities earn nothing more than one with the same deposit (rule `DEPOSIT_SHARES`, `docs/PARTS-SELON-DEPOT.md`). On the mainnet, from block 682,201 (decision of 16 December 2026); before that block, each ticket had an equal share.
+4. **Reward**: the epoch's pool is shared by deposit. Each valid ticket counts one share per 1,000 RGC its author still has locked when the epoch is paid: several identities earn nothing more than one with the same deposit (rule `DEPOSIT_SHARES`, `docs/PARTS-SELON-DEPOT.md`). On the mainnet, from block 682,201 (decision of 16 December 2026); before that block, each ticket had an equal share. Validators, who also mine with their validator deposit, receive a larger part of it: with the deposits of December 2026, about 86% of the miners' pool (figures and example in `docs/PARTS-SELON-DEPOT.md`).
 
 The difficulty does not rise when the network grows: this is what keeps consumption low.
 
