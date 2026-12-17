@@ -134,6 +134,7 @@ class FakeNode:
         self.counted = True              # False: an older node (0.9.3), without counted_signers
         self.role_off = False            # the process says is_validator=false
         self.peers_fail = set()          # the ports (by identity) whose /peers does not answer
+        self.lag = 0.0                   # seconds: its blocks were made that long ago (a node catching up)
         self.omit_status = set()         # fields left out of /status
         self.omit_block = set()          # fields left out of /block/<h>
         self.state, self.version_file, self.root = state, version_file, root
@@ -161,7 +162,7 @@ class FakeNode:
 
     def stamp(self, h):
         """When block h was made, in ms: the clock of the fake chain."""
-        return int((self.start + (h - self.base) / self.rate) * 1000)
+        return int((self.start - self.lag + (h - self.base) / self.rate) * 1000)
 
     def handler(self, self_address):
         node, state, version_file = self, self.state, self.version_file
@@ -1420,3 +1421,24 @@ def test_r4_12_a_journal_that_fills_up_during_the_update_is_never_a_code_0(world
         subprocess.run(["umount", "-l", str(small)], check=False)
     assert code == 2, out
     assert "RESULTAT : REUSSI" in out and "n'a pas tout recu" in out
+
+
+def test_r4_01_an_observation_of_old_blocks_decides_nothing(world):
+    """The blocks the node shows were made two minutes ago (a node that catches up): the
+    last block examined is too old to say anything about the votes of now. Three
+    observations, then a refusal; nothing changed."""
+    world.node.lag = 120.0
+    code, out = update(world, world.v2)
+    assert code == 1, out
+    assert "observation trop ancienne" in out and "rien n'a ete change" in out
+    assert head(world) == world.v1 and restarted(world) == []
+
+
+def test_r4_01_a_quorum_decision_that_got_old_stops_nothing(world):
+    """The restart must follow the decision at once (5 s at most). Here the allowed age is
+    0 s (tests only): the decision is always too old when the restart comes. Nothing is
+    stopped, the old version is put back."""
+    code, out = update(world, world.v2, REGAM_AGE_DECISION="0")
+    assert code == 1, out
+    assert "la decision de quorum a plus de 0 s au moment de l'arret" in out
+    assert head(world) == world.v1 and restarted(world) == []
