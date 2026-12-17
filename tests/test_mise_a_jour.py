@@ -1290,10 +1290,11 @@ def test_r4_06_a_miner_is_restarted_after_an_update_killed_right_after_the_valid
     assert code != 0 and head(world) == world.v2, out
     assert journal(world).count("systemctl restart regam-mineur") == 0
     code, out = update(world, world.v2)
+    # what happens first (R3: code 0 too, but the miner was never restarted), then what is said
+    assert journal(world).count("systemctl restart regam-mineur") == 1, out
+    assert (world.state / "pid_regam-mineur").read_text().strip() != "7777"
     assert code == 0, out
     assert "regam-mineur attend sa relance" in out and "regam-public attend sa relance" in out
-    assert journal(world).count("systemctl restart regam-mineur") == 1
-    assert (world.state / "pid_regam-mineur").read_text().strip() != "7777"
     assert restarted(world).count(f"relance {world.v2}") == 1           # the validator, once only
 
 
@@ -1302,14 +1303,15 @@ def test_r4_06_a_failed_systemd_read_never_drops_a_restart_due(world):
     the next run restarts it. R3 then forgot it."""
     (world.state / "with_miner").write_text("")
     (world.state / "systemd_broken_regam-mineur").write_text("")
-    code, out = update(world, world.v2)
-    assert code == 4, out
-    assert "regam-mineur : lecture de systemd impossible ; sa relance reste a faire" in out
+    code, first = update(world, world.v2)
+    assert code == 4, first
     (world.state / "systemd_broken_regam-mineur").unlink()
     code, out = update(world, world.v2)
+    # what happens first (R3: the second run did not restart the miner), then what is said
+    assert journal(world).count("systemctl restart regam-mineur") == 1, out
     assert code == 0, out
+    assert "regam-mineur : lecture de systemd impossible ; sa relance reste a faire" in first
     assert "regam-mineur attend sa relance" in out
-    assert journal(world).count("systemctl restart regam-mineur") == 1
 
 
 def test_r4_07_the_lot_refuses_a_validator_set_aside_before_any_update(world):
