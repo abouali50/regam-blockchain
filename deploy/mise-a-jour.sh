@@ -646,20 +646,20 @@ def quorum_check(me, wait, label, mode, decision, observed=5):
 def confirm(me, label, age_max, limit, decision):
     # Juste avant la demande de redemarrage (appele par le garde de la relance) : depuis la
     # decision (pointe T, ses blocs jusqu'a T-1 verifies), CHAQUE bloc devenu verifiable
-    # (de T a la pointe moins un) doit avoir le quorum sans celui-ci ; la derniere lecture
-    # est celle de la pointe, qui n'a pas bouge ; le comite est celui de la decision ; la
-    # decision a au plus `age_max` secondes ; le dernier bloc lu a au plus `fresh` secondes ;
-    # la pointe reste sous `limit` (0 : pas de limite ; sinon le premier bloc trop pres d'une
-    # regle que l'ancienne version ne connait pas). Rien que des lectures : la demande suit.
+    # (de T a la pointe moins un) doit avoir le quorum sans celui-ci ; le comite est celui
+    # de la decision ; le dernier bloc (la pointe) a au plus `fresh` secondes. Toutes ces
+    # lectures sont dans la boucle, et la derniere lecture de la chaine est celle de la
+    # pointe, inchangee depuis le debut du tour. Puis, en dernier, sans plus rien lire : la
+    # pointe sous `limit` (0 : pas de limite ; sinon le premier bloc trop pres d'une regle
+    # que l'ancienne version ne connait pas) et la decision de `age_max` secondes au plus.
     with (os.fdopen(int(decision[3:])) if decision.startswith("fd:") else open(decision)) as f:
         parts = f.read().split()
     if len(parts) != 3 or not parts[0].isdigit():
         print(f"{label} : pas de decision de quorum lisible")
         return 1
     top, when, fp = int(parts[0]), float(parts[1]), parts[2]
-    age = time.time() - when
-    if age > age_max:
-        print(f"{label} : la decision de quorum a {int(age)} s, plus de {age_max} s")
+    if time.time() - when > age_max:
+        print(f"{label} : la decision de quorum a {time.time() - when:.1f} s, plus de {age_max} s")
         return 1
     seen, stamp = {}, {}
     end = time.time() + 30
@@ -668,8 +668,9 @@ def confirm(me, label, age_max, limit, decision):
         for h in range(top, tip):
             if h not in seen:
                 seen[h], stamp[h] = counted(h)
+        last = stamp[tip - 1] if tip - 1 in stamp else counted(tip - 1)[1]   # l'heure du bloc `tip`
         seats, excluded = committee()
-        if height() == tip:
+        if height() == tip:                 # la derniere lecture : rien n'est venu pendant ce tour
             break
         if time.time() > end:
             print(f"{label} : la chaine avance plus vite que la lecture de ses votes")
@@ -677,35 +678,31 @@ def confirm(me, label, age_max, limit, decision):
     if fingerprint(seats, excluded) != fp:
         print(f"{label} : le comite a change depuis la decision")
         return 1
-    if limit and tip >= limit:
-        print(f"{label} : la chaine est au bloc {tip} : trop pres de la regle nouvelle (limite {limit})")
-        return 1
     need = quorum(sum(seats.values()))
     blocks = sorted(seen)
-    if not blocks:
-        # Rien de nouveau a verifier : la decision tient tant que la chaine n'est pas
-        # arretee (un dernier bloc ancien ne demontre plus rien).
-        _, last = counted(tip - 1)
-        old = time.time() - last / 1000
-        if old > fresh:
-            print(f"{label} : la chaine n'a pas avance depuis la decision ; son bloc {tip} date de {int(old)} s "
-                  f"(plus de {fresh} s) : le quorum n'est plus demontre")
+    if blocks:
+        weights = [sum(n for a, n in seats.items() if a in seen[h] and a != me) for h in blocks]
+        print(f"{label} : blocs {blocks[0]} a {blocks[-1]}, devenus verifiables depuis la decision (pointe {tip}) ; "
+              f"voix sans celui-ci : {weights} ; quorum : {need}")
+        low = [h for h, w in zip(blocks, weights) if w < need]
+        if low:
+            print(f"  sans celui-ci, pas de quorum au bloc {', '.join(map(str, low))}")
             return 1
-        print(f"{label} : aucun bloc nouveau depuis la decision ({age:.1f} s, pointe {tip}, "
-              f"dernier bloc de {old:.0f} s) : elle tient")
-        return 0
-    weights = [sum(n for a, n in seats.items() if a in seen[h] and a != me) for h in blocks]
-    print(f"{label} : blocs {blocks[0]} a {blocks[-1]}, devenus verifiables depuis la decision (pointe {tip}) ; "
-          f"voix sans celui-ci : {weights} ; quorum : {need}")
-    old = time.time() - stamp[blocks[-1]] / 1000
+    else:
+        print(f"{label} : aucun bloc nouveau depuis la decision (pointe {tip}, relue en dernier)")
+    old = time.time() - last / 1000
     if old > fresh:
-        print(f"  le bloc {tip} date de {int(old)} s (plus de {fresh} s) : trop ancien")
+        print(f"  le bloc {tip} date de {old:.1f} s (plus de {fresh} s) : la chaine n'avance plus, "
+              f"le quorum n'est plus demontre")
         return 1
-    low = [h for h, w in zip(blocks, weights) if w < need]
-    if low:
-        print(f"  sans celui-ci, pas de quorum au bloc {', '.join(map(str, low))}")
+    if limit and tip >= limit:
+        print(f"  la chaine est au bloc {tip} : trop pres de la regle nouvelle (limite {limit})")
         return 1
-    print("  le quorum tient toujours sans celui-ci")
+    age = time.time() - when            # en dernier : rien ne sera plus lu avant la demande
+    if age > age_max:
+        print(f"  la decision de quorum a {age:.1f} s au moment de repondre, plus de {age_max} s")
+        return 1
+    print(f"  le quorum tient toujours sans celui-ci (decision de {age:.1f} s, bloc {tip} de {old:.1f} s)")
     return 0
 
 
@@ -923,7 +920,18 @@ ecrire_garde() {
     else
       echo '  e="$("$REEL" show -p ActiveState --value regam-validator 2>/dev/null)"'
       echo '  echo "confirmation juste avant la relance : systemd dit que le validateur est ${e:-illisible}"'
-      echo '  if [ "$e" != inactive ] && [ "$e" != failed ]; then'
+      if [ "$limite" != 0 ]; then
+        # la marge aussi : la hauteur comme retour_possible() l'estime (au moins un bloc
+        # toutes les 2 s depuis le debut, ou plus si l'API du validateur repond encore)
+        printf '  h=$(( %d + ($(date +%%s) - %d) / 2 ))\n' "$H0" "$DEBUT"
+        printf '  l="$(python3 -I -c %q %q 2>/dev/null)" && [ "$l" -gt "$h" ] 2>/dev/null && h="$l"\n' \
+          'import json,sys,urllib.request; print(int(json.load(urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/status", timeout=5))["height"]))' \
+          "$RPC_PORT"
+        printf '  echo "confirmation juste avant la relance : la chaine est au bloc $h environ (limite %d)"\n' "$limite"
+        printf '  if { [ "$e" != inactive ] && [ "$e" != failed ]; } || [ "$h" -ge %d ]; then\n' "$limite"
+      else
+        echo '  if [ "$e" != inactive ] && [ "$e" != failed ]; then'
+      fi
     fi
     printf '    : > %q\n' "$GARDE/refus"
     echo '    echo "RELANCE DU VALIDATEUR REFUSEE juste avant la demande (systemctl $verbe, voir ci-dessus) : rien n est redemarre"'
@@ -1108,14 +1116,38 @@ sauver_unite() {
   rm -rf "$SAUVEGARDE" || return 1
   mv "$t" "$SAUVEGARDE" || return 1
 }
-sauvegarde_valide() {   # le manifeste est la, et chaque copie a l'empreinte qu'il donne
-  local e n
-  [ -f "$SAUVEGARDE/manifeste" ] || return 1
-  while read -r e n; do
-    [ -n "$n" ] && cible_de "$n" >/dev/null || return 1
-    [ "$e" = absent ] && continue
+# La sauvegarde est demontree intacte : un manifeste complet (il finit par une fin de
+# ligne) d'exactement deux lignes, une pour l'unite et une pour le raccourci, chacune
+# « <sha256 en 64 hex> <nom> » ou « absent <nom> » ; chaque copie a l'empreinte donnee.
+sauvegarde_valide() {
+  local m="$SAUVEGARDE/manifeste" u r e n reste nl=0 nu=0 nr=0
+  u="$(basename "$UNITE_FICHIER")"; r="$(basename "$RACCOURCI")"
+  [ "$u" != "$r" ] || return 1
+  [ -f "$m" ] && [ ! -L "$m" ] && [ -s "$m" ] || return 1
+  [ -z "$(tail -c 1 "$m")" ] || return 1
+  while read -r e n reste; do
+    nl=$((nl + 1))
+    [ -n "$e" ] && [ -n "$n" ] && [ -z "$reste" ] || return 1
+    case "$n" in
+      "$u") nu=$((nu + 1)) ;;
+      "$r") nr=$((nr + 1)) ;;
+      *) return 1 ;;
+    esac
+    if [ "$e" = absent ]; then
+      [ ! -e "$SAUVEGARDE/$n" ] && [ ! -L "$SAUVEGARDE/$n" ] || return 1
+      continue
+    fi
+    [[ "$e" =~ ^[0-9a-f]{64}$ ]] || return 1
+    [ -f "$SAUVEGARDE/$n" ] && [ ! -L "$SAUVEGARDE/$n" ] || return 1
     [ "$(empreinte "$SAUVEGARDE/$n" 2>/dev/null)" = "$e" ] || return 1
-  done < "$SAUVEGARDE/manifeste"
+  done < "$m"
+  [ "$nl" = 2 ] && [ "$nu" = 1 ] && [ "$nr" = 1 ]
+}
+# L'integrite n'est pas demontree : la sauvegarde est gardee telle quelle, et un marqueur
+# arrete tout lancement suivant jusqu'a ce que quelqu'un ait regarde.
+garder_sauvegarde() {
+  mkdir -p "$SAUVEGARDE" 2>/dev/null && : > "$SAUVEGARDE/a-regarder" 2>/dev/null \
+    || echo "ATTENTION : le marqueur $SAUVEGARDE/a-regarder ne peut pas etre ecrit : ne relancer aucune mise a jour sur ce serveur avant d'avoir regarde"
 }
 # 0 : remis tels quels et verifies (ou rien a remettre : la preparation n'a pas eu lieu) ;
 # 1 : integrite non demontree, la sauvegarde est gardee.
@@ -1325,8 +1357,8 @@ annuler() {
   purger_caches || echo "ATTENTION : des caches Python restent dans $CODE : a effacer avant toute relance"
   retirer_commit "$APRES"
   if ! restaurer_unite; then
+    garder_sauvegarde
     rm -f "$EN_COURS"
-    [ ! -d "$SAUVEGARDE" ] || : > "$SAUVEGARDE/a-regarder" || true
     fin "ECHEC - l'ancienne version est remise et rien n'a ete relance, mais l'unite systemd ou le raccourci d'avant n'ont pas pu etre remis de facon verifiee (voir ci-dessus) : la sauvegarde est gardee dans $SAUVEGARDE ; a regarder maintenant" 2
   fi
   fin_marqueur
@@ -1352,7 +1384,10 @@ if [ "$REPRISE_MAJ" = 0 ]; then
     || { retirer_commit "$APRES"; fin_marqueur; fin "ECHEC - l'etat de la mise a jour ne peut pas etre ecrit dans $GITDIR ; rien n'a ete change" 1; }
   git merge -q --ff-only "$APRES" || { annuler; fin "ECHEC - git merge a echoue ; l'ancienne version est restee en place" 1; }
 else
-  sauvegarde_valide || fin "ECHEC - reprise : la sauvegarde de l'unite systemd faite au debut de la mise a jour coupee est absente ou abimee ($SAUVEGARDE) : a regarder ; rien n'a ete change" 1
+  if ! sauvegarde_valide; then
+    garder_sauvegarde
+    fin "ECHEC - reprise : la sauvegarde de l'unite systemd faite au debut de la mise a jour coupee est absente ou abimee ($SAUVEGARDE) : elle est gardee ; a regarder maintenant ; rien n'a ete relance" 2
+  fi
   noter_obligations "$APRES" || fin "ECHEC - l'etat de la mise a jour ne peut pas etre ecrit dans $GITDIR ; rien n'a ete change" 1
 fi
 purger_caches || { annuler; fin "ECHEC - les caches Python du code ne peuvent pas etre effaces ; l'ancienne version est remise, rien n'a ete relance" 1; }
@@ -1433,14 +1468,14 @@ revenir() {
   # La marge avant une regle que l'ancienne version ne connait pas, de nouveau ; puis le
   # garde : la demande de redemarrage que fera la commande de l'ancienne version ne part
   # qu'apres une confirmation a cet instant (quorum, ou systemd qui dit encore « arrete »),
-  # la pointe sous la marge.
+  # la pointe sous la marge dans les deux cas.
   if ! retour_possible; then
     remettre_nouvelle
     fin "ECHEC - $1 ; RETOUR IMPOSSIBLE : la chaine est maintenant a moins de $MARGE_RETOUR blocs du bloc $DIVERGE, ou l'ancienne version ne pourrait plus la suivre ; la nouvelle version reste en place, a regarder maintenant" 2
   fi
   local limite=0 reprise v r
   [ -z "$DIVERGE" ] || limite=$((DIVERGE - MARGE_RETOUR))
-  if [ "$certain" = 1 ]; then ecrire_garde arrete; else ecrire_garde quorum "$limite"; fi \
+  if [ "$certain" = 1 ]; then ecrire_garde arrete "$limite"; else ecrire_garde quorum "$limite"; fi \
     || { remettre_nouvelle; fin "ECHEC - $1 ; le garde de la relance ne peut pas etre ecrit : retour abandonne, la nouvelle version reste en place" 2; }
   # shellcheck disable=SC2086
   avec_garde $RETOUR && r=0 || r=$?

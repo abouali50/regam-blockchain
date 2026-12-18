@@ -376,6 +376,7 @@ echo "preparer $(git rev-parse HEAD)" >> {log}
 # the preparation writes its unit; PREPARE_ABIME_SAUVEGARDE damages the backup meanwhile
 [ -z "$PREPARE_ECRIT_UNITE" ] || printf '%s\n' "$PREPARE_ECRIT_UNITE" > "$REGAM_UNITE_FICHIER"
 [ -z "$PREPARE_ABIME_SAUVEGARDE" ] || head -c 8 "$REGAM_UNITE_FICHIER" > .git/regam-maj-sauvegarde/regam-validator.service
+[ -z "$PREPARE_APRES" ] || eval "$PREPARE_APRES"
 exit ${{PREPARE_CODE:-0}}
 '''
 
@@ -1592,4 +1593,99 @@ def test_r5_a_remote_answer_of_two_lines_is_no_comparison(world):
     code, out = fleet(world, ["un", "deux"], world.v2, STUB_SSH_DEUX_LIGNES="1")
     assert code == 1, out
     assert "une ligne de deux valeurs attendue" in out and "TOUS LES SERVEURS" not in out
+
+
+# ---- 18 December 2026: the review of R5 (911aa78), its counter-examples ---------------
+# Each test below fails with the scripts of 911aa78 and passes with those of this revision.
+
+SAUVEGARDE_DE = ".git/regam-maj-sauvegarde"
+MANIFESTES_ABIMES = {
+    "vide": f": > {SAUVEGARDE_DE}/manifeste",
+    "une-ligne": f"head -n 1 {SAUVEGARDE_DE}/manifeste > m && mv m {SAUVEGARDE_DE}/manifeste",
+    "doublon": f"head -n 1 {SAUVEGARDE_DE}/manifeste > m && head -n 1 {SAUVEGARDE_DE}/manifeste >> m"
+               f" && mv m {SAUVEGARDE_DE}/manifeste",
+    "sans-fin-de-ligne": f"printf '%s' \"$(cat {SAUVEGARDE_DE}/manifeste)\" > m && mv m {SAUVEGARDE_DE}/manifeste",
+    "empreinte-de-63": f"sed -i '1s/^.//' {SAUVEGARDE_DE}/manifeste",
+}
+
+
+@pytest.mark.parametrize("abime", sorted(MANIFESTES_ABIMES))
+def test_r6_02_a_manifest_that_is_not_complete_is_never_trusted(world, abime):
+    """The preparation writes its unit and a new shortcut, the manifest of the backup is
+    damaged meanwhile, then the update is cancelled. R5 took an empty or short manifest
+    for a whole one: it put back nothing (or the unit only), said « remise », code 1, and
+    deleted the backup. Exactly the two entries are required: nothing is put in place,
+    the backup is kept, code 2, and the next run stops."""
+    unit, shortcut = world.tmp / "regam-validator.service", world.tmp / "raccourci-regam"
+    shortcut.write_text("#!/bin/sh\nexec regam \"$@\"\n")
+    code, out = update(world, world.v2, PREPARE_ECRIT_UNITE="[Service]",
+                       PREPARE_APRES=f"echo abime > {shortcut}; {MANIFESTES_ABIMES[abime]}", PREPARE_CODE="1")
+    backup = world.server / SAUVEGARDE_DE
+    assert backup.is_dir() and (backup / "a-regarder").exists(), out
+    assert code == 2, out
+    assert "absente ou abimee : rien n'est remis" in out and "la sauvegarde est gardee" in out
+    assert unit.read_text() == "[Service]\n" and shortcut.read_text() == "abime\n"   # nothing half put back
+    assert head(world) == world.v1 and requests(world) == 0
+    code, out = update(world, world.v2)
+    assert code == 1 and "a regarder (puis supprimer ce dossier)" in out, out
+
+
+def test_r6_02_a_resume_with_a_damaged_backup_keeps_it_and_stops(world):
+    """An update killed before the restart, whose backup was then damaged (its manifest
+    emptied). R5 stopped with code 1 (« rien n'a ete change ») and left no mark: the next
+    run did the same, with nothing to say that the unit of before cannot be shown intact.
+    Code 2, the backup is kept, and every next run stops until someone has looked."""
+    proc = start(world, world.v2, PREPARE_SLEEP="30")
+    wait_for(world.log, f"preparer {world.v2}")
+    proc.kill()
+    proc.wait()
+    subprocess.run(["pkill", "-f", "sleep 30"], check=False)
+    backup = world.server / SAUVEGARDE_DE
+    (backup / "manifeste").write_text("")
+    code, out = update(world, world.v2)
+    assert code == 2, out
+    assert "reprise : la sauvegarde" in out and "elle est gardee" in out and requests(world) == 0
+    assert (backup / "a-regarder").exists()
+    code, out = update(world, world.v2)
+    assert code == 1 and "a regarder (puis supprimer ce dossier)" in out, out
+
+
+def test_r6_the_guard_checks_the_margin_when_systemd_says_stopped(world):
+    """The new version falls for good (systemd: « failed »), back to the old one: no vote
+    to take away, but the margin before the rule of block 1300 still counts (margin 100).
+    During the old version's command, the chain goes past it (the test moves it 300 blocks
+    on). R5's guard only asked systemd, and the restart went. It checks the height too."""
+    near = side_version(world, "2.5", {GENESIS: {"regle_a": 1300}})
+    flag, done = world.state / "avance", threading.Event()
+
+    def jump():
+        while not done.is_set():
+            if flag.exists():
+                (world.state / "validator_down").unlink(missing_ok=True)
+                for n in (world.node, world.gateway):
+                    n.base += 300
+                flag.unlink()
+                return
+            time.sleep(0.05)
+    threading.Thread(target=jump, daemon=True).start()
+    try:
+        code, out = update(world, near, FAILED_VERSION="2.5", REGAM_MARGE_RETOUR="100",
+                           AVANT_RELANCE_V="1.0", AVANT_RELANCE=f"touch {flag}; sleep 2")
+    finally:
+        done.set()
+    assert requests(world) == 1, out                                   # the update's only
+    assert code == 2, out
+    assert "systemd dit que le validateur est arrete (failed)" in out
+    assert "(limite 1200)" in out and "RETOUR REFUSE juste avant la demande de relance" in out
+    assert head(world) == near
+
+
+def test_r6_a_count_of_lines_written_as_on_macos_is_no_reason_to_stop(world):
+    """On macOS, « wc -l » writes spaces before the number. R5's lire_distant() compared
+    that with « 1 », and the lot stopped at every server. One line is told otherwise."""
+    (world.bin / "wc").write_text('#!/bin/bash\n/usr/bin/wc "$@" | sed "s/^/       /"\n')
+    (world.bin / "wc").chmod(0o755)
+    code, out = fleet(world, ["un", "deux"], world.v2)
+    assert code == 0, out
+    assert "TOUS LES SERVEURS SONT A JOUR (2 sur 2)" in out
 

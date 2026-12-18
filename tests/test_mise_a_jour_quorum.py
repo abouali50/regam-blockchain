@@ -77,6 +77,8 @@ class Bench:
         db.commit()
         db.close()
         self.copied = 0
+        self.slow = 0.0                   # seconds the clock gains at each read of the API
+        self.offset = 0.0
 
     def step(self, n=1):
         for _ in range(n):
@@ -117,6 +119,7 @@ class Bench:
 
     def urlopen(self, url, timeout=None):
         assert url.startswith("http://127.0.0.1:26601/")
+        self.offset += self.slow
         return io.BytesIO(json.dumps(self.route(urlparse(url).path)).encode())
 
     def tick(self, _seconds):
@@ -141,7 +144,9 @@ class Bench:
     def run(self, argv):
         source = control_source()
         out = io.StringIO()
+        real = time.time
         with patch.object(urllib.request, "urlopen", self.urlopen), patch.object(time, "sleep", self.tick), \
+                patch.object(time, "time", lambda: real() + self.offset), \
                 patch.object(sys, "argv", argv), patch.object(sys, "stdout", out):
             try:
                 exec(compile(source, "mise-a-jour.sh:controle", "exec"), {"__name__": "__main__"})
@@ -294,4 +299,56 @@ def test_r5_01_an_old_decision_or_a_chain_too_near_the_limit_refuses(tmp_path):
     bench.step(2)
     code, out = bench.confirm("confirmation", limit=bench.target.chain.height)
     assert code == 1 and "trop pres de la regle nouvelle" in out, out
+
+
+# ---- R6-01: the last read of the chain, then the age and the margin ------------------
+
+def test_r6_01_a_block_that_comes_during_the_last_reads_is_seen(tmp_path):
+    """The decision is taken at the tip T; no block since. While the confirmation reads the
+    time of block T (its freshness), blocks T+1 and T+2 come, the silent peer gone: the
+    votes for T+1 are 30 without the target (quorum 34). R5 read that time after its last
+    look at the tip, answered « nothing new » and let the request go. The tip is read again
+    after every other read: the new blocks are seen, refused."""
+    bench = Bench(tmp_path)
+    bench.step()
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 0, out
+    tip = int(bench.decision.read_text().split()[0])
+    assert bench.target.chain.height == tip
+    bench.silent_from = tip + 1
+    bench.burst[tip - 1] = 2                     # T+1 and T+2 come as block T-1 is read again
+    code, out = bench.confirm("confirmation juste avant la relance")
+    assert bench.target.chain.height == tip + 2
+    assert code == 1, out
+    assert f"blocs {tip} a {tip + 1}" in out and f"pas de quorum au bloc {tip + 1}" in out
+    weights, need = bench.weights_without_target(tip + 1, tip + 1)
+    assert need == 34 and weights == [30]
+    assert bench.stopping_the_target_stops_the_chain()
+
+
+def test_r6_01_the_age_of_the_decision_is_checked_last(tmp_path):
+    """A decision of 29.8 s when the confirmation starts; its reads take a little time
+    (0.1 s by read of the API, a slow server). R5 looked at the age first only, and said
+    « yes » to a decision older than 30 s. The age is looked at last: refused."""
+    bench = Bench(tmp_path)
+    bench.step()
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 0, out
+    bench.step(2)
+    tip, _, fp = bench.decision.read_text().split()
+    bench.decision.write_text(f"{tip} {time.time() - 29.8} {fp}\n")
+    bench.slow = 0.1
+    code, out = bench.confirm("confirmation juste avant la relance")
+    assert code == 1, out
+    assert "au moment de repondre, plus de 30 s" in out
+
+
+def test_r6_01_a_fresh_decision_with_quick_reads_still_goes(tmp_path):
+    bench = Bench(tmp_path)
+    bench.step()
+    code, out = bench.check("controle juste avant l'arret")
+    assert code == 0, out
+    bench.step(2)
+    code, out = bench.confirm("confirmation juste avant la relance")
+    assert code == 0 and "le quorum tient toujours sans celui-ci" in out, out
 

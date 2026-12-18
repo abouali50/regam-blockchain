@@ -72,11 +72,13 @@ Ce que le script vérifie, dans l'ordre :
    l'unité systemd d'avant, et rien n'est relancé.
 4. **La relance du validateur seul** (`deploy/validator.sh relancer`). Sa **demande de
    redémarrage** (`systemctl restart regam-validator`) passe par un **garde** : à
-   l'instant même, il relit la dernière hauteur et **les votes devenus vérifiables depuis
-   la décision** ; chacun de ces blocs doit garder le quorum sans ce validateur, le comité
-   doit être celui de la décision, et la décision doit avoir au plus 30 secondes. Si
-   aucun bloc n'est venu depuis, le dernier bloc doit avoir au plus 30 secondes (une
-   chaîne arrêtée ne démontre rien). Sinon, la demande **ne part pas** : rien n'est
+   l'instant même, il relit **les votes devenus vérifiables depuis la décision**, le
+   comité et l'heure du dernier bloc, puis la hauteur **en dernier** : si un bloc est
+   venu pendant ces lectures, il recommence. Chacun de ces blocs doit garder le quorum sans
+   ce validateur, le comité doit être celui de la décision, et le dernier bloc doit avoir
+   au plus 30 secondes (une chaîne arrêtée ne démontre rien). Puis, sans plus rien lire :
+   la marge d'activation (au retour) et l'âge de la décision, au plus 30 secondes **au
+   moment de répondre**. Sinon, la demande **ne part pas** : rien n'est
    arrêté, l'ancienne version est remise, code 1. Puis **la relecture
    de la chaîne** : quelques secondes depuis le point de reprise ; sans lui, toute la chaîne
    (454 039 blocs en 1 317 s à Paris le 16 décembre 2026). Le script attend tant que **le
@@ -146,7 +148,9 @@ code 2. Le retour est **refusé** :
   boucle, ou une lecture ratée de systemd **ne prouvent pas** qu'il ne vote pas : le quorum
   des autres doit alors être démontré, avec les votes comptés, sur des blocs récents, puis
   **confirmé par le même garde** à la demande de redémarrage de la commande de l'ancienne
-  version (et, si systemd disait « arrêté », le garde vérifie qu'il le dit encore). Si la
+  version (et, si systemd disait « arrêté », le garde vérifie qu'il le dit encore, et que
+  la chaîne est encore sous la marge : sa hauteur est estimée comme au début du retour,
+  au moins un bloc toutes les 2 secondes, ou lue si l'API répond encore). Si la
   participation ne peut pas être lue, ou si le garde refuse, le retour est refusé : la
   nouvelle version reste (avec son unité systemd), et la ligne RESULTAT donne la commande
   du retour à la main, à lancer seulement après avoir vérifié le quorum.
@@ -173,12 +177,16 @@ les deux sens.
 `regam-validator.service` et le raccourci `/usr/local/bin/regam` sont copiés dans un
 dossier temporaire ; chaque copie est **comparée à l'original** et son empreinte SHA-256
 est écrite dans un manifeste ; seulement alors le dossier devient la sauvegarde. Une copie
-incomplète (disque plein) arrête tout : rien n'a été changé, l'original reste intact. Pour
-remettre l'unité d'avant (annulation), la sauvegarde doit avoir les empreintes de son
-manifeste ; chaque fichier est copié à côté, vérifié, puis mis en place, puis vérifié de
-nouveau. Si l'intégrité ne peut pas être démontrée, rien n'est remis, **la sauvegarde est
-gardée**, le code est **2**, et le lancement suivant refuse de commencer tant que quelqu'un
-n'a pas regardé (puis supprimé le dossier `.git/regam-maj-sauvegarde`).
+incomplète (disque plein) arrête tout : rien n'a été changé, l'original reste intact. Une
+sauvegarde n'est crue intacte que si son manifeste est complet (il finit par une fin de
+ligne) et a **exactement deux lignes**, une pour l'unité et une pour le raccourci, chacune
+« empreinte SHA-256 (64 caractères hexadécimaux) et nom » ou « absent et nom » (et le
+fichier n'est alors pas dans la sauvegarde), et que chaque copie a l'empreinte donnée.
+Pour remettre l'unité d'avant (annulation), chaque fichier est copié à côté, vérifié, puis
+mis en place, puis vérifié de nouveau. Si l'intégrité ne peut pas être démontrée (à
+l'annulation, ou à la reprise d'une mise à jour coupée), rien n'est remis, **la sauvegarde
+est gardée**, le code est **2**, et le lancement suivant refuse de commencer tant que
+quelqu'un n'a pas regardé (puis supprimé le dossier `.git/regam-maj-sauvegarde`).
 
 **Une seule mise à jour à la fois** sur un serveur (verrou `/run/lock/regam-mise-a-jour.lock`).
 

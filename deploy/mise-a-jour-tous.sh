@@ -150,9 +150,9 @@ lire_distant() {
   set -e
   [ "$c" = 0 ] || arret "lecture de l'API du validateur de $3 impossible (code $c${2:+, bloc $2}) : rien n'est compare"
   LU1=""; LU2=""; RESTE=""
-  # exactement une ligne, de deux valeurs
-  [ -n "$out" ] && [ "$(printf '%s\n' "$out" | wc -l)" = 1 ] && read -r LU1 LU2 RESTE <<< "$out" \
-    && [ -n "$LU1" ] && [ -n "$LU2" ] && [ -z "$RESTE" ] \
+  # exactement une ligne, de deux valeurs (sans wc -l, dont la sortie differe sur macOS)
+  case "$out" in ""|*$'\n'*) arret "reponse inattendue de l'API du validateur de $3 : une ligne de deux valeurs attendue (« $out »)" ;; esac
+  read -r LU1 LU2 RESTE <<< "$out" && [ -n "$LU1" ] && [ -n "$LU2" ] && [ -z "$RESTE" ] \
     || arret "reponse inattendue de l'API du validateur de $3 : une ligne de deux valeurs attendue (« $out »)"
 }
 # La chaine du serveur $1 est-elle celle du serveur $2 ?
