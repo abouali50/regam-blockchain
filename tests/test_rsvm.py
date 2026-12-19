@@ -614,9 +614,9 @@ def test_assembleur_etiquettes_tailles_et_erreurs():
 
 
 # ============================================================ as transactions
-def test_le_mainnet_n_a_pas_la_regle_une_nouvelle_chaine_l_a():
+def test_le_mainnet_a_la_regle_au_bloc_1_247_401_une_nouvelle_chaine_des_le_debut():
     heights = activation_heights(bytes.fromhex(MAINNET))
-    assert heights[CONTRACTS] == NEVER and CONTRACTS not in ACTIVATIONS[MAINNET]
+    assert heights[CONTRACTS] == 1_247_401 and ACTIVATIONS[MAINNET][CONTRACTS] == 1_247_401   # 0.9.3.2
     assert heights[TOKENS] == 300_601 and heights["mandate_lock"] == 205_201   # untouched
     assert activation_heights(b"\x01" * 32)[CONTRACTS] == 0
 
@@ -1158,7 +1158,7 @@ def test_v01_avant_sa_hauteur_l_en_tete_reste_celui_d_avant():
         early._check_static(forged)
 
 
-def test_v01_le_mainnet_n_a_pas_la_regle():
+def test_v01_le_mainnet_a_la_regle_avec_les_contrats():
     heights = activation_heights(bytes.fromhex(MAINNET))
-    assert heights[CONTRACT_RECEIPTS] == NEVER and CONTRACT_RECEIPTS not in ACTIVATIONS[MAINNET]
+    assert heights[CONTRACT_RECEIPTS] == heights[CONTRACTS] == 1_247_401   # 0.9.3.2
     assert activation_heights(b"\x01" * 32)[CONTRACT_RECEIPTS] == 0

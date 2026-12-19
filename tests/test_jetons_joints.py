@@ -370,11 +370,11 @@ def test_regle_eteinte_la_chaine_donne_exactement_ce_qu_elle_donnait_avant():
 
 
 # ==================================================================== le réseau
-def test_le_mainnet_n_a_pas_la_regle_et_une_chaine_neuve_l_a():
+def test_le_mainnet_a_la_regle_avec_les_contrats_et_une_chaine_neuve_des_le_debut():
     assert CALL_TOKENS in RULES
-    assert CALL_TOKENS not in ACTIVATIONS[MAINNET]
+    assert ACTIVATIONS[MAINNET][CALL_TOKENS] == 1_247_401                 # 0.9.3.2
     heights = activation_heights(bytes.fromhex(MAINNET))
-    assert heights[CALL_TOKENS] == NEVER and heights[CONTRACTS] == NEVER
+    assert heights[CALL_TOKENS] == heights[CONTRACTS] == 1_247_401
     assert heights[TOKENS] == 300_601                               # les règles programmées restent
     assert activation_heights(b"\x01" * 32)[CALL_TOKENS] == 0
 
