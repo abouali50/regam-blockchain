@@ -240,10 +240,13 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
             // Votes that came after the block was final are carried by the next block:
             // the chain's own record of who signed is the one to show.
             let mut signers: BTreeSet<Address> = kept.commit.votes.iter().map(|v| v.validator).collect();
-            match l.blocks.get(&(height + 1)) {
-                Some(after) => signers.extend(after.block.votes.iter().map(|v| v.validator)),
-                None => signers.extend(chain.tip_votes.keys().copied()),
-            }
+            // The votes the chain itself checked and counted: those the next block carries,
+            // or, for the last block, those checked one by one (regam/rpc.py says the same).
+            let counted: BTreeSet<Address> = match l.blocks.get(&(height + 1)) {
+                Some(after) => after.block.votes.iter().map(|v| v.validator).collect(),
+                None => chain.tip_votes.keys().copied().collect(),
+            };
+            signers.extend(counted.iter().copied());
             let txs = block.txs.iter().map(|tx| {
                 let mut fields = vec![
                     ("hash", J::hex(&tx.hash())),
@@ -285,6 +288,7 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
                 ("receipts_out", J::n(0)),
                 ("commit_round", J::n(kept.commit.round)),
                 ("signers", J::List(signers.iter().map(|a| J::s(format_address(a))).collect())),
+                ("counted_signers", J::List(counted.iter().map(|a| J::s(format_address(a))).collect())),
             ]))
         }
         ("POST", ["tx"]) => {

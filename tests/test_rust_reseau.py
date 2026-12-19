@@ -352,6 +352,7 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
                     assert py[:2] == rs[:2] and list(py_block) == list(rs_block), height
                     if height == top:                                # late votes for the tip reach validators only
                         assert set(rs_block.pop("signers")) <= set(py_block.pop("signers"))
+                        assert set(rs_block.pop("counted_signers")) <= set(py_block.pop("counted_signers"))
                     assert {k: v for k, v in py_block.items() if k not in measured} == \
                            {k: v for k, v in rs_block.items() if k not in measured}, height
                     assert all(rs_block[k] is None for k in measured)

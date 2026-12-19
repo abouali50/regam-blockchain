@@ -301,8 +301,10 @@ def test_a_double_voter_has_no_deposit_left_so_no_share_and_cannot_mine_again():
 
 
 def test_with_a_partial_confiscation_a_barred_identity_would_keep_its_remaining_shares():
-    """Not the case of the mainnet (the whole deposit is confiscated), written down so that
-    a network with a smaller slash_bps knows it: the deposit left counts, as for anyone."""
+    """A smaller slash_bps than the program's 10 000 (the whole deposit), written down so
+    that a network with one knows it: the deposit left counts, as for anyone. The value in
+    the official genesis of the mainnet is read with deploy/lire-genese.py before an
+    installation (docs/PARTS-SELON-DEPOT.md)."""
     from dataclasses import replace
     params = replace(P, slash_bps=5_000)
     st = State(params)
@@ -319,3 +321,72 @@ def test_with_a_partial_confiscation_a_barred_identity_would_keep_its_remaining_
     # 4 deposits, half confiscated: 2 left, as many shares as the identity never barred
     assert st.get(keys[1].address).stake == 2 * D and st.get(keys[1].address).jailed
     assert [st.get(kp.address).balance - b for kp, b in zip(keys, before)] == [300 * UNIT, 300 * UNIT]
+
+
+def test_a_barred_identity_that_deposits_again_is_paid_on_its_earlier_ticket():
+    """What the code does today (final review of 0.9.3.1, point D8). The chain refuses a new
+    ticket from a barred identity, but not a new deposit: a STAKE transaction is not
+    refused for a barred account. A ticket recorded before the sanction, in the same
+    epoch, then has a deposit behind it again when the epoch is paid, and is paid by
+    deposit like anyone else's. No rule was changed: excluding barred accounts from the
+    payment would be a new consensus rule, to be decided separately."""
+    from regam.state import apply_tx
+    pool = 900 * UNIT
+    st, keys = a_state([D, 2 * D, 5 * D], pool)
+    barred = keys[2]
+    st.slash(barred.address)
+    acc = st.get(barred.address)
+    assert acc.jailed and acc.stake == 0
+    # a new deposit of 3 D, sent after the sanction and before the end of the epoch
+    st.mut(barred.address).balance = 3 * D + FEE
+    st.total_supply += 3 * D + FEE
+    part = apply_tx(st, stake(barred, 3 * D, acc.nonce, FEE, CID), FEE, 1)
+    st.mut(KeyPair.generate().address).balance += part           # the block's proposer
+    acc = st.get(barred.address)
+    assert acc.jailed and acc.stake == 3 * D                    # accepted while barred
+    # 6 deposits behind the 3 tickets: 1, 2 and 3 shares of 150 RGC
+    assert gains(st, keys) == [pool // 6, 2 * (pool // 6), 3 * (pool // 6)]
+    # without the new deposit, the same ticket receives nothing
+    st, keys = a_state([D, 2 * D, 5 * D], pool)
+    st.slash(keys[2].address)
+    assert gains(st, keys) == [pool // 3, 2 * (pool // 3), 0]
+
+
+def test_at_the_epoch_boundary_a_new_deposit_counts_only_before_the_payment_block():
+    """Second review of R2 (17 December 2026, point D8, « depot_local.py »), on five
+    validators in memory with epochs of five blocks: a validator votes twice (proved in
+    block 3); its ticket of the epoch was recorded before. No new deposit: its ticket gets
+    nothing. A new deposit of 3 tranches before the payment block: paid by it, 3 shares
+    of 43 (40 for the four others). The same deposit in the payment block itself: nothing,
+    the epoch is closed before the transactions of that block. The state roots of the five
+    agree, the supply is kept. The rules are not changed."""
+    from test_regam import LocalNetwork, PREVOTE, h, make_vote
+    D_ = P.min_deposit
+    for mode in ("none", "before", "boundary"):
+        net, vkeys, _ = LocalNetwork.create([10 * D_] * 5, {}, P, liquid=4 * D_)
+        chain = net.nodes[0].chain
+        st = chain.state
+        barred = vkeys[2]
+        net.step()
+        assert net.mine() == 5
+        for label in (b"x", b"y"):                       # two votes for one step: a proof
+            net.broadcast_vote(make_vote(barred, CID, 0, 2, 0, PREVOTE, h(b"regam/test", label)))
+        net.step()
+        assert barred.address in st.tickets
+        block, _ = net.step()
+        assert len(block.evidence) == 1 and st.get(barred.address).jailed and st.get(barred.address).stake == 0
+        if mode == "before":
+            assert net.submit(stake(barred, 3 * D_, st.get(barred.address).nonce, FEE, CID)) == 5
+        net.step()
+        net.step()
+        assert chain.height == 5 and len(st.tickets) == 5
+        before, pool = st.get(barred.address).balance, st.ticket_pool
+        if mode == "boundary":
+            assert net.submit(stake(barred, 3 * D_, st.get(barred.address).nonce, FEE, CID)) == 5
+        block, _ = net.step()                            # block 6: the epoch is paid
+        acc = st.get(barred.address)
+        gains = acc.balance - before + (3 * D_ + block.header.base_fee if mode == "boundary" else 0)
+        assert gains == (3 * (pool // 43) if mode == "before" else 0), mode
+        assert len({n.chain.state.root() for n in net.nodes}) == 1 and st.check_supply()
+        assert acc.jailed and barred.address not in chain.validators
+        assert acc.stake == (0 if mode == "none" else 3 * D_)
