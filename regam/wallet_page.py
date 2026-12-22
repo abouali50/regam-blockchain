@@ -38,6 +38,14 @@ POOL_CANCEL = selector_of("cancel()").to_bytes(4, "big").hex()
 # And the two of "Mes pools": the end of the lock pushed back, the liquidity taken out.
 POOL_EXTEND = selector_of("extend(u256)").to_bytes(4, "big").hex()
 POOL_WITHDRAW = selector_of("withdraw()").to_bytes(4, "big").hex()
+# The market of unique pieces (docs/exemples-rsvm/marche-nft.rsc), tab "Marché NFT": the
+# fingerprint of its code, as GET /contract/<address> gives it, and the functions the
+# wallet calls by itself. A test compiles the example again and compares
+# (tests/test_marche_nft_page.py): a market with another code is not recognised.
+MARKET_HASH = "0c53a669b61d16e90460b17508504c532596d5483fae7ba6850157cb5210136d"
+MARKET_SELECTORS = {name: selector_of(sig).to_bytes(4, "big").hex() for name, sig in (
+    ("SELL", "sell(u256)"), ("BUY", "buy(u256,u256)"), ("WITHDRAW", "withdraw(u256,u256)"),
+    ("SELLER", "seller_of(u256,u256)"), ("PRICE", "price_of(u256,u256)"))}
 
 _PAGE = r"""<!doctype html>
 <html lang="fr">
@@ -451,6 +459,12 @@ function home() {
       views['Contrats'] = contractsView;
       const b = tab('Contrats');
       tabs.insertBefore(b, tabs.children[3] || null);
+    }
+    // The market of unique pieces: only where a piece can be joined to a call.
+    if (s.contracts && s.contract_nfts && !views['Marché NFT']) {
+      views['Marché NFT'] = marketView;
+      tabs.insertBefore(tab('Marché NFT'), tabs.children[4] || null);
+      if (marketLink()) show('Marché NFT');
     }
     if (want && s.contracts && !views['Pool']) {
       views['Pool'] = () => poolView(want);
@@ -1091,6 +1105,158 @@ function contractsView() {
     file, paste, el('button', {class: 'light', on: {click: () => load(paste.value)}}, 'Charger le texte collé'), box, out);
 }
 
+// ------------------------------------------ the market of unique pieces (NFT)
+// The example market (docs/exemples-rsvm/marche-nft.rsc) as buttons: sell a piece of
+// this wallet, buy one, take one back. The market is a contract anybody may deploy, and
+// a link (#/marche/<address>) or a field only chooses it: it is checked with the node
+// (the code of the market this page knows, or nothing is offered). What is for sale is
+// read from the chain: the pieces the contract holds, each with the seller and the price
+// the contract answers. Seller and price are asked again when a button is pressed, and
+// nothing is signed before the same question as for any transaction. The contract takes
+// the exact price or refuses: a buyer never pays more than the price shown.
+const MARKET_HASH = '__MARKET_HASH__', MARKET_SELL = '__MARKET_SELL__', MARKET_BUY = '__MARKET_BUY__',
+      MARKET_WITHDRAW = '__MARKET_WITHDRAW__', MARKET_SELLER = '__MARKET_SELLER__', MARKET_PRICE = '__MARKET_PRICE__',
+      MARKET_GAS = 150000, MARKET_MOST = 40;
+const MARKET_WHY = {
+  'join the piece to sell': 'Aucune pièce n’a été jointe à la mise en vente.',
+  'price must not be zero': 'Le prix ne peut pas être zéro.',
+  'not for sale': 'Cette pièce n’est plus en vente.',
+  'pay the exact price': 'Le prix a changé : il faut payer le prix exact.',
+  'only the seller': 'Seul le vendeur peut retirer cette pièce de la vente.',
+};
+const marketKey = () => 'regam-marche-' + CHAIN_ID;
+function marketLink() { const m = location.hash.match(/^#\/marche\/(RG[0-9a-f]{72})$/); return m ? m[1] : null; }
+function marketKnown() {
+  try { const a = localStorage.getItem(marketKey()); return /^RG[0-9a-f]{72}$/.test(a || '') ? a : null; }
+  catch (e) { return null; }
+}
+async function marketRead(at, selector, cid, number) {   // one free reading of the contract
+  const r = await api('/contract/call', {to: at, data: hex(concat(unhex(selector), unhex(cid), be(BigInt(number), 32))), from: wallet.address});
+  if (!r.success || r.output.length !== 64) throw new Error('le marché ne répond pas');
+  return r.output;
+}
+async function marketOffer(at, cid, number) {            // who sells this piece, and for how much: null if nobody
+  const seller = await marketRead(at, MARKET_SELLER, cid, number);
+  if (/^0+$/.test(seller)) return null;
+  return {seller: formatAddress(unhex(seller)), price: BigInt('0x' + await marketRead(at, MARKET_PRICE, cid, number))};
+}
+function marketView() {
+  const title = () => el('h2', {}, 'Marché NFT');
+  const root = el('div', {id: 'marche'}), note = el('div', {id: 'marche-note'});
+  const who = wallet.address;
+  let at = null;
+  const ask = why => {
+    const field = el('input', {id: 'marche-adresse', placeholder: 'RG… (adresse du marché)', autocomplete: 'off', spellcheck: 'false'});
+    root.replaceChildren(title(),
+      el('p', {class: 'muted'}, 'Un marché est un contrat. Colle ici son adresse une fois : ce navigateur la retient pour ce réseau.'),
+      why ? el('div', {class: 'msg bad', id: 'marche-refuse'}, why) : '',
+      el('label', {for: 'marche-adresse'}, 'Adresse du marché'), field,
+      el('button', {id: 'marche-ouvrir', on: {click: () => open(field.value.trim())}}, 'Ouvrir ce marché'));
+  };
+  const open = async address => {
+    root.replaceChildren(title(), el('p', {class: 'muted'}, 'lecture de la chaîne…'));
+    try {
+      parseAddress(address);
+      if ((await api('/contract/' + address)).code_hash !== MARKET_HASH)
+        return ask('Ce contrat n’est pas un marché reconnu. Rien ne sera signé pour lui.');
+    } catch (e) { return ask(e.refused ? 'Aucun marché à cette adresse sur ce réseau.' : e.message); }
+    at = address;
+    try { localStorage.setItem(marketKey(), address); } catch (e) { /* comfort only */ }
+    draw();
+  };
+  const name = q => keep(q.symbol + ' n° ' + q.number) + (q.label ? ' — ' + keep(q.label) : '');
+  const short = id => id.slice(0, 10) + '…' + id.slice(-6);
+  const row = (q, ...kids) => el('div', {class: 'asset', style: 'padding:10px 0;border-bottom:1px solid var(--line)'},
+    el('b', {}, name(q)), el('div', {class: 'muted'}, keep(q.name)),
+    el('div', {class: 'mono muted'}, 'collection ' + keep(short(q.collection))), ...kids);
+  // A piece of the market: its offer asked again, then one transaction, then the page again.
+  async function act(q, btn, box, what) {
+    try {
+      if (!wallet || wallet.address !== who) return;
+      if ((await api('/contract/' + at)).code_hash !== MARKET_HASH) throw new Error('ce contrat n’est pas un marché reconnu, rien n’est signé');
+      const r = await what();
+      if (!r) return;
+      if (!r.rec.success) { const why = refusal(r.rec); say(box, (MARKET_WHY[why] || 'Refusé par le contrat : ' + why) + ' Le gas utilisé est payé, rien d’autre n’a changé.', false); return; }
+      say(note, r.done, true);
+      draw();
+    } catch (e) { say(box, e.message, false); }
+  }
+  const buy = (q, shown, btn, box) => act(q, btn, box, async () => {
+    const now = await marketOffer(at, q.collection, q.number);
+    if (!now) throw new Error('cette pièce n’est plus en vente, rien n’est signé');
+    if (now.price !== shown) {             // the page is drawn again with the price of now
+      say(note, 'Le prix a changé : il est maintenant de ' + rgcText(now.price) + '. Rien n’a été signé.', false);
+      draw(); return null;
+    }
+    const acc = await api('/account/' + who);
+    if (BigInt(acc.spendable) < now.price) throw new Error('solde insuffisant : ' + amount(acc.spendable, 4) + ' RGC disponibles, rien n’est signé');
+    const r = await contractTx(box, btn, 'Acheter la pièce ' + plain(name(q)) + ' (collection ' + short(q.collection) + ')\npour ' + amount(now.price) + ' RGC ?\n\n' +
+      'Le prix va au vendeur ' + short(now.seller) + ', la pièce vient dans ce portefeuille.\nSi l’achat échoue, tes RGC reviennent.',
+      KINDS.CONTRACT_CALL, parseAddress(at), now.price, concat(unhex(MARKET_BUY), unhex(q.collection), be(BigInt(q.number), 32)), MARKET_GAS);
+    return r && {rec: r.rec, done: 'Achat fait : la pièce ' + name(q) + ' est dans ton portefeuille, pour ' + rgcText(now.price) + '.'};
+  });
+  const takeBack = (q, btn, box) => act(q, btn, box, async () => {
+    const now = await marketOffer(at, q.collection, q.number);
+    if (!now || now.seller !== who) throw new Error('cette pièce n’est plus en vente par ce portefeuille, rien n’est signé');
+    const r = await contractTx(box, btn, 'Retirer de la vente la pièce ' + plain(name(q)) + ' (collection ' + short(q.collection) + ') ?\n\nElle revient dans ce portefeuille.',
+      KINDS.CONTRACT_CALL, parseAddress(at), 0n, concat(unhex(MARKET_WITHDRAW), unhex(q.collection), be(BigInt(q.number), 32)), MARKET_GAS);
+    return r && {rec: r.rec, done: 'La pièce ' + name(q) + ' est retirée de la vente : elle est revenue dans ton portefeuille.'};
+  });
+  const sell = (q, field, btn, box) => act(q, btn, box, async () => {
+    let price;
+    try { price = parseAmount(field.value); } catch (e) { throw new Error('prix : ' + e.message); }
+    const info = await api('/collection/' + q.collection + '/' + q.number);      // still there, still mine
+    if (info.owner !== who) throw new Error('cette pièce n’est plus dans ce portefeuille, rien n’est signé');
+    const r = await contractTx(box, btn, 'Mettre en vente la pièce ' + plain(name(q)) + ' (collection ' + short(q.collection) + ')\nau prix de ' + amount(price) + ' RGC ?\n\n' +
+      'La pièce passe au contrat du marché ' + short(at) + ' jusqu’à la vente.\nTu peux la retirer de la vente quand tu veux. Elle revient si l’appel échoue.',
+      KINDS.CONTRACT_CALL_NFT, parseAddress(at), 0n,
+      concat(unhex(q.collection), be(BigInt(q.number), 8), unhex(MARKET_SELL), be(price, 32)), MARKET_GAS);
+    return r && {rec: r.rec, done: 'La pièce ' + name(q) + ' est en vente au prix de ' + rgcText(price) + '.'};
+  });
+  let turn = 0;
+  async function draw() {
+    const mine = ++turn;
+    const forSale = el('div', {id: 'marche-ventes'}, el('p', {class: 'muted'}, 'lecture de la chaîne…'));
+    const own = el('div', {id: 'marche-miennes'});
+    root.replaceChildren(title(),
+      el('p', {class: 'muted'}, 'Marché ', el('span', {class: 'mono'}, keep(short(at))), ' · le prix va au vendeur, le marché ne garde rien.'),
+      el('div', {class: 'row'},
+        el('button', {class: 'light', id: 'marche-actualiser', on: {click: () => { note.textContent = ''; note.className = ''; draw(); }}}, 'Actualiser'),
+        el('button', {class: 'light', on: {click: () => { try { localStorage.removeItem(marketKey()); } catch (e) {} at = null; ask(''); }}}, 'Changer de marché')),
+      note, el('h3', {style: 'margin-top:18px'}, 'En vente'), forSale, el('h3', {style: 'margin-top:18px'}, 'Mes pièces à vendre'), own);
+    try {
+      const [there, here] = await Promise.all([api('/assets/' + at), api('/assets/' + who)]);
+      const offers = [];
+      for (const q of there.pieces.slice(0, MARKET_MOST)) {
+        const o = await marketOffer(at, q.collection, q.number);
+        if (o) offers.push([q, o]);                    // a piece given to the contract without a sale is not for sale
+      }
+      if (mine !== turn || !root.isConnected) return;
+      forSale.textContent = '';
+      if (!offers.length) forSale.append(el('p', {class: 'muted'}, 'Aucune pièce en vente pour l’instant.'));
+      for (const [q, o] of offers) {
+        const box = el('div'), isMine = o.seller === who;
+        const btn = el('button', {class: isMine ? 'light' : '', on: {click: () => isMine ? takeBack(q, btn, box) : buy(q, o.price, btn, box)}},
+                       isMine ? 'Retirer de la vente' : 'Acheter');
+        forSale.append(row(q,
+          el('div', {class: 'row', style: 'justify-content:space-between'},
+            el('span', {class: 'muted'}, isMine ? 'vendue par toi' : 'vendeur ' + keep(short(o.seller))), el('b', {}, rgcText(o.price))),
+          btn, box));
+      }
+      if (there.more || there.pieces.length > MARKET_MOST) forSale.append(el('p', {class: 'muted'}, 'Liste limitée aux premières pièces.'));
+      if (!here.pieces.length) own.append(el('p', {class: 'muted'}, 'Ce portefeuille n’a aucune pièce à vendre.'));
+      for (const q of here.pieces) {
+        const box = el('div'), field = el('input', {inputmode: 'decimal', autocomplete: 'off', placeholder: 'prix en RGC, ex. 5'});
+        const btn = el('button', {on: {click: () => sell(q, field, btn, box)}}, 'Mettre en vente');
+        own.append(row(q, el('label', {}, 'Prix (RGC)'), field, btn, box));
+      }
+    } catch (e) { if (mine === turn) write(forSale, 'Marché indisponible : ' + e.message); }
+  }
+  const first = marketLink() || marketKnown();
+  if (first) open(first); else ask('');
+  return root;
+}
+
 // ------------------------------------------ a pool with a lock: buy from it, sell to it
 // Reached from the sheet of a pool (/pools): #/pool/<address>/acheter|vendre[/<amount>].
 // The link only chooses the pool and fills the form: anybody can write such a link. The
@@ -1680,6 +1846,10 @@ def wallet_page(chain_id: int = 7342) -> str:
                 .replace("__POOL_BUY__", POOL_BUY).replace("__POOL_SELL__", POOL_SELL)
                 .replace("__POOL_OPEN__", POOL_OPEN).replace("__POOL_CANCEL__", POOL_CANCEL)
                 .replace("__POOL_EXTEND__", POOL_EXTEND).replace("__POOL_WITHDRAW__", POOL_WITHDRAW)
+                .replace("__MARKET_HASH__", MARKET_HASH)
+                .replace("__MARKET_SELL__", MARKET_SELECTORS["SELL"]).replace("__MARKET_BUY__", MARKET_SELECTORS["BUY"])
+                .replace("__MARKET_WITHDRAW__", MARKET_SELECTORS["WITHDRAW"])
+                .replace("__MARKET_SELLER__", MARKET_SELECTORS["SELLER"]).replace("__MARKET_PRICE__", MARKET_SELECTORS["PRICE"])
                 .replace("__POOL_INIT__", POOL_INIT.hex()).replace("__POOL_RUNTIME__", POOL_RUNTIME.hex())
                 .replace("__SHARE_WARN_BP__", str(pools.CREATOR_SHARE_WARN_BP))
                 .replace("__SHARE_DANGER_BP__", str(pools.CREATOR_SHARE_DANGER_BP))
