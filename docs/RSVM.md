@@ -428,6 +428,26 @@ premier bloc : dans le doute, le recréer (`RSVM_RESET=1`).
 - Version Rust : la règle y est reproduite à l'identique (`rust/`), vérifiée par les
   vecteurs écrits par Python (machine, règles, file d'attente).
 
+### La page « Marché NFT » du portefeuille
+
+Sur un réseau qui a la règle, le portefeuille web montre un onglet **Marché NFT**. Il joue
+le marché d'exemple (`docs/exemples-rsvm/marche-nft.rsc`) avec des boutons, sans numéro de
+collection à coller :
+
+- **En vente** : les pièces que le contrat détient, chacune avec son vendeur et son prix,
+  et un bouton **Acheter** (ou **Retirer de la vente** pour ses propres pièces) ;
+- **Mes pièces à vendre** : chaque pièce du portefeuille, une case pour le prix en RGC et
+  un bouton **Mettre en vente**.
+
+Un marché est un contrat que n'importe qui peut déployer. Son adresse est donnée une fois
+(dans une case, ou par un lien `/portefeuille#/marche/<adresse>`) et le navigateur la
+retient pour ce réseau. La page vérifie auprès du nœud que le code à cette adresse est
+celui du marché d'exemple (son empreinte) : sinon elle ne propose rien et ne signe rien.
+Le vendeur et le prix sont relus au moment du clic ; le contrat n'accepte que le prix
+exact, donc un acheteur ne paie jamais plus que le prix affiché. Rien de tout cela ne
+change une règle : la page lit `/assets`, `/contract` et `/contract/call`, et envoie les
+mêmes transactions que l'onglet Contrats (`tests/test_marche_nft_page.py`).
+
 ### Ce qui reste à faire
 
 - Relecture extérieure, puis essai sur le testnet RSVM. Les prix sont décidés.
