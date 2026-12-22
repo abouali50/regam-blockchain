@@ -5,13 +5,13 @@ Auteur : Aziz Mernissi
 Le minage REGAM est **léger** : un ordinateur ordinaire suffit, il ne chauffe pas et ne
 consomme presque rien. Chaque mineur résout **un** puzzle par heure (une époque) ; résoudre
 plus vite ou avec plus de machines ne rapporte pas plus. La moitié de chaque bloc va au pool
-des mineurs, partagé à parts égales entre tous les tickets de l'heure.
+des mineurs, partagé entre les tickets de l'heure.
 
-> **Un portefeuille par personne.** Aujourd'hui chaque ticket a une part égale. Une règle
-> est écrite pour partager le pool selon le dépôt (une part par tranche de 1 000 RGC
-> bloqués) : avec elle, plusieurs portefeuilles ne rapportent rien de plus qu'un seul avec
-> le même dépôt. Elle n'est pas encore programmée sur le mainnet
-> (`docs/PARTS-SELON-DEPOT.md`).
+> **Plusieurs portefeuilles ne rapportent rien de plus.** À partir du bloc 682 201 (mardi
+> 22 décembre 2026, vers 12 h 40 UTC), le pool est partagé selon le dépôt : une part par
+> tranche de 1 000 RGC bloqués. Cinq portefeuilles de 1 000 RGC gagnent ce que gagne un
+> seul portefeuille de 5 000 RGC. Avant ce bloc, chaque ticket a une part égale. Rien à
+> télécharger : le mineur et le ticket ne changent pas (`docs/PARTS-SELON-DEPOT.md`).
 
 > **Avant le vendredi 18 décembre 2026 : télécharge le mineur de nouveau.** À partir du
 > bloc 523 801, le minage passe à la version 2 (`docs/MINAGE-V2.md`). Le mineur téléchargé

@@ -335,7 +335,7 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
             assert json.loads((await ask(here, same[0]))[2])["unbonding"]         # not an empty comparison
             assert json.loads((await ask(here, same[0]))[2])["pending_nonce"] == a.nonce + 1
 
-            own = {"is_validator", "peers", "known_addresses"}       # what depends on the node itself
+            own = {"is_validator", "peers", "known_addresses", "version"}   # what depends on the node itself
             py, rs = await ask(here, "/status"), await ask(there, "/status")
             py_status, rs_status = json.loads(py[2]), json.loads(rs[2])
             assert py[:2] == rs[:2] and list(py_status) == list(rs_status)
@@ -352,6 +352,7 @@ def test_the_rust_node_answers_the_api_as_a_python_node_does(noeud, tmp_path):
                     assert py[:2] == rs[:2] and list(py_block) == list(rs_block), height
                     if height == top:                                # late votes for the tip reach validators only
                         assert set(rs_block.pop("signers")) <= set(py_block.pop("signers"))
+                        assert set(rs_block.pop("counted_signers")) <= set(py_block.pop("counted_signers"))
                     assert {k: v for k, v in py_block.items() if k not in measured} == \
                            {k: v for k, v in rs_block.items() if k not in measured}, height
                     assert all(rs_block[k] is None for k in measured)

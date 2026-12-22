@@ -79,7 +79,7 @@ Bitcoin fait deux choses en même temps : distribuer la monnaie et décider quel
 ### Le comité BFT
 
 - Une époque dure 1 800 blocs, soit 1 heure.
-- Les candidats au comité sont les porteurs de ticket qui se déclarent candidats : seules les identités qui font tourner un nœud validateur le font. Un mineur léger sans nœud ne siège pas, et garde sa part égale du pool de tickets.
+- Les candidats au comité sont les porteurs de ticket qui se déclarent candidats : seules les identités qui font tourner un nœud validateur le font. Un mineur léger sans nœud ne siège pas, et garde sa part du pool de tickets.
 - Chaque tranche de 1 000 RGC bloquée par un candidat lui donne une voix, jusqu'à 100 voix par identité. C'est le dépôt qui pèse, pas le nombre d'identités.
 - Tant qu'il y a 201 candidats ou moins, tous siègent avec toutes leurs voix : il n'y a pas de tirage, donc aucune part de hasard. Au-delà, 201 voix sont tirées au sort parmi toutes les voix des candidats.
 - À chaque bloc, un proposeur propose et le comité vote en deux tours. Le bloc est final avec plus de 2/3 des voix (135 sur 201), donc sans fourche tant que moins de 1/3 des voix sont malhonnêtes.
@@ -102,7 +102,7 @@ Sans tirage, ces seuils ne dépendent d'aucun hasard : un attaquant qui détient
 1. **Dépôt** : bloquer au moins 1 000 RGC (paramètre à ajuster), rendus 21 jours après la sortie.
 2. **Travail** : résoudre un puzzle à difficulté fixe. Version définitive proposée le 13 décembre 2026 (règle POLW2) : **Equihash** (n = 96, k = 5), environ une seconde et quelques dizaines de Mo sur un PC ordinaire, un peu plus sur un téléphone, et **quelques microsecondes** à vérifier.
 3. **Ticket** : un seul ticket par identité et par époque. Plus de matériel ne donne pas plus de tickets, donc pas de course aux ASIC.
-4. **Récompense** : une part égale du pool de l'époque pour chaque ticket valide.
+4. **Récompense** : le pool de l'époque est partagé selon le dépôt. Chaque ticket valide compte une part par tranche de 1 000 RGC encore bloquée chez son auteur quand l'époque est payée : plusieurs identités ne rapportent rien de plus qu'une seule avec le même dépôt (règle `DEPOSIT_SHARES`, `docs/PARTS-SELON-DEPOT.md`). Sur le mainnet, à partir du bloc 682 201 (décision du 16 décembre 2026) ; avant ce bloc, chaque ticket avait une part égale. Les validateurs, qui minent aussi avec leur dépôt de validateur, en reçoivent une part plus grande : avec les dépôts de décembre 2026, environ 86 % du pool des mineurs (chiffres et exemple dans `docs/PARTS-SELON-DEPOT.md`).
 
 La difficulté ne monte pas quand le réseau grandit : c'est ce qui garde la consommation basse.
 
@@ -205,7 +205,7 @@ Aucune blockchain n'est « sans faille ». REGAM vise la résistance en profonde
 | Menace | Défense prévue |
 | --- | --- |
 | Contrôle du comité (1/3 des voix ou plus bloque, plus de 1/3 peut faire finaliser deux blocs, plus de 2/3 falsifie) | une voix par part de dépôt, pas de tirage jusqu'à 201 validateurs, dépôts confisqués en cas de double vote |
-| Fausses identités (Sybil) | voix proportionnelles au dépôt, dépôt minimum, puzzle par identité, un seul ticket par époque |
+| Fausses identités (Sybil) | voix et parts du pool proportionnelles au dépôt, dépôt minimum, puzzle par identité, un seul ticket par époque |
 | Double dépense | finalité immédiate à plus de 2/3 des votes, nonce de compte |
 | Rejeu de transaction | chain\_id et nonce dans chaque transaction |
 | Spam | frais fixes, limite par compte, taille de bloc plafonnée |
@@ -416,7 +416,7 @@ Reporté en v0.3 aux chapitres 4 et 10. À décider : remplacer le puzzle par un
 
 La v0.2 tirait le comité au sort parmi tous les porteurs de ticket. Or un mineur léger qui n'a pas de nœud serait tiré sans jamais voter. Dès que ces sièges muets dépassent un tiers du comité, la chaîne s'arrête : un essai local du testnet s'est arrêté pour cette raison.
 
-Règle retenue dans le code : chaque ticket indique si son auteur est candidat au comité, et seules les identités qui font tourner un nœud validateur se déclarent candidates. Le tirage se fait parmi les candidats. Les mineurs légers gardent leur part égale du pool.
+Règle retenue dans le code : chaque ticket indique si son auteur est candidat au comité, et seules les identités qui font tourner un nœud validateur se déclarent candidates. Le tirage se fait parmi les candidats. Les mineurs légers gardent leur part du pool.
 
 Reporté en v0.3 aux chapitres 3 et 4. Restait une question (chapitre 10) : un membre du comité qui cessait de voter gardait son siège jusqu'au tirage suivant, sans pénalité. Décision du 1er décembre 2026 : exclusion sans amende. Le code l'applique depuis la version 0.8 : 300 blocs manqués de suite, un jour hors du comité, le double à chaque récidive (chapitres 4 et 10).
 

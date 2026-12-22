@@ -29,6 +29,10 @@
 #      dans candidatures.txt, ou apres "demarrer".
 #
 #   Sans argument : met a jour un validateur deja installe (apres "git pull").
+#   En deux temps, comme le fait deploy/mise-a-jour.sh : « preparer » fait tout ce qui
+#   precede la relance (dependances, utilisateur, unite systemd, rechargement de systemd)
+#   sans arreter le validateur ; « relancer » ne fait que le redemarrer et verifier qu'il
+#   tourne. Le quorum se verifie entre les deux, au plus pres de l'arret.
 #
 #   REGAM_P2P_PORT=26600 REGAM_RPC_PORT=26601   ports (defaut ci-contre)
 #   REGAM_VALIDATOR_DATA=/var/lib/regam-validator  dossier du validateur
@@ -81,7 +85,7 @@ prepare() {
 }
 
 open_port() {
-  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+  if command -v ufw >/dev/null && grep -q "Status: active" <<< "$(ufw status 2>/dev/null)"; then
     ufw allow "$P2P_PORT/tcp" >/dev/null && echo "pare-feu ufw : port $P2P_PORT ouvert"
   elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     firewall-cmd -q --permanent --add-port="$P2P_PORT/tcp" && firewall-cmd -q --reload
@@ -91,7 +95,7 @@ open_port() {
   fi
 }
 
-install_service() {
+install_unit() {     # tout sauf l'arret : le validateur qui tourne n'est pas touche
   sed -e "s#@CODE_DIR@#$CODE_DIR#g" -e "s#@DATA_DIR@#$DATA_DIR#g" \
       "$CODE_DIR/deploy/regam-validator.service" > "$UNIT"
   cat > /usr/local/bin/regam <<WRAP
@@ -105,6 +109,10 @@ WRAP
   chmod 700 "$DATA_DIR"
   systemctl daemon-reload
   systemctl enable -q regam-validator
+}
+
+install_service() {
+  install_unit
   systemctl restart regam-validator
 }
 
@@ -169,7 +177,21 @@ case "$ACTION" in
     systemctl is-active --quiet regam-validator || die "le service ne redemarre pas : journalctl -u regam-validator -n 50"
     echo "validateur relance, hauteur ${H:-$(height)}"
     ;;
+  preparer)
+    [ -e "$DATA_DIR/genesis.json" ] || die "aucun validateur installe ici (voir l'aide en tete de ce script)"
+    step "Preparation de la relance (le validateur continue de tourner)"
+    prepare
+    install_unit
+    echo "pret a relancer"
+    ;;
+  relancer)
+    [ -e "$DATA_DIR/genesis.json" ] || die "aucun validateur installe ici (voir l'aide en tete de ce script)"
+    systemctl restart regam-validator
+    sleep 3
+    systemctl is-active --quiet regam-validator || die "le service ne redemarre pas : journalctl -u regam-validator -n 50"
+    echo "validateur relance"
+    ;;
   *)
-    die "action inconnue '$ACTION' : candidature, partager, demarrer, rejoindre, ou rien pour mettre a jour"
+    die "action inconnue '$ACTION' : candidature, partager, demarrer, rejoindre, preparer, relancer, ou rien pour mettre a jour"
     ;;
 esac

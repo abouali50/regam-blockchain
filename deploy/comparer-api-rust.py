@@ -24,6 +24,10 @@ Deux champs d'un bloc dépendent aussi du nœud qui répond :
   porte. Deux nœuds peuvent donc relever des signataires différents pour un même bloc, le
   plus souvent quand des nœuds viennent d'être relancés. Ces blocs sont dits à part, sans
   être comptés comme des écarts.
+- `counted_signers` du DERNIER bloc seulement (la pointe : les votes que chaque nœud a
+  vérifiés un par un en les recevant). Pour tout bloc plus ancien, ce sont les votes que
+  porte le bloc suivant, couverts par son empreinte : ils doivent être exactement les
+  mêmes, et toute différence est un écart.
 
 La chaîne avance pendant qu'on interroge : une série de questions n'est retenue que si les
 deux nœuds étaient au même bloc au début et à la fin ; sinon elle est refaite.
@@ -40,7 +44,7 @@ import time
 import urllib.error
 import urllib.request
 
-OWN = {"is_validator", "peers", "known_addresses"}      # what depends on the node itself
+OWN = {"is_validator", "peers", "known_addresses", "version"}   # what depends on the node itself
 MEASURED = {"exec_ms", "gas_used", "exec_source"}       # timings a node takes for itself
 BLOCKS = 30                                             # blocks asked for, from the tip down
 
@@ -79,6 +83,7 @@ class Series:
         self.differ = []                       # (question, field, Python's value, Rust's value)
         self.only_python, self.only_rust = set(), set()
         self.certificates = []                 # blocks whose signers the two nodes noted differently
+        self.top = 1 << 62                     # the tip of the series (set by run)
 
     def same(self, path, own=()):
         """Ask both; returns the Rust node's answer when it is a good one."""
@@ -109,6 +114,15 @@ class Series:
                 if ja.get("signers") and jb.get("signers") and ja["signers"] != jb["signers"]:
                     self.certificates.append(path.rsplit("/", 1)[1])
                     del ja["signers"], jb["signers"]
+                # the votes counted for the tip are those each node checked as they came;
+                # below it, those the next block carries, covered by its hash: compared
+                # strictly (a difference there is a difference)
+                tip = int(path.rsplit("/", 1)[1]) >= self.top
+                if tip and "counted_signers" in ja and "counted_signers" in jb \
+                        and ja["counted_signers"] != jb["counted_signers"]:
+                    if path.rsplit("/", 1)[1] not in self.certificates:
+                        self.certificates.append(path.rsplit("/", 1)[1])
+                    del ja["counted_signers"], jb["counted_signers"]
         differ = []
         gaps(ja, jb, path.split("/")[1], differ, self.only_python, self.only_rust)
         self.differ += [(path, field.split(".", 1)[-1], x, y) for field, x, y in differ]
@@ -120,6 +134,7 @@ class Series:
         if start[0]["height"] != start[1]["height"]:
             return None
         top = start[0]["height"]
+        self.top = top
         self.same("/status", OWN)
         committee = self.same("/validators")
         addresses = [v["address"] for v in committee.get("validators", [])]

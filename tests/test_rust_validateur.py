@@ -157,6 +157,14 @@ def certificates(node, since=1):
         yield Block.decode(raw_block), Commit.decode(raw_commit)
 
 
+def late_votes(chain, height):
+    """The votes for block `height` that came after it was final: carried by the next
+    block, or, for the last block, held by the chain until the next one."""
+    if height < chain.height:
+        return list(Block.decode(chain.store.get(height + 1)[0]).votes)
+    return list(chain.tip_votes.values())
+
+
 def never_signed_twice(nodes, key, deposit=10 * PARAMS.min_deposit):
     """No Python node holds two different votes of this validator for one step, its
     deposit is whole, and it was not put aside for it."""
@@ -239,19 +247,29 @@ def test_a_rust_validator_proposes_and_votes_with_python_validators(noeud, tmp_p
             for n in nodes:
                 block = Block.decode(n.node.chain.store.get(height)[0])
                 assert block.hash.hex() == tip and block.header.state_root.hex() == rust.value("racine_etat")
-            mine = signed = 0
+            mine = in_certificate = late = 0
             carried = False
             for block, commit in certificates(nodes[0], since=started):
                 if block.header.height > height:
                     break
                 mine += block.header.proposer == vkeys[3].address
-                signed += any(v.validator == vkeys[3].address for v in commit.votes)
+                # its commitment in the certificate kept with the block, or, when it came
+                # after the first ones that made the block final, among the votes the next
+                # block carries: either way it voted for this block (review of 17 December)
+                if any(v.validator == vkeys[3].address for v in commit.votes):
+                    in_certificate += 1
+                elif any(v.validator == vkeys[3].address
+                         for v in late_votes(nodes[0].node.chain, block.header.height)):
+                    late += 1
                 carried = carried or (block.header.proposer == vkeys[3].address and len(block.txs) > 0)
+            signed = in_certificate + late
             # blocks the Rust node proposed were made final by the Python validators ...
             assert mine >= int(rust.value("finals").split()[2]) >= 15
             assert carried, "aucun bloc proposé par Rust ne portait de transaction"
-            # ... and its commitments are in the certificates the Python validators keep
-            assert signed >= 60
+            # ... and it voted for at least 60 of the blocks the Python validators keep, its
+            # commitment in their certificate or carried by the next block (same threshold
+            # as before the late votes were counted; how many of each is shown on failure)
+            assert signed >= 60, (in_certificate, late)
             # it mined its ticket for the epochs it sat through, and still has its seat
             chain = nodes[0].node.chain
             assert int(rust.value("tickets")) >= 4 and vkeys[3].address in chain.validators
@@ -340,15 +358,16 @@ def test_a_rust_validator_goes_through_the_switch_to_mining_version_2(noeud, tmp
                         assert len(tx.payload) == ticket_len(PARAMS, new), block.header.height
                         tickets[new] += tx.sender_pub == me.public
                 proposed[new] += block.header.proposer == me.address
-                signed[new] += any(v.validator == me.address for v in commit.votes)
+                signed[new] += any(v.validator == me.address
+                                   for v in [*commit.votes, *late_votes(chain, block.header.height)])
             assert tickets[0] >= 2 and tickets[1] >= 2, tickets
             assert min(proposed) >= 5 and min(signed) >= 30, (proposed, signed)
             # the block of the switch itself and the one before bear its commitment: in their
             # certificate, or, when it came fourth of four, among the votes the next block carries
             for h in (switch - 1, switch):
                 commit = Commit.decode(chain.store.get(h)[1])
-                carried = Block.decode(chain.store.get(h + 1)[0]).votes
-                assert commit.height == h and me.address in {v.validator for v in [*commit.votes, *carried]}, h
+                assert commit.height == h and me.address in {
+                    v.validator for v in [*commit.votes, *late_votes(chain, h)]}, h
             assert me.address in chain.validators and rust.value("ecartes") == "0"
             assert chain.state.committed(me.address).ticket_epoch >= chain.mining_info()[0] - 1
             never_signed_twice(nodes, me)

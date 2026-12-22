@@ -32,15 +32,16 @@ Rules:
 
   CONTRACTS     Smart contracts run by the REGAM Smart Virtual Machine (rsvm/):
                 the transactions CONTRACT_DEPLOY and CONTRACT_CALL exist from this
-                height. Not scheduled on the mainnet: the machine must first live
-                for months on a test network (decided 11 December 2026).
+                height. On the mainnet: block 1 247 401, from version 0.9.3.2 (until
+                0.9.3.1 it was not scheduled: on 11 December 2026 the machine was
+                first to live on a test network, which it did from 12 December).
 
   CONTRACT_RECEIPTS  RSVM v0.1: the header of every block carries the Merkle root of
                 the block's contract receipts (Header.rsvm_root, rsvm.receipts_root),
                 the empty root when the block has no contract transaction. A node
                 that executes the block refuses it if its own root differs. Before
                 this height the header has no such field and is encoded as before.
-                Not scheduled on the mainnet, like CONTRACTS (13 December 2026).
+                On the mainnet: block 1 247 401, with CONTRACTS (version 0.9.3.2).
 
   POLW2         Light mining, version 2 (polw.py, beacon.py; white paper, chapters 4
                 and 10). The puzzle becomes Equihash: about a second to solve, a few
@@ -61,8 +62,8 @@ Rules:
                 instructions, TOKENID and TOKENVALUE (gas schedule 2: schedule 1 plus
                 these two and the price of the move). Before this height the
                 transaction is unknown and the two instructions are invalid, exactly
-                as they were before this rule existed. Needs CONTRACTS and TOKENS. Not
-                scheduled on the mainnet, like CONTRACTS (13 December 2026).
+                as they were before this rule existed. Needs CONTRACTS and TOKENS. On
+                the mainnet: block 1 247 401, with CONTRACTS (version 0.9.3.2).
 
   DEPOSIT_SHARES  The miners' pool of an epoch is shared by deposit, not by ticket:
                 each ticket of the epoch counts one share per whole `min_deposit`
@@ -99,9 +100,9 @@ Rules:
                 stays in the pool for the next epoch, as before.
 
                 The first pool shared this way is the one of the epoch that ends
-                just before this height. Not scheduled on the mainnet: written on
-                15 December 2026 at the request of Aziz Mernissi, who chooses the
-                height (docs/PARTS-SELON-DEPOT.md).
+                just before this height. Written on 15 December 2026 at the request
+                of Aziz Mernissi; on the mainnet from block 682 201, chosen by him on
+                16 December 2026 (docs/PARTS-SELON-DEPOT.md).
 
 Restart of a stopped chain (RECOVERIES, decided 13 December 2026). When a third of the
 votes or more stop voting for good (a server lost, a key lost), no block is final any
@@ -168,13 +169,27 @@ ACTIVATIONS: dict[str, dict[str, int]] = {
         # validator that does not stops at block 523 800. The miners downloaded before
         # this version stop at that block too and must be replaced by the new release.
         POLW2: 523_801,
-        # CONTRACTS (docs/RSVM.md) is deliberately absent: never on the mainnet
-        # until the RSVM has run on a test network long enough and a height is
-        # chosen here. CONTRACT_RECEIPTS (RSVM v0.1) is absent for the same reason.
-        # CALL_TOKENS (tokens joined to a contract call) is absent: it has no meaning
-        # without CONTRACTS, and follows the same path as it.
-        # DEPOSIT_SHARES (the miners' pool shared by deposit) is absent: on the mainnet
-        # every ticket still has one equal share, until a height is chosen here.
+        # The miners' pool shared by deposit, one share per 1 000 RGC still locked
+        # (docs/PARTS-SELON-DEPOT.md). Block 682 201 opens epoch 379, on Tuesday
+        # 22 December 2026 around 12:40 UTC at the pace of the chain (2.14 s per
+        # block, measured on 16 December). The first pool shared this way is the one
+        # of epoch 378, paid at this block. Decided by Aziz Mernissi on 16 December
+        # 2026, after five addresses on one computer took five shares (15 December).
+        # The five validators and the public gateway must run this version before
+        # then: one that does not pays the pool by ticket and leaves the chain there.
+        # Miners have nothing to download: the ticket does not change.
+        DEPOSIT_SHARES: 682_201,
+        # Smart contracts (docs/RSVM.md), from version 0.9.3.2. Block 1 247 401 opens
+        # epoch 693, around 5 January 2027 at the pace of the chain (2.14 s per
+        # block). The three rules start together: CONTRACTS (the RSVM and its
+        # transactions), CONTRACT_RECEIPTS (the receipts root in every block header
+        # from there) and CALL_TOKENS (native tokens joined to a call). Chosen by
+        # Aziz Mernissi on 19 December 2026, after the RSVM ran on the Paris test
+        # network from 12 December. The five validators and the public gateway must
+        # run this version before then: one that does not leaves the chain at that block.
+        CONTRACTS: 1_247_401,
+        CONTRACT_RECEIPTS: 1_247_401,
+        CALL_TOKENS: 1_247_401,
     },
 }
 
