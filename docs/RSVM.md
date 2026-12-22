@@ -379,7 +379,11 @@ Elle ne s'applique que là où `CONTRACTS`, `TOKENS` et `CALL_TOKENS` s'applique
    prendre la pièce d'un autre, ni en créer, ni en détruire.
 
 Dans la file d'attente d'un nœud, une pièce jointe à un appel est « prise » comme une pièce
-donnée ou détruite : la même pièce n'attend pas deux fois.
+donnée ou détruite : la même pièce n'attend pas deux fois. Et quand un bloc fait partir une
+pièce de chez son propriétaire, ses autres demandes en attente sur cette pièce (donner,
+détruire, joindre), qu'un nœud aurait prises sans le savoir, quittent la file : aucun bloc
+ne pourrait plus les porter, et elles retiendraient pour rien son prochain numéro d'ordre
+(relecture du 22 décembre 2026 ; hors consensus, vrai aussi sans la règle).
 
 ### Ce que ça coûte (barème n° 3)
 

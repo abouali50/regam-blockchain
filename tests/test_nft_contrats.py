@@ -715,3 +715,140 @@ def test_le_marche_de_pieces_d_exemple_avec_de_vraies_pieces():
     assert call(buyer, "sell", 2 * price, piece=1).success
     assert call(other, "buy", coll, 1, value=2 * price).success and owner(1) == other.address
     assert st.check_supply()
+
+
+# ================================================= une demande périmée dans la file
+@pytest.mark.parametrize("late", ["appel", "don", "destruction"])
+def test_une_demande_sur_une_piece_partie_quitte_la_file(late):
+    """Relecture du 22 décembre 2026. Un nœud a pris une demande d'Alice sur sa pièce
+    (la joindre à un appel, la donner, la détruire) sans savoir qu'une autre de ses
+    transactions, vue par les autres nœuds, la donnait déjà à Bob. Une fois ce don dans un
+    bloc, la demande ne peut plus jamais passer : elle quitte la file, le prochain numéro
+    proposé à Alice est de nouveau celui que la chaîne attend, son paiement suivant passe,
+    et Bob, le nouveau propriétaire, dispose de sa pièce."""
+    net, _, (alice, bob, _), _ = make_net(funds=500 * UNIT)
+    cid, addr = nfts.collection_id(alice.address, 0), contract_address(alice.address, 1)
+    net.submit(collection_create(alice, "ART", "Tableaux", 0, FEE, CID))
+    net.submit(contract_deploy(alice, assemble(SHOW), 1, P.base_fee, CID, gas=300_000))
+    net.step()
+    net.submit(nft_mint(alice, cid, alice.address, 2, FEE, CID))
+    net.step()
+    net.step()
+    first, others = net.nodes[0], net.nodes[1:]
+    assert get_piece(first.chain.state, cid, 1).owner == alice.address
+    # les autres nœuds : Alice donne la pièce à Bob (numéro 3)
+    given = nft_transfer(alice, cid, 1, bob.address, 3, FEE, CID)
+    for n in others:
+        n.mempool.add(given)
+    # le premier nœud, qui n'en sait rien : une autre demande d'Alice sur la même pièce (numéro 4)
+    stale = {"appel": contract_call_nft(alice, addr, cid, 1, b"", 4, P.base_fee, CID, gas=100_000),
+             "don": nft_transfer(alice, cid, 1, b"\x77" * 32, 4, FEE, CID),
+             "destruction": nft_burn(alice, cid, 1, 4, FEE, CID)}[late]
+    first.mempool.add(stale)
+    assert first.mempool.pending_nonce(alice.address) == 3          # il lui manque le numéro 3
+    for _ in range(6):                                              # jusqu'à ce qu'un autre nœud propose
+        net.step()
+        if get_piece(first.chain.state, cid, 1).owner == bob.address:
+            break
+    st = first.chain.state
+    assert get_piece(st, cid, 1).owner == bob.address and st.committed(alice.address).nonce == 4
+    # la demande périmée a quitté la file : rien n'y attend plus pour Alice
+    assert alice.address not in first.mempool.by_sender
+    assert stale.hash not in {tx.hash for tx in first.mempool.select(P.base_fee, 100)}
+    assert first.mempool.pending_nonce(alice.address) == 4          # celui que la chaîne attend
+    # son paiement suivant passe tout de suite, et le nouveau propriétaire dispose de sa pièce
+    before = st.committed(bob.address).balance
+    net.submit(transfer(alice, bob.address, 5 * UNIT, 4, FEE, CID))
+    net.submit(nft_transfer(bob, cid, 1, alice.address, 0, FEE, CID))
+    net.step()
+    net.step()
+    assert len({n.chain.state.root() for n in net.nodes}) == 1
+    st = first.chain.state
+    assert st.committed(alice.address).nonce == 5
+    assert before + 5 * UNIT - FEE <= st.committed(bob.address).balance < before + 5 * UNIT   # moins ses frais
+    assert get_piece(st, cid, 1).owner == alice.address
+
+
+def test_une_demande_encore_valable_reste_dans_la_file():
+    """Le nettoyage ne retire que ce qui ne peut plus passer : une demande sur une pièce
+    qu'Alice possède toujours reste en file, même quand un bloc porte une autre de ses
+    transactions ou donne une autre de ses pièces."""
+    net, _, (alice, bob, _), _ = make_net(funds=500 * UNIT)
+    cid = nfts.collection_id(alice.address, 0)
+    net.submit(collection_create(alice, "ART", "Tableaux", 0, FEE, CID))
+    net.step()
+    net.submit(nft_mint(alice, cid, alice.address, 1, FEE, CID))
+    net.submit(nft_mint(alice, cid, alice.address, 2, FEE, CID))
+    net.step()
+    net.step()
+    first = net.nodes[0]
+    net.submit(nft_transfer(alice, cid, 1, bob.address, 3, FEE, CID))        # la pièce 1 part
+    keep = nft_transfer(alice, cid, 2, bob.address, 5, FEE, CID)             # la 2 attend le numéro 4
+    net.submit(keep)
+    net.step()
+    net.step()
+    assert get_piece(first.chain.state, cid, 1).owner == bob.address
+    assert [tx.hash for _, tx in first.mempool.by_sender[alice.address].values()] == [keep.hash]
+    net.submit(transfer(alice, bob.address, 1, 4, FEE, CID))                 # le numéro qui manquait
+    net.step()
+    net.step()
+    assert get_piece(first.chain.state, cid, 2).owner == bob.address
+
+
+@pytest.mark.parametrize("late", ["don", "destruction"])
+def test_regle_eteinte_la_file_se_nettoie_de_la_meme_facon(late):
+    """Sur un réseau sans la règle (le mainnet), les demandes ordinaires sur une pièce
+    partie quittent la file de la même façon ; l'appel avec pièce y reste une transaction
+    inconnue. Le nettoyage est une affaire de file, hors consensus : aucun bloc ne change."""
+    net, _, (alice, bob, _), _ = make_net(funds=500 * UNIT)
+    for n in net.nodes:
+        n.chain.state.activations = {**{rule: NEVER for rule in RULES}, TOKENS: 0}
+    cid = nfts.collection_id(alice.address, 0)
+    net.submit(collection_create(alice, "ART", "Tableaux", 0, FEE, CID))
+    net.step()
+    net.submit(nft_mint(alice, cid, alice.address, 1, FEE, CID))
+    net.step()
+    net.step()
+    first, others = net.nodes[0], net.nodes[1:]
+    with pytest.raises(MempoolError, match="unknown transaction kind"):
+        first.mempool.add(contract_call_nft(alice, A, cid, 1, b"", 2, P.base_fee, CID, gas=100_000))
+    for n in others:
+        n.mempool.add(nft_transfer(alice, cid, 1, bob.address, 2, FEE, CID))
+    stale = nft_transfer(alice, cid, 1, b"\x77" * 32, 3, FEE, CID) if late == "don" \
+        else nft_burn(alice, cid, 1, 3, FEE, CID)
+    first.mempool.add(stale)
+    for _ in range(6):
+        net.step()
+        if get_piece(first.chain.state, cid, 1).owner == bob.address:
+            break
+    assert get_piece(first.chain.state, cid, 1).owner == bob.address
+    assert alice.address not in first.mempool.by_sender
+    assert first.mempool.pending_nonce(alice.address) == 3
+    assert len({n.chain.state.root() for n in net.nodes}) == 1
+
+
+def test_un_remplacement_reste_permis_sur_une_demande_de_piece():
+    """Remplacer sa propre demande en attente par une autre au même numéro, avec des
+    frais plus élevés, reste permis : le nettoyage n'y change rien, et rien n'est
+    renuméroté ni signé à la place de quiconque."""
+    net, _, (alice, bob, _), _ = make_net(funds=500 * UNIT)
+    cid = nfts.collection_id(alice.address, 0)
+    net.submit(collection_create(alice, "ART", "Tableaux", 0, FEE, CID))
+    net.step()
+    net.submit(nft_mint(alice, cid, alice.address, 1, FEE, CID))
+    net.step()
+    net.step()
+    pool = net.nodes[0].mempool
+    slow = nft_transfer(alice, cid, 1, bob.address, 2, FEE, CID)
+    pool.add(slow)
+    with pytest.raises(MempoolError, match="a replacement must accept a higher fee"):
+        pool.add(nft_burn(alice, cid, 1, 2, FEE, CID))
+    better = nft_burn(alice, cid, 1, 2, 2 * FEE, CID)                # même numéro, frais plus élevés
+    pool.add(better)
+    assert [tx.hash for _, tx in pool.by_sender[alice.address].values()] == [better.hash]
+    for n in net.nodes[1:]:
+        n.mempool.add(better)
+    net.step()
+    net.step()
+    assert get_piece(net.nodes[0].chain.state, cid, 1) is None       # détruite, comme demandé
+    assert alice.address not in pool.by_sender

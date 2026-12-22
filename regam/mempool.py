@@ -264,6 +264,16 @@ class Mempool:
         if any(_piece_given(t) == tx.payload for t in others):
             raise MempoolError("this piece is already being given or destroyed")
 
+    def _piece_lost(self, tx: Transaction, sender: bytes) -> bool:
+        """Does this pending transaction give, destroy or join a piece that, as of the
+        last final block, no longer exists or is no longer its sender's?"""
+        pid = _piece_given(tx)
+        if pid is None or len(pid) != CALL_NFT_HEAD:
+            return False
+        piece = nfts.get_piece(self.chain.state, pid[:32], int.from_bytes(pid[32:], "big"),
+                               committed=True)
+        return piece is None or piece.owner != sender
+
     def _stuck(self, sender: bytes, queue: dict) -> list[int]:
         """Nonces of `sender` that wait behind a missing one."""
         ready = self.chain.state.committed(sender).nonce
@@ -320,6 +330,13 @@ class Mempool:
                 continue
             nonce = state.committed(sender).nonce
             for n in [n for n in queue if n < nonce]:
+                self._remove(sender, n)
+            # A piece that left its owner with this block (given, destroyed, joined to a
+            # call) may still be named by another transaction of the same owner, taken
+            # by this node before it knew. No block will ever carry it: left here, it
+            # would hold the owner's next nonce for nothing, and everything the owner
+            # sends after it would wait behind it (review of 22 December 2026).
+            for n in [n for n, (_, tx) in queue.items() if self._piece_lost(tx, sender)]:
                 self._remove(sender, n)
         horizon = self.chain.height - GAP_EXPIRY_BLOCKS
         if horizon > 0 and self._born:

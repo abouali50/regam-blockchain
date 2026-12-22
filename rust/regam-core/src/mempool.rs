@@ -396,6 +396,20 @@ impl Mempool {
     }
 
     /// Nonces of `sender` that wait behind a missing one.
+    /// Does this pending transaction give, destroy or join a piece that, as of the
+    /// last final block, no longer exists or is no longer its sender's?
+    fn piece_lost(chain: &Chain, tx: &Transaction, sender: &Address) -> bool {
+        let Some(pid) = piece_given(tx) else { return false };
+        if pid.len() != receipt::CALL_NFT_HEAD {
+            return false;
+        }
+        let number = u64::from_be_bytes(pid[32..].try_into().expect("8 bytes"));
+        match chain.state.record(&assets::piece_key(&pid[..32], number)) {
+            Some(raw) => Piece::decode(raw).map_or(true, |piece| &piece.owner != sender),
+            None => true,
+        }
+    }
+
     fn stuck(chain: &Chain, sender: &Address, queue: &BTreeMap<u64, Entry>) -> Vec<u64> {
         let mut ready = chain.state.view(sender).nonce;
         while queue.contains_key(&ready) {
@@ -463,7 +477,12 @@ impl Mempool {
         for sender in senders {
             let Some(queue) = self.by_sender.get(sender) else { continue };
             let nonce = chain.state.view(sender).nonce;
-            let gone: Vec<u64> = queue.range(..nonce).map(|(n, _)| *n).collect();
+            let mut gone: Vec<u64> = queue.range(..nonce).map(|(n, _)| *n).collect();
+            // A piece that left its owner with this block (given, destroyed, joined to a
+            // call) may still be named by another transaction of the same owner: no
+            // block will ever carry it, and it would hold the owner's next nonce for
+            // nothing (regam/mempool.py, review of 22 December 2026).
+            gone.extend(queue.range(nonce..).filter(|(_, e)| Self::piece_lost(chain, &e.tx, sender)).map(|(n, _)| *n));
             for n in gone {
                 self.remove(sender, n);
             }
