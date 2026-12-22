@@ -21,6 +21,7 @@ use regam_core::crypto::{format_address, parse_address, Address};
 use regam_core::exec::{is_nft_kind, is_token_kind, onion_of};
 use regam_core::rsvm::receipt::{call_piece, call_piece_number, call_token, call_token_amount, CALL_NFT_HEAD, CALL_TOKEN_HEAD};
 use regam_core::tx::*;
+use regam_core::rules::NEVER;
 use regam_core::{assets, polw, Transaction};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -94,6 +95,8 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
             let height = chain.height();
             (200, J::Obj(vec![
                 ("chain_id", J::n(p.chain_id)),
+                // the version of this program (what depends on the node itself, like peers)
+                ("version", J::s(env!("CARGO_PKG_VERSION"))),
                 ("tokens", J::Bool(next >= chain.rules.tokens)),
                 ("contracts", J::Bool(next >= chain.rules.contracts)),
                 ("contract_receipts", J::Bool(next >= chain.rules.contract_receipts)),
@@ -101,6 +104,12 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
                 ("call_tokens", J::Bool(call_tokens)),
                 ("contract_nfts", J::Bool(contract_nfts)),
                 ("deposit_shares", J::Bool(next >= chain.rules.deposit_shares)),
+                // the block from which the pool will be shared by deposit, while it is not yet
+                ("deposit_shares_from", if next < chain.rules.deposit_shares && chain.rules.deposit_shares < NEVER {
+                    J::n(chain.rules.deposit_shares)
+                } else {
+                    J::Null
+                }),
                 // the gas schedule: 3 where the rule CONTRACT_NFTS applies, 2 where only
                 // CALL_TOKENS does, 1 elsewhere
                 ("gas_schedule", J::n(if contract_nfts { 3 } else if call_tokens { 2 } else { 1 })),
@@ -234,10 +243,13 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
             // Votes that came after the block was final are carried by the next block:
             // the chain's own record of who signed is the one to show.
             let mut signers: BTreeSet<Address> = kept.commit.votes.iter().map(|v| v.validator).collect();
-            match l.blocks.get(&(height + 1)) {
-                Some(after) => signers.extend(after.block.votes.iter().map(|v| v.validator)),
-                None => signers.extend(chain.tip_votes.keys().copied()),
-            }
+            // The votes the chain itself checked and counted: those the next block carries,
+            // or, for the last block, those checked one by one (regam/rpc.py says the same).
+            let counted: BTreeSet<Address> = match l.blocks.get(&(height + 1)) {
+                Some(after) => after.block.votes.iter().map(|v| v.validator).collect(),
+                None => chain.tip_votes.keys().copied().collect(),
+            };
+            signers.extend(counted.iter().copied());
             let txs = block.txs.iter().map(|tx| {
                 let mut fields = vec![
                     ("hash", J::hex(&tx.hash())),
@@ -284,6 +296,7 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
                 ("receipts_out", J::n(0)),
                 ("commit_round", J::n(kept.commit.round)),
                 ("signers", J::List(signers.iter().map(|a| J::s(format_address(a))).collect())),
+                ("counted_signers", J::List(counted.iter().map(|a| J::s(format_address(a))).collect())),
             ]))
         }
         ("POST", ["tx"]) => {

@@ -73,16 +73,18 @@ impl Rules {
         if genesis_hash == &MAINNET_GENESIS {
             // Block 205 201 opens epoch 114, block 300 601 opens epoch 167, block
             // 523 801 opens epoch 291 (the version 2 puzzle and the random beacon,
-            // decided on 15 December 2026). Contracts, their receipts root, the tokens
-            // joined to a call and the pool shared by deposit are not scheduled.
+            // decided on 15 December 2026), block 682 201 opens epoch 379 (the pool
+            // shared by deposit, decided on 16 December 2026), block 1 247 401 opens
+            // epoch 693 (contracts, their receipts root and the tokens joined to a
+            // call, decided on 19 December 2026, version 0.9.3.2).
             return Self {
                 mandate_lock: 205_201,
                 tokens: 300_601,
-                contracts: NEVER,
-                contract_receipts: NEVER,
+                contracts: 1_247_401,
+                contract_receipts: 1_247_401,
                 polw2: 523_801,
-                call_tokens: NEVER,
-                deposit_shares: NEVER,
+                call_tokens: 1_247_401,
+                deposit_shares: 682_201,
                 contract_nfts: NEVER,
                 create_fees: vec![(0, CREATE_FEE)],
                 recoveries: BTreeMap::new(), // nothing has ever stopped

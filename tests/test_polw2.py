@@ -197,10 +197,10 @@ def test_the_mainnet_switches_at_the_first_block_of_epoch_291():
     switch = activation_heights(MAINNET)[POLW2]
     assert switch == 523_801
     assert is_epoch_start(mainnet, switch) and epoch_of(mainnet, switch) == 291
-    # the rules the mainnet already has started before it; the others are still not scheduled
+    # the rules the mainnet already has started before it; the contracts come long after
     heights = activation_heights(MAINNET)
     assert heights[MANDATE_LOCK] < heights[TOKENS] < switch
-    assert all(heights[rule] == NEVER for rule in (CONTRACTS, CONTRACT_RECEIPTS, CALL_TOKENS))
+    assert all(heights[rule] == 1_247_401 for rule in (CONTRACTS, CONTRACT_RECEIPTS, CALL_TOKENS))
     assert activation_heights(h(b"regam/test", b"a new network"))[POLW2] == 0
 
 

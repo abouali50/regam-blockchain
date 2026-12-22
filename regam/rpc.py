@@ -63,7 +63,7 @@ from .guard import Guard, is_loopback
 from .mempool import MempoolError
 from .shard import shard_of
 from . import nfts, pools, tokens
-from .upgrades import CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, DEPOSIT_SHARES, POLW2, TOKENS
+from .upgrades import CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, DEPOSIT_SHARES, NEVER, POLW2, TOKENS
 from . import rsvm
 from .transaction import (CALL_NFT_HEAD, CALL_TOKEN_HEAD, COLLECTION_CREATE, CONTRACT_CALL_NFT,
                           CONTRACT_CALL_TOKEN, NFT_BURN, NFT_KINDS,
@@ -350,8 +350,12 @@ class RpcServer:
             call_tokens = all(chain.state.rule(rule, chain.height + 1)
                               for rule in (CALL_TOKENS, CONTRACTS, TOKENS))
             contract_nfts = chain.state.nft_calls(chain.height + 1)
+            import regam                    # at call time: the package is loaded by then
             return 200, {
                 "chain_id": p.chain_id,
+                # The version of the code this node runs: deploy/mise-a-jour.sh checks that
+                # a restarted validator really runs the version it installed.
+                "version": regam.__version__,
                 # Do native tokens and collections exist in the next block? (upgrades.py)
                 "tokens": chain.state.rule(TOKENS, chain.height + 1),
                 # Do smart contracts (rsvm/) exist in the next block? (upgrades.py)
@@ -367,6 +371,13 @@ class RpcServer:
                 # Is the miners' pool shared by deposit (one share per `min_deposit`
                 # locked) rather than one equal share per ticket? (upgrades.py)
                 "deposit_shares": chain.state.rule(DEPOSIT_SHARES, chain.height + 1),
+                # The block from which this network shares the pool by deposit, while it
+                # does not yet: the wallet page tells the miners in advance. None where
+                # the rule is already in force or not scheduled.
+                "deposit_shares_from": (chain.state.activations.get(DEPOSIT_SHARES, 0)
+                                        if not chain.state.rule(DEPOSIT_SHARES, chain.height + 1)
+                                        and chain.state.activations.get(DEPOSIT_SHARES, 0) < NEVER
+                                        else None),
                 # The gas schedule this node's machine applies to the next block
                 # (rsvm/opcodes.py): 3 where the rule CONTRACT_NFTS applies, 2 where
                 # only CALL_TOKENS does, 1 elsewhere.
@@ -716,10 +727,17 @@ class RpcServer:
             # Votes that came after the block was final are carried by the next block:
             # the chain's own record of who signed is the one to show.
             signers = {v.validator for v in commit.votes}
+            # The votes for this block that the chain itself checked and counted: those
+            # the next block carries (each one checked when that block was accepted; the
+            # count of absences uses them), or, for the last block, those checked one by
+            # one as they came. The certificate stored with the block may hold votes its
+            # check left out: `signers` shows them too, `counted_signers` never does.
+            # Read only: nothing here takes part in consensus (deploy/mise-a-jour.sh).
             if height < chain.height:
-                signers |= {v.validator for v in Block.decode(chain.store.get(height + 1)[0]).votes}
+                counted = {v.validator for v in Block.decode(chain.store.get(height + 1)[0]).votes}
             else:
-                signers |= set(chain.tip_votes)
+                counted = set(chain.tip_votes)
+            signers |= counted
             return 200, {
                 "height": hdr.height, "hash": block.hash.hex(),
                 "parent_hash": hdr.parent_hash.hex(), "state_root": hdr.state_root.hex(),
@@ -753,6 +771,7 @@ class RpcServer:
                 "receipts_out": len(chain.outgoing.get(height, ())),
                 "commit_round": commit.round,
                 "signers": [format_address(a) for a in sorted(signers)],
+                "counted_signers": [format_address(a) for a in sorted(counted)],
             }
         if method == "POST" and parts == ["tx"]:
             if not self.allow_tx:

@@ -184,3 +184,79 @@ def test_wallet_in_the_browser(tmp_path, procs):
         assert page.evaluate("autoMine") is False        # a locked wallet mines nothing
         browser.close()
     assert not errors
+
+
+def test_a_mining_view_left_open_follows_the_rule_of_the_pool(tmp_path, procs):
+    """Review of 0.9.3.1, point 6 (17 December 2026): the mining view reads /status again
+    every minute. Before the switch it announces the block and the first epoch paid by
+    deposit; after it, the rule in force; while the network is silent, no rule at all.
+    /status is answered by the test (as a node before the switch would answer), then by
+    the real gateway (a new network: the rule in force), then not at all."""
+    net = str(tmp_path / "net")
+    base = free_base_port(10)
+    regam("init", "--dir", net, "--base-port", str(base), "--block-time-ms", "200",
+          "--epoch-blocks", "40", "--puzzle-bits", "2")
+    for i in range(1, 5):
+        start_node(procs, os.path.join(net, f"node{i}"))
+    gw = str(tmp_path / "public")
+    regam("passerelle", "--from", os.path.join(net, "node1"), "--home", gw,
+          "--p2p-port", str(base + 8), "--rpc-port", str(base + 9))
+    start_node(procs, gw)
+    rpc = base + 9
+    url = f"http://127.0.0.1:{rpc}"
+    wait_for(lambda: json.loads(get(rpc, "/status")[2])["height"] >= 3, timeout=60)
+    real = json.loads(get(rpc, "/status")[2])
+    assert real["deposit_shares"] is True and real["deposit_shares_from"] is None
+    before = {**real, "deposit_shares": False, "deposit_shares_from": 682_201, "epoch_blocks": 1800}
+    mode = {"status": "before"}
+
+    def status(route):
+        if mode["status"] == "before":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(before))
+        elif mode["status"] == "silent":
+            route.abort()
+        else:
+            route.continue_()
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:                       # no browser on this machine
+            pytest.skip(f"Chromium absent: {e}")
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("dialog", lambda d: d.accept())
+        page.goto(url + "/portefeuille")
+        page.click("text=Créer un portefeuille")
+        page.check("#copied")
+        page.click("text=Continuer")
+        page.fill("input >> nth=0", "mot-de-passe-solide")
+        page.fill("input >> nth=1", "mot-de-passe-solide")
+        page.click("text=Enregistrer dans ce navigateur")
+        page.wait_for_selector("text=Mon adresse")
+        page.clock.install()                         # the minute of the view, made short
+        page.route("**/status", status)
+        page.click("button:text-is('Miner')")
+        page.wait_for_selector("text=Le pool de l’heure est partagé à parts égales entre tous les tickets.")
+        said = page.inner_text("#app")
+        assert "À partir du bloc 682201, il sera partagé selon le dépôt" in said
+        assert "le pool de l’époque 378, payé à ce bloc, sera le premier partagé ainsi" in said
+        assert laisse(page) == []                    # the numbers are kept from translators
+
+        mode["status"] = "real"                      # the switch has happened: the rule in force
+        page.clock.fast_forward(61_000)
+        page.wait_for_selector("text=Le pool de l’heure est partagé selon le dépôt")
+        assert "parts égales" not in page.inner_text("#app")
+
+        mode["status"] = "silent"                    # no answer: no rule claimed
+        page.clock.fast_forward(61_000)
+        page.wait_for_selector("text=Partage du pool : réseau injoignable")
+        said = page.inner_text("#app")
+        assert "selon le dépôt" not in said and "parts égales" not in said
+
+        mode["status"] = "real"
+        page.clock.fast_forward(61_000)
+        page.wait_for_selector("text=Le pool de l’heure est partagé selon le dépôt")
+        assert errors == []
+        browser.close()
