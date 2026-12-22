@@ -1982,10 +1982,41 @@ def _joined_tokens(rpc: str, status: dict, token: str | None, token_amount: str,
     return bytes.fromhex(info["id"]), units, _token_amount(units, info["decimals"], info["symbol"])
 
 
+def _joined_piece(rpc: str, status: dict, collection: str | None, piece: int | None,
+                  script: str | None, fn: str | None, holder: str | None,
+                  token: str | None = None) -> tuple[bytes, int, str]:
+    """The unique piece (NFT) joined to a contract call (--collection, --piece): the id of
+    its collection, its number, and how to say it. (b"", 0, "") when the call joins none.
+    `holder` is who must own it now (the signer of the call, or --from for a reading)."""
+    if not collection:
+        if piece is not None:
+            raise SystemExit("--piece demande --collection (l'identifiant de la collection)")
+        return b"", 0, ""
+    if token:
+        raise SystemExit("un appel joint des jetons ou une pièce, pas les deux")
+    if not status.get("contract_nfts"):
+        raise SystemExit("ce réseau ne permet pas de joindre une pièce à un appel "
+                         "(règle CONTRACT_NFTS, voir docs/RSVM.md)")
+    if piece is None:
+        raise SystemExit("--collection demande --piece (le numéro de la pièce à joindre)")
+    if piece < 1:
+        raise SystemExit("les pièces sont numérotées à partir de 1")
+    if script and fn and not _load_script(script).abi["functions"][fn].get("nft_payable"):
+        raise SystemExit(f"la fonction « {fn} » n'accepte pas de pièce (elle n'est pas "
+                         "nft_payable) : elle serait refusée par le contrat")
+    info = _rpc(rpc, f"/collection/{collection}/{piece}")
+    if holder and info["owner"] != holder:
+        raise SystemExit(f"la pièce n° {piece} de cette collection n'appartient pas à {holder} : "
+                         "seul son propriétaire peut la joindre à un appel. Rien n'a été envoyé.")
+    return (bytes.fromhex(info["collection"]["id"]), piece,
+            f"la pièce {info['collection']['symbol']} n° {piece}")
+
+
 def contract_call_cmd(rpc: str, key_path: str, to: str, data: str, amount: str, gas: int,
                       script: str | None = None, fn: str | None = None, params: str = "",
-                      token: str | None = None, token_amount: str = "") -> None:
-    from .transaction import contract_call, contract_call_token
+                      token: str | None = None, token_amount: str = "",
+                      collection: str | None = None, piece: int | None = None) -> None:
+    from .transaction import contract_call, contract_call_nft, contract_call_token
     kp = _load_key(key_path)
     try:
         dest = parse_address(to)
@@ -2000,24 +2031,31 @@ def contract_call_cmd(rpc: str, key_path: str, to: str, data: str, amount: str, 
     value = _parse_amount(amount) if amount else 0
     status, fee, chain_id, allowed = _gas_and_fee(rpc, gas)
     tid, units, joined = _joined_tokens(rpc, status, token, token_amount, script, fn)
+    cid, number, joined_piece = _joined_piece(rpc, status, collection, piece, script, fn,
+                                              format_address(kp.address), token)
     _rpc(rpc, f"/contract/{to}")                      # refuses now if nothing lives there
     account = _rpc(rpc, f"/account/{format_address(kp.address)}")
-    if units:
+    if number:
+        tx = contract_call_nft(kp, dest, cid, number, calldata, account["pending_nonce"],
+                               int(status["base_fee"]), chain_id, gas, value)
+    elif units:
         tx = contract_call_token(kp, dest, tid, units, calldata, account["pending_nonce"],
                                  int(status["base_fee"]), chain_id, gas, value)
     else:
         tx = contract_call(kp, dest, calldata, account["pending_nonce"], int(status["base_fee"]),
                            chain_id, gas, value)
     tx_hash = _submit(rpc, tx)
-    carried = " et ".join(x for x in (_amount(value) if value else "", joined) if x)
+    carried = " et ".join(x for x in (_amount(value) if value else "", joined, joined_piece) if x)
     print(f"appel envoyé à {to}" + (f" avec {carried}" if carried else "")
+          + ("\nla pièce passe au contrat, et revient si l'appel échoue" if number else "")
           + f"\ngas autorisé : {_n(allowed)} (frais maximum {_amount(fee)})"
           + f"\ntransaction {tx_hash}\nreçu : {rpc.rstrip('/')}/receipt/{tx_hash}")
 
 
 def contract_show(rpc: str, address: str, call: str | None, sender: str | None,
                   script: str | None = None, fn: str | None = None, params: str = "",
-                  token: str | None = None, token_amount: str = "") -> None:
+                  token: str | None = None, token_amount: str = "",
+                  collection: str | None = None, piece: int | None = None) -> None:
     from .rsvm import to_word
     returns = None
     if script:
@@ -2032,9 +2070,15 @@ def contract_show(rpc: str, address: str, call: str | None, sender: str | None,
         body = {"to": address, "data": call.replace("0x", "")}
         if sender:
             body["from"] = sender
-        tid, units, _ = _joined_tokens(rpc, _rpc(rpc, "/status"), token, token_amount, script, fn)
+        status = _rpc(rpc, "/status")
+        tid, units, _ = _joined_tokens(rpc, status, token, token_amount, script, fn)
         if units:                                     # imagined with the call: --from holds them
             body["token"], body["token_amount"] = tid.hex(), units
+        cid, number, _ = _joined_piece(rpc, status, collection, piece, script, fn, sender, token)
+        if number:                                    # the same: --from owns it
+            if not sender:
+                raise SystemExit("--collection demande --from (l'adresse qui détient la pièce)")
+            body["collection"], body["piece"] = cid.hex(), number
         r = _rpc(rpc, "/contract/call", body)
         print(f"  appel (lecture seule) : {'succès' if r['success'] else 'échec'}"
               + (f" ({_fr(r['error'])})" if r["error"] else "")
@@ -2549,6 +2593,8 @@ def main() -> None:
     ccall.add_argument("--token", help="jeton natif joint à l'appel : son identifiant (règle CALL_TOKENS)")
     ccall.add_argument("--token-amount", default="", dest="token_amount",
                        help="avec --token : la quantité jointe, ex. 250 ou 12,5")
+    ccall.add_argument("--collection", help="pièce unique (NFT) jointe à l'appel : l'identifiant de sa collection (règle CONTRACT_NFTS)")
+    ccall.add_argument("--piece", type=int, help="avec --collection : le numéro de la pièce jointe")
     ccall.add_argument("--gas", type=int, default=200_000, help="gas autorisé (au plus 2 000 000)")
     rl = sub.add_parser("relance-preparer", help="chaîne bloquée : prépare la relance décidée par les opérateurs (docs/RELANCE.md)")
     rl.add_argument("--rpc", default=DEFAULT_RPC)
@@ -2579,6 +2625,8 @@ def main() -> None:
     cshow.add_argument("--token", help="avec --call ou --fn : jeton imaginé joint à l'appel (règle CALL_TOKENS)")
     cshow.add_argument("--token-amount", default="", dest="token_amount",
                        help="avec --token : la quantité imaginée, détenue par --from")
+    cshow.add_argument("--collection", help="avec --call ou --fn : pièce unique (NFT) imaginée jointe à l'appel, sa collection (règle CONTRACT_NFTS)")
+    cshow.add_argument("--piece", type=int, help="avec --collection : le numéro de la pièce, détenue par --from")
     m = sub.add_parser("mine", help="mineur léger : résout le puzzle de l'époque et envoie le ticket")
     m.add_argument("--rpc", default=DEFAULT_RPC)
     m.add_argument("--key", required=True)
@@ -2686,7 +2734,8 @@ def main() -> None:
                             args.gas)
     elif args.cmd == "contract-call":
         contract_call_cmd(args.rpc, args.key, args.to, args.data, args.amount, args.gas,
-                          args.script, args.fn, args.params, args.token, args.token_amount)
+                          args.script, args.fn, args.params, args.token, args.token_amount,
+                          args.collection, args.piece)
     elif args.cmd == "relance-preparer":
         recovery_prepare(args.rpc, args.epoques, args.absents)
     elif args.cmd == "rsvm-essais":
@@ -2701,7 +2750,7 @@ def main() -> None:
         script_compile(args.source, args.out)
     elif args.cmd == "contract":
         contract_show(args.rpc, args.address, args.call, args.sender, args.script, args.fn,
-                      args.params, args.token, args.token_amount)
+                      args.params, args.token, args.token_amount, args.collection, args.piece)
     elif args.cmd == "rsvm-charge":
         rsvm_charge(args.rpc, args.key, args.tx, args.mode, args.senders, args.gas)
     elif args.cmd == "mine":

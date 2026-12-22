@@ -455,7 +455,11 @@ mêmes transactions que l'onglet Contrats (`tests/test_marche_nft_page.py`).
   du portefeuille ; celle qu'on choisit est jointe à l'appel, après une confirmation qui dit
   qu'elle passe au contrat et revient si l'appel échoue (`tests/test_portefeuille_contrats.py`,
   le marché d'exemple dans un vrai navigateur).
-- La ligne de commande ne sait pas encore joindre une pièce à un appel.
+- Ligne de commande : `regam contract-call --collection <identifiant> --piece <numéro>` joint
+  une pièce à l'appel, et `regam contract --call … --from <adresse> --collection … --piece …`
+  imagine le même appel sans rien signer. Avant d'envoyer, la commande refuse une pièce qui
+  n'est pas au signataire, un numéro sous 1, des jetons joints en même temps, et (avec
+  `--script`) une fonction qui n'est pas `nft_payable` (`tests/test_cli_piece_jointe.py`).
 - Un contrat qui n'a aucune fonction `nft_payable` ne refuse pas de lui-même une pièce
   jointe : comme une pièce donnée par erreur à une adresse, elle y resterait. Le
   portefeuille ne propose donc de joindre une pièce qu'aux fonctions `nft_payable`.
