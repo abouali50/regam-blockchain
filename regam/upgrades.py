@@ -70,6 +70,19 @@ Rules:
                 block of the next epoch), with no cap. Before this height every
                 ticket has one equal share, whatever the deposit behind it.
 
+  CONTRACT_NFTS  Unique pieces (nfts.py) in contracts (docs/RSVM.md, « Pièces uniques
+                dans les contrats »). From this height the machine has four more
+                instructions: NFTOWNER (who owns a piece), NFTSEND (a contract gives a
+                piece it owns), NFTID and NFTNUMBER (the piece joined to this call);
+                and the transaction CONTRACT_CALL_NFT exists: it calls a contract and
+                gives it one piece of its sender in the same transaction, given back
+                if the call fails (gas schedule 3: schedule 2 plus these instructions
+                and the price of the move). Before this height the transaction is
+                unknown and the four instructions are invalid, exactly as they were
+                before this rule existed. It applies only where CONTRACTS, TOKENS and
+                CALL_TOKENS apply too (State.nft_calls). Not scheduled on the mainnet
+                (written on 22 December 2026).
+
                 Why: the chain sees addresses, not people. With equal shares, one
                 person who splits a deposit between five addresses takes five
                 shares where an honest miner takes one (seen on the mainnet on
@@ -117,6 +130,7 @@ from __future__ import annotations
 import secrets
 
 MANDATE_LOCK = "mandate_lock"
+CONTRACT_NFTS = "contract_nfts"
 TOKENS = "tokens"
 CONTRACTS = "contracts"
 CONTRACT_RECEIPTS = "contract_receipts"
@@ -124,7 +138,8 @@ POLW2 = "polw2"
 CALL_TOKENS = "call_tokens"
 DEPOSIT_SHARES = "deposit_shares"
 
-RULES = (MANDATE_LOCK, TOKENS, CONTRACTS, CONTRACT_RECEIPTS, POLW2, CALL_TOKENS, DEPOSIT_SHARES)
+RULES = (MANDATE_LOCK, TOKENS, CONTRACTS, CONTRACT_RECEIPTS, POLW2, CALL_TOKENS, DEPOSIT_SHARES,
+         CONTRACT_NFTS)
 NEVER = 1 << 62
 
 # Tickets a block may carry once POLW2 applies (before it: Params.max_block_tickets).

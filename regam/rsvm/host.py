@@ -20,7 +20,7 @@ Author: Aziz Mernissi
 """
 from __future__ import annotations
 
-from .. import tokens
+from .. import nfts, tokens
 from ..crypto import ADDR_LEN, HASH_LEN, ZERO_ADDR, h, verify
 from ..upgrades import CALL_TOKENS
 
@@ -59,7 +59,8 @@ class BaseHost:
     reads (_base_record, _base_balance) and the final flush."""
 
     def __init__(self, chain_id: int, height: int, timestamp_ms: int, epoch: int,
-                 origin: bytes = ZERO_ADDR, call_tokens: bool = False) -> None:
+                 origin: bytes = ZERO_ADDR, call_tokens: bool = False,
+                 contract_nfts: bool = False) -> None:
         self.chain_id = chain_id
         self.height = height
         self.timestamp_ms = timestamp_ms
@@ -68,6 +69,9 @@ class BaseHost:
         # Does the rule CALL_TOKENS apply to this block? Without it the instructions
         # TOKENID and TOKENVALUE are invalid, as they were before the rule existed.
         self.call_tokens = call_tokens
+        # The same for the rule CONTRACT_NFTS and its four instructions (NFTOWNER,
+        # NFTSEND, NFTID, NFTNUMBER).
+        self.contract_nfts = contract_nfts
         self._records: dict[bytes, bytes | None] = {}
         self._balances: dict[bytes, int] = {}
         self._journal: list[tuple] = []          # ("r", key, old) | ("b", addr, old)
@@ -76,6 +80,8 @@ class BaseHost:
         # consensus: it only lets a node list what an address received from a contract
         # (the index behind GET /assets), which no transaction field says.
         self.token_moves: list[tuple[bytes, bytes]] = []
+        # The same for unique pieces: (receiver, piece id) of each move that stands.
+        self.piece_moves: list[tuple[bytes, bytes]] = []
 
     # ------------------------------------------------------------- to override
     def _base_record(self, key: bytes) -> bytes | None:
@@ -160,17 +166,40 @@ class BaseHost:
             self.token_moves.append((dst, tid))
         return True
 
+    # ---------------------------------------------------------- unique pieces
+    def nft_owner(self, cid: bytes, number: int) -> bytes:
+        """The owner of the piece `number` of the collection `cid`; the zero address
+        if there is no such piece (never added, destroyed, or a number no piece has)."""
+        if not 0 < number <= nfts.MAX_PIECES:
+            return ZERO_ADDR
+        piece = nfts.get_piece(self, cid, number)
+        return piece.owner if piece is not None else ZERO_ADDR
+
+    def nft_send(self, cid: bytes, number: int, src: bytes, dst: bytes) -> bool:
+        """Give the piece to `dst`; False (and nothing done) unless `src` owns it and
+        `dst` is a real address. Only its owner moves a piece, here as everywhere."""
+        if dst == ZERO_ADDR or len(dst) != ADDR_LEN or not 0 < number <= nfts.MAX_PIECES:
+            return False
+        piece = nfts.get_piece(self, cid, number)
+        if piece is None or piece.owner != src:
+            return False
+        if src != dst:
+            piece.owner = dst
+            nfts.put_piece(self, cid, number, piece)
+            self.piece_moves.append((dst, nfts.piece_id(cid, number)))
+        return True
+
     # ------------------------------------------------------------ signatures
     @staticmethod
     def pq_verify(pub: bytes, msg: bytes, sig: bytes) -> bool:
         return verify(pub, msg, sig)
 
     # --------------------------------------------------------------- journal
-    def checkpoint(self) -> tuple[int, int, int]:
-        return (len(self._journal), len(self.logs), len(self.token_moves))
+    def checkpoint(self) -> tuple[int, int, int, int]:
+        return (len(self._journal), len(self.logs), len(self.token_moves), len(self.piece_moves))
 
     def rollback(self, cp) -> None:
-        n, nlogs, nmoves = cp
+        n, nlogs, nmoves, npieces = cp
         while len(self._journal) > n:
             kind, key, old = self._journal.pop()
             target = self._records if kind == "r" else self._balances
@@ -180,6 +209,7 @@ class BaseHost:
                 target[key] = old
         del self.logs[nlogs:]
         del self.token_moves[nmoves:]
+        del self.piece_moves[npieces:]
 
     def flush(self) -> None:
         """Write the overlay to the underlying store (the transaction ended well)."""
@@ -207,7 +237,7 @@ class StateHost(BaseHost):
                  epoch: int | None = None, committed: bool = False) -> None:
         super().__init__(state.params.chain_id, height, timestamp_ms,
                          state.epoch if epoch is None else epoch, origin,
-                         state.rule(CALL_TOKENS, height))
+                         state.rule(CALL_TOKENS, height), state.nft_calls(height))
         self.state = state
         self.committed = committed
 
@@ -236,8 +266,9 @@ class MemoryHost(BaseHost):
     """Host over dictionaries: a sandbox to run contracts without a chain."""
 
     def __init__(self, chain_id: int = 7342, height: int = 1, timestamp_ms: int = 0,
-                 epoch: int = 0, origin: bytes = ZERO_ADDR, call_tokens: bool = False) -> None:
-        super().__init__(chain_id, height, timestamp_ms, epoch, origin, call_tokens)
+                 epoch: int = 0, origin: bytes = ZERO_ADDR, call_tokens: bool = False,
+                 contract_nfts: bool = False) -> None:
+        super().__init__(chain_id, height, timestamp_ms, epoch, origin, call_tokens, contract_nfts)
         self.records: dict[bytes, bytes] = {}
         self.balances: dict[bytes, int] = {}
 

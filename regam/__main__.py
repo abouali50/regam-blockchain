@@ -61,6 +61,14 @@ _FR = {
         "ce réseau ne permet pas de joindre des jetons à un appel (règle CALL_TOKENS)",
     "a call that joins tokens names a token and a number of units":
         "un appel qui joint des jetons nomme un jeton et une quantité",
+    "the piece joined to the call is not the caller's":
+        "la pièce jointe à l'appel n'appartient pas à celui qui appelle",
+    "this network does not join a piece to a call":
+        "ce réseau ne permet pas de joindre une pièce à un appel (règle CONTRACT_NFTS)",
+    "a call that joins a piece names its collection and its number":
+        "un appel qui joint une pièce nomme sa collection et son numéro",
+    "only the owner of a piece may join it to a call":
+        "seul le propriétaire d'une pièce peut la joindre à un appel",
     "unknown collection": "collection inconnue",
     "no such collection": "collection inconnue",
     "unknown piece": "pièce inconnue (jamais créée, ou détruite)",
@@ -1905,13 +1913,14 @@ def contract_deploy_cmd(rpc: str, key_path: str, runtime: str, init: str | None,
     from .rsvm import ContractError, contract_address
     from .transaction import contract_deploy
     kp = _load_key(key_path)
-    needs_call_tokens = False
+    needs_call_tokens = needs_contract_nfts = False
     if runtime.endswith(".rsc"):
         # A REGAM Script contract: compiled here; its init takes readable values.
         script = _load_script(runtime)
         code, init_code = script.runtime, script.init
         ctor = script.init_args(*_script_values(script.abi["init"], args, "init"))
         needs_call_tokens = bool(script.abi.get("call_tokens"))
+        needs_contract_nfts = bool(script.abi.get("contract_nfts"))
     else:
         code = _read_code(runtime)
         init_code = _read_code(init) if init else b""
@@ -1923,6 +1932,10 @@ def contract_deploy_cmd(rpc: str, key_path: str, runtime: str, init: str | None,
         raise SystemExit("ce contrat reçoit des jetons joints à un appel (token_payable) et ce "
                          "réseau ne le permet pas (règle CALL_TOKENS, voir docs/RSVM.md) : "
                          "il s'y déploierait, mais aucun de ses appels ne réussirait")
+    if needs_contract_nfts and not status.get("contract_nfts"):
+        raise SystemExit("ce contrat manie des pièces uniques (nft_payable, nft_owner, nft_send) et "
+                         "ce réseau ne le permet pas (règle CONTRACT_NFTS, voir docs/RSVM.md) : "
+                         "il s'y déploierait, mais ses appels échoueraient")
     account = _rpc(rpc, f"/account/{format_address(kp.address)}")
     nonce = account["pending_nonce"]
     try:

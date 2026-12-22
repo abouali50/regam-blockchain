@@ -19,7 +19,7 @@ use crate::json::J;
 use crate::ledger::Ledger;
 use regam_core::crypto::{format_address, parse_address, Address};
 use regam_core::exec::{is_nft_kind, is_token_kind, onion_of};
-use regam_core::rsvm::receipt::{call_token, call_token_amount, CALL_TOKEN_HEAD};
+use regam_core::rsvm::receipt::{call_piece, call_piece_number, call_token, call_token_amount, CALL_NFT_HEAD, CALL_TOKEN_HEAD};
 use regam_core::tx::*;
 use regam_core::{assets, polw, Transaction};
 use std::collections::BTreeSet;
@@ -90,6 +90,7 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
     match (method, parts.as_slice()) {
         ("GET", ["status"]) => {
             let call_tokens = next >= chain.rules.call_tokens && next >= chain.rules.contracts && next >= chain.rules.tokens;
+            let contract_nfts = chain.rules.nft_calls(next);
             let height = chain.height();
             (200, J::Obj(vec![
                 ("chain_id", J::n(p.chain_id)),
@@ -98,9 +99,11 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
                 ("contract_receipts", J::Bool(next >= chain.rules.contract_receipts)),
                 ("polw2", J::Bool(next >= chain.rules.polw2)),
                 ("call_tokens", J::Bool(call_tokens)),
+                ("contract_nfts", J::Bool(contract_nfts)),
                 ("deposit_shares", J::Bool(next >= chain.rules.deposit_shares)),
-                // the gas schedule: 2 where the rule CALL_TOKENS applies, 1 elsewhere
-                ("gas_schedule", J::n(if call_tokens { 2 } else { 1 })),
+                // the gas schedule: 3 where the rule CONTRACT_NFTS applies, 2 where only
+                // CALL_TOKENS does, 1 elsewhere
+                ("gas_schedule", J::n(if contract_nfts { 3 } else if call_tokens { 2 } else { 1 })),
                 ("create_fee", J::Num(chain.rules.create_fee(next) as i128)),
                 ("shard", J::n(st.shard_id)),
                 ("shards", J::n(p.shard_count)),
@@ -251,6 +254,11 @@ pub fn route(l: &mut Ledger, method: &str, path: &str, body: &[u8]) -> (u16, J) 
                 if tx.kind == CONTRACT_CALL_TOKEN && tx.payload.len() >= CALL_TOKEN_HEAD {
                     fields.push(("joined_token", J::hex(call_token(&tx.payload))));
                     fields.push(("joined_amount", J::s(call_token_amount(&tx.payload).to_string())));
+                }
+                // the unique piece a contract call brings with it (rule CONTRACT_NFTS)
+                if tx.kind == CONTRACT_CALL_NFT && tx.payload.len() >= CALL_NFT_HEAD {
+                    fields.push(("joined_collection", J::hex(call_piece(&tx.payload))));
+                    fields.push(("joined_piece", J::n(call_piece_number(&tx.payload))));
                 }
                 J::Obj(fields)
             }).collect();

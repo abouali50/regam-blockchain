@@ -19,6 +19,14 @@ One more kind exists where the rule CALL_TOKENS is active as well:
                    before its code runs and come back if the call fails. It pays
                    GAS_CALL_TOKEN more than a plain call before its first instruction.
 
+And one more where the rule CONTRACT_NFTS applies:
+
+  CONTRACT_CALL_NFT  a call that joins one unique piece (nfts.py): the payload is the
+                   collection id, the number of the piece, then the call data. The
+                   piece goes from the sender to the contract before its code runs
+                   and comes back if the call fails. It pays GAS_CALL_NFT more than
+                   a plain call before its first instruction.
+
 Gas and fees. REGAM has one fixed fee per transaction; a contract adds the gas
 it consumes, at GAS_PRICE per unit (1 nano-REGAM: a million gas costs 0.001 RGC).
 The transaction's `fee` already means "the most the sender accepts to pay", so
@@ -43,7 +51,7 @@ from ..codec import CodecError, Reader, Writer
 from ..crypto import ZERO_ADDR, h, merkle_root
 from .host import StateHost, code_key, contract_address, storage_key  # noqa: F401 (re-exported)
 from .machine import Machine, Message
-from .opcodes import GAS_CALL_TOKEN
+from .opcodes import GAS_CALL_NFT, GAS_CALL_TOKEN
 
 GAS_PRICE = 1                 # smallest unit of REGAM per unit of gas
 MAX_TX_GAS = 2_000_000        # for this Python reference; the Rust runtime will raise it
@@ -91,14 +99,17 @@ def parse_deploy(payload: bytes) -> tuple[bytes, bytes, bytes]:
 
 # ----------------------------------------------------------------------- gas
 def intrinsic_gas(payload: bytes, deploy: bool, runtime_len: int = 0,
-                  joins_tokens: bool = False) -> int:
+                  joins_tokens: bool = False, joins_piece: bool = False) -> int:
     """Gas paid before the first instruction runs. `payload` is the whole payload of
-    the transaction; a call that joins tokens (`joins_tokens`) also pays their move."""
+    the transaction; a call that joins tokens (`joins_tokens`) or a unique piece
+    (`joins_piece`) also pays their move."""
     gas = TX_GAS + TX_DATA_GAS * len(payload)
     if deploy:
         gas += DEPLOY_GAS + CODE_DEPOSIT_GAS * runtime_len
     if joins_tokens:
         gas += GAS_CALL_TOKEN
+    if joins_piece:
+        gas += GAS_CALL_NFT
     return gas
 
 
@@ -136,12 +147,14 @@ class Receipt:
     `token_receivers` is not part of the receipt two nodes compare (encode, hash): it
     is what this node noted while running, (address, token id) for each address that
     received units of a native token, so that its index of what an address holds
-    (GET /assets) knows a token received from a contract."""
+    (GET /assets) knows a token received from a contract. `piece_receivers` is the
+    same for unique pieces: (address, piece id)."""
     __slots__ = ("tx_hash", "success", "gas_used", "output", "output_size", "output_hash",
-                 "error", "logs", "contract", "token_receivers")
+                 "error", "logs", "contract", "token_receivers", "piece_receivers")
 
     def __init__(self, tx_hash: bytes, success: bool, gas_used: int, output: bytes, error: str,
-                 logs: list, contract: bytes | None, token_receivers: tuple = ()) -> None:
+                 logs: list, contract: bytes | None, token_receivers: tuple = (),
+                 piece_receivers: tuple = ()) -> None:
         self.tx_hash = tx_hash
         self.success = success
         self.gas_used = gas_used
@@ -152,6 +165,7 @@ class Receipt:
         self.logs = logs
         self.contract = contract
         self.token_receivers = tuple(token_receivers)
+        self.piece_receivers = tuple(piece_receivers)
 
     def encode(self) -> bytes:
         """Canonical bytes of the receipt: what two implementations must agree on,
@@ -209,16 +223,21 @@ def run_deploy(state, tx, height: int, gas_limit: int, init: bytes, runtime: byt
 def run_call(state, tx, height: int, gas_limit: int) -> Receipt:
     """Run the call of `tx`, with the tokens it joins if it is a CONTRACT_CALL_TOKEN
     (apply_tx has checked that the rule CALL_TOKENS applies and that the sender
-    holds them)."""
-    from ..transaction import CONTRACT_CALL_TOKEN
+    holds them), or the piece it joins if it is a CONTRACT_CALL_NFT (apply_tx has
+    checked the rule CONTRACT_NFTS and that the sender owns it)."""
+    from ..transaction import CONTRACT_CALL_NFT, CONTRACT_CALL_TOKEN
     joins = tx.kind == CONTRACT_CALL_TOKEN
-    gas = gas_limit - intrinsic_gas(tx.payload, False, joins_tokens=joins)
+    piece = tx.kind == CONTRACT_CALL_NFT
+    gas = gas_limit - intrinsic_gas(tx.payload, False, joins_tokens=joins, joins_piece=piece)
     sender = tx.sender
     host = StateHost(state, height, state.block_timestamp_ms, sender)
     machine = Machine(host)
     if joins:
         msg = Message(sender, tx.to, tx.amount, tx.call_data, gas, token=tx.call_token,
                       token_value=tx.call_token_amount)
+    elif piece:
+        msg = Message(sender, tx.to, tx.amount, tx.call_data, gas, nft=tx.call_piece,
+                      nft_number=tx.call_piece_number)
     else:
         msg = Message(sender, tx.to, tx.amount, tx.payload, gas)
     r = machine.call(msg)
@@ -229,16 +248,18 @@ def _finish(host: StateHost, tx, gas_limit: int, r, contract: bytes | None) -> R
     if r.success:
         logs = list(host.logs)
         receivers = tuple(dict.fromkeys(host.token_moves))      # each pair once, in order
+        pieces = tuple(dict.fromkeys(host.piece_moves))
         host.flush()
     else:
-        logs, receivers = [], ()
+        logs, receivers, pieces = [], (), ()
     gas_used = gas_limit - r.gas_left
-    return Receipt(tx.hash, r.success, gas_used, r.output, r.error, logs, contract, receivers)
+    return Receipt(tx.hash, r.success, gas_used, r.output, r.error, logs, contract, receivers,
+                   pieces)
 
 
 def simulate(state, sender: bytes, to: bytes, data: bytes, value: int, gas: int,
              height: int, timestamp_ms: int, epoch: int | None = None,
-             token: bytes = b"", token_value: int = 0):
+             token: bytes = b"", token_value: int = 0, nft: bytes = b"", nft_number: int = 0):
     """Run a call without a transaction and without touching the state: what a
     node answers to a read-only query. The caller says in which block the call is
     imagined (height, timestamp, epoch): the three must describe the same block.
@@ -247,10 +268,12 @@ def simulate(state, sender: bytes, to: bytes, data: bytes, value: int, gas: int,
     Returns the machine Result and the logs; the gas of the Result is execution gas
     only, a transaction adds intrinsic_gas(data, False) on top of it. `token` and
     `token_value` imagine tokens joined to the call (rule CALL_TOKENS): the call
-    fails, as the transaction would be refused, if `sender` does not hold them."""
+    fails, as the transaction would be refused, if `sender` does not hold them.
+    `nft` and `nft_number` imagine a piece joined to it (rule CONTRACT_NFTS)."""
     host = StateHost(state, height, timestamp_ms, sender, epoch, committed=True)
     r = Machine(host).call(Message(sender, to, value, data, min(gas, MAX_TX_GAS),
-                                   token=token, token_value=token_value))
+                                   token=token, token_value=token_value,
+                                   nft=nft, nft_number=nft_number))
     return r, list(host.logs)
 
 

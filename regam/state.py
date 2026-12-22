@@ -24,11 +24,12 @@ from .codec import Writer
 from .config import block_reward, epoch_of, fee_burn, is_epoch_start
 from .crypto import ADDR_LEN, HASH_LEN, ZERO_HASH, h, leaf_hash, node_hash
 from .shard import Receipt, shard_of
-from .upgrades import (CALL_TOKENS, CONTRACTS, CREATE_FEE, DEPOSIT_SHARES, MANDATE_LOCK, POLW2, TOKENS,
+from .upgrades import (CALL_TOKENS, CONTRACT_NFTS, CONTRACTS, CREATE_FEE, DEPOSIT_SHARES, MANDATE_LOCK, POLW2, TOKENS,
                        fee_at)
 from . import nfts, tokens
 from .rsvm import contracts as rsvm
-from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CONTRACT_CALL_TOKEN,
+from .transaction import (COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL, CONTRACT_CALL_NFT,
+                          CONTRACT_CALL_TOKEN,
                           CONTRACT_DEPLOY,
                           CONTRACT_KINDS, NFT_BURN, NFT_KINDS, NFT_MINT, NFT_TRANSFER, STAKE,
                           TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE, TOKEN_KINDS, TOKEN_MINT,
@@ -239,6 +240,12 @@ class State:
     def rule(self, name: str, height: int) -> bool:
         """Does the rule `name` (see upgrades.py) apply to the block at `height`?"""
         return height >= self.activations.get(name, 0)
+
+    def nft_calls(self, height: int) -> bool:
+        """May a contract of the block at `height` handle unique pieces (rule
+        CONTRACT_NFTS)? Only where contracts, pieces and the calls that join tokens
+        exist too: the rule adds to the three others and has no meaning without them."""
+        return all(self.rule(name, height) for name in (CONTRACT_NFTS, CALL_TOKENS, CONTRACTS, TOKENS))
 
     def create_fee(self, height: int) -> int:
         """The fee burned to create a token or a collection in the block at `height`."""
@@ -801,12 +808,14 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
             raise TxError(str(e)) from e
     elif kind in CONTRACT_KINDS and state.rule(CONTRACTS, height) and (
             kind != CONTRACT_CALL_TOKEN
-            or (state.rule(CALL_TOKENS, height) and state.rule(TOKENS, height))):
+            or (state.rule(CALL_TOKENS, height) and state.rule(TOKENS, height))) and (
+            kind != CONTRACT_CALL_NFT or state.nft_calls(height)):
         # Smart contracts (rsvm/contracts.py). Everything that can be refused is
         # refused here, before anything moves; once the code runs, the transaction
         # is included whatever the code does, and pays the gas it used.
         # A call that joins tokens exists only under the rule CALL_TOKENS: before it,
         # it falls through to "unknown transaction kind" below, as it always did.
+        # The same for a call that joins a piece and the rule CONTRACT_NFTS.
         if shards > 1:
             raise TxError("contracts are not available on a network with several shards")
         gas_limit = rsvm.gas_limit_of(tx.fee, base_fee)
@@ -820,7 +829,8 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
             if not state.record(rsvm.code_key(tx.to)):
                 raise TxError("no contract at this address")
             needed = rsvm.intrinsic_gas(tx.payload, False,
-                                        joins_tokens=kind == CONTRACT_CALL_TOKEN)
+                                        joins_tokens=kind == CONTRACT_CALL_TOKEN,
+                                        joins_piece=kind == CONTRACT_CALL_NFT)
         if gas_limit < needed:
             raise TxError("the fee does not cover the gas of the transaction")
         if state.block_gas_used + gas_limit > rsvm.BLOCK_GAS_LIMIT:
@@ -834,6 +844,16 @@ def apply_tx(state: State, tx: Transaction, base_fee: int, height: int) -> int:
                 raise TxError("unknown token")
             if tokens.balance_of(state, tx.call_token, sender) < tx.call_token_amount:
                 raise TxError("insufficient token balance")
+        if kind == CONTRACT_CALL_NFT:
+            # The same for the piece joined to the call: its sender owns it now.
+            try:
+                joined = nfts.get_piece(state, tx.call_piece, tx.call_piece_number)
+            except nfts.NftError as e:
+                raise TxError(str(e)) from e
+            if joined is None:
+                raise TxError("unknown piece")
+            if joined.owner != sender:
+                raise TxError("only the owner of a piece may join it to a call")
     else:
         raise TxError("unknown transaction kind")
 

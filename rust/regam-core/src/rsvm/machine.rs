@@ -30,12 +30,17 @@ pub struct Message {
     /// joins tokens: a contract calling another one cannot.
     pub token: Hash,
     pub token_value: U256,
+    /// Under the rule CONTRACT_NFTS, the unique piece joined to the call: the id
+    /// of its collection and its number; number zero: no piece joined. Only a
+    /// transaction joins a piece, and never together with tokens.
+    pub nft: Hash,
+    pub nft_number: u64,
 }
 
 impl Message {
-    /// A call without tokens joined.
+    /// A call without tokens or a piece joined.
     pub fn plain(caller: Address, to: Address, value: U256, data: Vec<u8>, gas: u64, depth: usize) -> Self {
-        Self { caller, to, value, data, gas, code: None, depth, token: [0; 32], token_value: U256::ZERO }
+        Self { caller, to, value, data, gas, code: None, depth, token: [0; 32], token_value: U256::ZERO, nft: [0; 32], nft_number: 0 }
     }
 }
 
@@ -79,6 +84,16 @@ fn amount(x: U256) -> Option<u128> {
     Some(limbs[0] as u128 | (limbs[1] as u128) << 64)
 }
 
+/// The number of a piece: None for a value no piece can carry (more than 64 bits).
+/// Zero stays zero: the host answers that no piece has it.
+fn piece_number(x: U256) -> Option<u64> {
+    let limbs = x.as_limbs();
+    if limbs[1] != 0 || limbs[2] != 0 || limbs[3] != 0 {
+        return None;
+    }
+    Some(limbs[0])
+}
+
 fn flag(b: bool) -> U256 {
     if b { U256::from(1u8) } else { U256::ZERO }
 }
@@ -93,6 +108,8 @@ struct Frame<'c> {
     depth: usize,
     token: Hash,
     token_value: U256,
+    nft: Hash,
+    nft_number: u64,
     stack: Vec<U256>,
     memory: Vec<u8>,
     memory_gas: u64,
@@ -219,6 +236,13 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
             self.host.rollback(cp);
             return Self::failed(msg.gas);
         }
+        // the piece joined to the call moves last; everything comes back if the call fails
+        if msg.nft_number != 0
+            && !(self.host.env.contract_nfts && self.host.nft_send(&msg.nft, Some(msg.nft_number), &msg.caller, &msg.to))
+        {
+            self.host.rollback(cp);
+            return Self::failed(msg.gas);
+        }
         if code.is_empty() {
             return Outcome { success: true, gas_left: msg.gas, output: Vec::new() };
         }
@@ -290,6 +314,8 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
             depth: msg.depth,
             token: msg.token,
             token_value: msg.token_value,
+            nft: msg.nft,
+            nft_number: msg.nft_number,
             stack: Vec::with_capacity(64),
             memory: Vec::new(),
             memory_gas: 0,
@@ -307,6 +333,9 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
             let Some(o) = OPS[c as usize] else { return Err(Halt::Error) };
             if op::call_token_op(c) && !self.host.env.call_tokens {
                 return Err(Halt::Error); // invalid, as before the rule existed
+            }
+            if op::contract_nft_op(c) && !self.host.env.contract_nfts {
+                return Err(Halt::Error); // the same for the rule CONTRACT_NFTS
             }
             if f.stack.len() < o.pops || f.stack.len() - o.pops + o.pushes > MAX_STACK {
                 return Err(Halt::Error);
@@ -561,6 +590,20 @@ impl<'h, 'a, B: Base> Machine<'h, 'a, B> {
                     f.stack.push(id);
                 }
                 op::TOKENVALUE => f.stack.push(f.token_value),
+                op::NFTOWNER => {
+                    let (cid, number) = (bytes32(f.pop()), piece_number(f.pop()));
+                    f.stack.push(U256::from_be_bytes(self.host.nft_owner(&cid, number)));
+                }
+                op::NFTSEND => {
+                    let (cid, number, to) = (bytes32(f.pop()), piece_number(f.pop()), bytes32(f.pop()));
+                    let ok = self.host.nft_send(&cid, number, &f.address, &to);
+                    f.stack.push(flag(ok));
+                }
+                op::NFTID => {
+                    let id = if f.nft_number == 0 { U256::ZERO } else { U256::from_be_bytes(f.nft) };
+                    f.stack.push(id);
+                }
+                op::NFTNUMBER => f.stack.push(U256::from(f.nft_number)),
                 // ----------------------------------------------------- calls
                 op::CALL => {
                     let (gas_asked, to, value) = (f.pop(), bytes32(f.pop()), f.pop());

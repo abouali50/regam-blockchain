@@ -31,14 +31,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import vecteurs_regles as vr                                          # noqa: E402
-from vecteurs_regles import COMPTEUR, GUICHET, NO_SIG, Sim, key       # noqa: E402
+from vecteurs_regles import COMPTEUR, GALERIE, GUICHET, NO_SIG, Sim, key       # noqa: E402
 
 from regam import UNIT, Params, mempool, nfts, polw, tokens           # noqa: E402
 from regam.block import Block                                         # noqa: E402
 from regam.crypto import h, verify                                    # noqa: E402
 from regam.mempool import Mempool, MempoolError                       # noqa: E402
 from regam.transaction import (Transaction, collection_close, collection_create, contract_call,  # noqa: E402
-                               contract_call_token, nft_burn, nft_mint, nft_transfer, stake, ticket,
+                               contract_call_nft, contract_call_token, nft_burn, nft_mint, nft_transfer, stake, ticket,
                                token_burn, token_close, token_create, token_mint, token_transfer, transfer,
                                unstake)
 from regam.upgrades import MANDATE_LOCK, NEVER, POLW2                  # noqa: E402
@@ -305,6 +305,39 @@ class Recorder:
                 self.offer(contract_call_token(a, sim.guichet, sim.token, held + 1, call, nonce(a), base, cid, 150_000))
                 self.offer(contract_call_token(a, sim.guichet, h(b"regam/test", b"jeton"), 1, call, nonce(a), base,
                                                cid, 150_000))
+            if sim.galerie and sim.collection:
+                # a unique piece joined to a call (rule CONTRACT_NFTS): unknown, a stranger's,
+                # to an address without a contract, with a fee that does not buy its move
+                col, keep = sim.collection, GALERIE.call_data("deposit")
+                if self.offer(nft_mint(users[1], col, a.address, nonce(users[1]), fee, cid, digest=bytes(32),
+                                       label="galerie")):
+                    sim.pieces += 1                    # one more piece, so that one of them is free
+                self.offer(contract_call_nft(a, sim.galerie, col, 999_999, keep, nonce(a), base, cid, 200_000))
+                self.offer(contract_call_nft(a, sim.galerie, h(b"regam/test", b"collection"), 1, keep, nonce(a),
+                                             base, cid, 200_000))
+                def taken(k, number):                  # something of its owner already waits for this piece
+                    waiting = mp.by_sender.get(k.address, {}).values()
+                    return any(mempool._piece_given(t) == nfts.piece_id(col, number) for _, t in waiting)
+                owned = [(number, k) for number in range(sim.pieces, 0, -1) for k in users
+                         for piece in (nfts.get_piece(chain.state, col, number),)
+                         if piece is not None and piece.owner == k.address]
+                owned.sort(key=lambda pair: taken(pair[1], pair[0]))     # a free piece first, if there is one
+                for number, owner in owned[:1]:
+                    stranger = next(k for k in users if k is not owner)
+                    self.offer(contract_call_nft(stranger, sim.galerie, col, number, keep, nonce(stranger), base,
+                                                 cid, 200_000))
+                    self.offer(contract_call_nft(owner, other, col, number, keep, nonce(owner), base, cid, 200_000))
+                    self.offer(contract_call_nft(owner, sim.galerie, col, number, keep, nonce(owner), base, cid,
+                                                 30_000))
+                    # joined, given and destroyed at once: only the first one that comes waits
+                    three = [contract_call_nft(owner, sim.galerie, col, number, keep, nonce(owner), base, cid, 200_000),
+                             nft_transfer(owner, col, number, b.address, nonce(owner), fee, cid),
+                             nft_burn(owner, col, number, nonce(owner), fee, cid)]
+                    first = three.pop(height % 3)
+                    self.offer(first)
+                    for late in three:
+                        self.offer(Transaction(late.chain_id, late.kind, late.sender_pub, nonce(owner), late.to,
+                                               late.amount, late.fee, late.payload_type, late.payload, NO_SIG), owner)
 
     def tickets(self):
         """After the miners of the block: what a queue refuses of a ticket."""
@@ -390,6 +423,80 @@ def run(name, rng, params, rules, blocks, tokens_on, contracts_on):
     return out, rec.said
 
 
+def run_stale(name, rng, params, rules, contracts_on):
+    """A quiet chain for one thing (review of 22 December 2026): a request that a block
+    makes stale. The other nodes hear the owner dispose of a piece (given, destroyed, or
+    joined to a call); this node, which does not, takes another request of the same owner
+    on the same piece, one number later. Once the first is in a block the second can never
+    run: both queues must drop it and say again the number the chain waits for, so that
+    the owner's next payment goes through; a request on another piece stays; the new
+    owner disposes of the piece. Rust must show the same queues, block after block."""
+    sim = Sim(name, rng, params, (10, 10, 10), rules=rules)
+    rec = Recorder(sim, rng)
+    node, mp, chain = rec.node, rec.node.mempool, rec.chain
+    owner, friend, maker, cid, fee = sim.users[0], sim.users[3], sim.users[1], sim.cid, sim.fee
+
+    def blocks(n=1):
+        for _ in range(n):
+            sim.step()
+            rec.block()
+
+    def holder(number):
+        piece = nfts.get_piece(chain.state, col, number)
+        return piece.owner if piece is not None else None
+
+    col = nfts.collection_id(maker.address, sim.nonce(maker))
+    sim.send(lambda k, *x: collection_create(k, "ART", "Collection d'essai", *x), maker)
+    if contracts_on:
+        sim.galerie = vr.contract_address(sim.users[4].address, sim.nonce(sim.users[4]))
+        sim.gas(vr.contract_deploy, sim.users[4], GALERIE.runtime, gas=1_500_000, init=GALERIE.init,
+                args=GALERIE.init_args(int.from_bytes(col, "big")))
+    blocks(2)
+    for _ in range(7):                                   # pieces 1 to 7, all to the same owner
+        sim.send(lambda k, *x: nft_mint(k, col, owner.address, *x, digest=bytes(32), label="périmée"), maker)
+    blocks(3)
+    assert all(holder(number) == owner.address for number in range(1, 8))
+    cases = [("don", "don"), ("don", "destruction"), ("destruction", "don")]
+    if contracts_on:
+        cases += [("don", "appel"), ("appel", "don"), ("appel", "destruction")]
+    for number, (first, late) in enumerate(cases, 1):
+        n = mp.pending_nonce(owner.address)
+        base = chain.next_base_fee()
+
+        def make(what, nonce, to):
+            if what == "don":
+                return nft_transfer(owner, col, number, to, nonce, fee, cid)
+            if what == "destruction":
+                return nft_burn(owner, col, number, nonce, fee, cid)
+            return contract_call_nft(owner, sim.galerie, col, number, GALERIE.call_data("deposit"), nonce, base,
+                                     cid, 200_000)
+        assert sim.net.submit(make(first, n, friend.address), offline=[node]) == 2    # every node but this one
+        assert rec.offer(make(late, n + 1, sim.users[5].address))                     # this node takes it
+        # another piece of the same owner, one number later still: it must stay
+        assert rec.offer(nft_transfer(owner, col, 7, friend.address, n + 2, fee, cid)) or number > 1
+        for _ in range(8):                               # until another node proposes
+            blocks()
+            if holder(number) != owner.address:
+                break
+        assert holder(number) != owner.address and chain.state.committed(owner.address).nonce == n + 1
+        assert mp.pending_nonce(owner.address) == n + 1, "the stale request still holds the next number"
+        # the next payment of the old owner, at the number the queue says: in a block at once
+        assert rec.offer(transfer(owner, friend.address, UNIT, mp.pending_nonce(owner.address), fee, cid))
+        if first == "don":                               # the new owner disposes of the piece
+            assert rec.offer(nft_transfer(friend, col, number, sim.users[2].address, sim.nonce(friend), fee, cid))
+        blocks(3)
+        assert chain.state.committed(owner.address).nonce >= n + 2
+        if first == "don":
+            assert holder(number) == sim.users[2].address
+    assert holder(7) == friend.address                   # the request on another piece stayed, and ran
+    out = sim.output()
+    del out["blocks"]
+    out.update(events=rec.events, payloads=[x.hex() for x in rec.payloads],
+               seeds=[k.seed().hex() for k in rec.keys], queues=rec.sizes,
+               gap_expiry=mempool.GAP_EXPIRY_BLOCKS)
+    return out, rec.said
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -403,13 +510,17 @@ def main():
     mempool.GAP_EXPIRY_BLOCKS = 6
     base = dict(epoch_blocks=5, committee_min=3, max_block_txs=8, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2,
                 unbonding_blocks=7, max_unbonding_entries=3)
-    never = {r: NEVER for r in ("contracts", "contract_receipts", "polw2", "call_tokens", "deposit_shares")}
+    never = {r: NEVER for r in ("contracts", "contract_receipts", "polw2", "call_tokens", "deposit_shares",
+                                "contract_nfts")}
     runs = [
         # every rule from the first block: contracts, tokens joined to calls, version 2 tickets
         run("tout", rng, Params(**base), None, max(args.blocs, 12), True, True),
         # as the mainnet today: tokens start on the way, no contracts, version 1 tickets
         run("ancien", rng, Params(**base), {**never, "tokens": 5, "mandate_lock": 4}, max(args.blocs - 2, 14),
             True, False),
+        # a request on a piece that a block makes stale, under every rule and as the mainnet today
+        run_stale("piece-perimee", rng, Params(**base), None, True),
+        run_stale("piece-perimee-ancien", rng, Params(**base), {**never, "tokens": 0, "mandate_lock": 0}, False),
     ]
     said = {}
     for _, counts in runs:

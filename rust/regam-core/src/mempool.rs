@@ -89,6 +89,18 @@ fn token_spent(tx: &Transaction, tid: &[u8]) -> u128 {
     0
 }
 
+/// The piece (collection id | number) a pending transaction takes from its sender:
+/// given, destroyed, or joined to a contract call.
+fn piece_given(tx: &Transaction) -> Option<&[u8]> {
+    if tx.kind == NFT_TRANSFER || tx.kind == NFT_BURN {
+        return Some(&tx.payload);
+    }
+    if tx.kind == CONTRACT_CALL_NFT {
+        return tx.payload.get(..receipt::CALL_NFT_HEAD);
+    }
+    None
+}
+
 impl Mempool {
     pub fn new(max_size: usize, max_per_sender: u64) -> Self {
         Self {
@@ -256,7 +268,7 @@ impl Mempool {
                     if piece.owner != sender {
                         return no("only the owner of a piece may give it or destroy it");
                     }
-                    if others().any(|t| (t.kind == NFT_TRANSFER || t.kind == NFT_BURN) && t.payload == tx.payload) {
+                    if others().any(|t| piece_given(t) == Some(&tx.payload[..])) {
                         return no("this piece is already being given or destroyed");
                     }
                 }
@@ -271,9 +283,9 @@ impl Mempool {
                 }
                 let needed = if kind == CONTRACT_DEPLOY {
                     let (_, runtime, _) = exec::parse_deploy(&tx.payload)?;
-                    receipt::intrinsic_gas(tx.payload.len(), true, runtime.len(), false)
+                    receipt::intrinsic_gas(tx.payload.len(), true, runtime.len(), receipt::Joined::Nothing)
                 } else {
-                    receipt::intrinsic_gas(tx.payload.len(), false, 0, kind == CONTRACT_CALL_TOKEN)
+                    receipt::intrinsic_gas(tx.payload.len(), false, 0, receipt::Joined::of(kind))
                 };
                 if gas_limit_of(tx.fee, base_fee) < needed {
                     return no("the fee does not cover the gas of the transaction");
@@ -288,6 +300,22 @@ impl Mempool {
                     let queued: u128 = others().map(|t| token_spent(t, tid)).sum();
                     if exec::token_units(st, tid, &sender) < receipt::call_token_amount(&tx.payload) as u128 + queued {
                         return no("insufficient token balance");
+                    }
+                }
+                if kind == CONTRACT_CALL_NFT {
+                    // The piece joined to the call is given like any piece: its sender
+                    // owns it, and nothing waiting already gives, destroys or joins it.
+                    let pid = &tx.payload[..receipt::CALL_NFT_HEAD];
+                    let key = assets::piece_key(receipt::call_piece(&tx.payload), receipt::call_piece_number(&tx.payload));
+                    let Some(raw) = st.record(&key) else {
+                        return no("unknown piece");
+                    };
+                    let piece = Piece::decode(raw).map_err(|e| Refused(format!("malformed piece record: {e}")))?;
+                    if piece.owner != sender {
+                        return no("only the owner of a piece may join it to a call");
+                    }
+                    if others().any(|t| piece_given(t) == Some(pid)) {
+                        return no("this piece is already being given or destroyed");
                     }
                 }
             }
@@ -368,6 +396,20 @@ impl Mempool {
     }
 
     /// Nonces of `sender` that wait behind a missing one.
+    /// Does this pending transaction give, destroy or join a piece that, as of the
+    /// last final block, no longer exists or is no longer its sender's?
+    fn piece_lost(chain: &Chain, tx: &Transaction, sender: &Address) -> bool {
+        let Some(pid) = piece_given(tx) else { return false };
+        if pid.len() != receipt::CALL_NFT_HEAD {
+            return false;
+        }
+        let number = u64::from_be_bytes(pid[32..].try_into().expect("8 bytes"));
+        match chain.state.record(&assets::piece_key(&pid[..32], number)) {
+            Some(raw) => Piece::decode(raw).map_or(true, |piece| &piece.owner != sender),
+            None => true,
+        }
+    }
+
     fn stuck(chain: &Chain, sender: &Address, queue: &BTreeMap<u64, Entry>) -> Vec<u64> {
         let mut ready = chain.state.view(sender).nonce;
         while queue.contains_key(&ready) {
@@ -435,7 +477,12 @@ impl Mempool {
         for sender in senders {
             let Some(queue) = self.by_sender.get(sender) else { continue };
             let nonce = chain.state.view(sender).nonce;
-            let gone: Vec<u64> = queue.range(..nonce).map(|(n, _)| *n).collect();
+            let mut gone: Vec<u64> = queue.range(..nonce).map(|(n, _)| *n).collect();
+            // A piece that left its owner with this block (given, destroyed, joined to a
+            // call) may still be named by another transaction of the same owner: no
+            // block will ever carry it, and it would hold the owner's next nonce for
+            // nothing (regam/mempool.py, review of 22 December 2026).
+            gone.extend(queue.range(nonce..).filter(|(_, e)| Self::piece_lost(chain, &e.tx, sender)).map(|(n, _)| *n));
             for n in gone {
                 self.remove(sender, n);
             }

@@ -15,7 +15,8 @@ from .state import check_ticket2, mandate_backing
 from .upgrades import MANDATE_LOCK
 from . import nfts, tokens
 from .rsvm import contracts as rsvm
-from .transaction import (CALL_KINDS, COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL_TOKEN,
+from .transaction import (CALL_KINDS, CALL_NFT_HEAD, COLLECTION_CLOSE, COLLECTION_CREATE, CONTRACT_CALL_NFT,
+                          CONTRACT_CALL_TOKEN,
                           CONTRACT_DEPLOY,
                           CONTRACT_KINDS, NFT_BURN, NFT_KINDS,
                           NFT_MINT, NFT_TRANSFER, STAKE, TICKET, TOKEN_BURN, TOKEN_CLOSE, TOKEN_CREATE,
@@ -86,7 +87,8 @@ class Mempool:
             tx.check_static(p, chain.state.rule(TOKENS, chain.height + 1),
                             chain.state.rule(CONTRACTS, chain.height + 1),
                             chain.state.rule(POLW2, chain.height + 1),
-                            chain.state.rule(CALL_TOKENS, chain.height + 1))
+                            chain.state.rule(CALL_TOKENS, chain.height + 1),
+                            chain.state.nft_calls(chain.height + 1))
         except TxError as e:
             raise MempoolError(str(e)) from e
         if tx.chain_id != p.chain_id:
@@ -147,7 +149,8 @@ class Mempool:
                 needed = rsvm.intrinsic_gas(tx.payload, True, len(runtime))
             else:
                 needed = rsvm.intrinsic_gas(tx.payload, False,
-                                            joins_tokens=tx.kind == CONTRACT_CALL_TOKEN)
+                                            joins_tokens=tx.kind == CONTRACT_CALL_TOKEN,
+                                            joins_piece=tx.kind == CONTRACT_CALL_NFT)
             if rsvm.gas_limit_of(tx.fee, chain.next_base_fee()) < needed:
                 raise MempoolError("the fee does not cover the gas of the transaction")
             if tx.kind == CONTRACT_CALL_TOKEN:
@@ -160,6 +163,18 @@ class Mempool:
                 if tokens.balance_of(chain.state, tid, sender,
                                      committed=True) < tx.call_token_amount + queued:
                     raise MempoolError("insufficient token balance")
+            if tx.kind == CONTRACT_CALL_NFT:
+                # The piece joined to the call is given like any piece: its sender
+                # owns it, and nothing waiting already gives, destroys or joins it.
+                pid = tx.payload[:CALL_NFT_HEAD]
+                piece = nfts.get_piece(chain.state, tx.call_piece, tx.call_piece_number,
+                                       committed=True)
+                if piece is None:
+                    raise MempoolError("unknown piece")
+                if piece.owner != sender:
+                    raise MempoolError("only the owner of a piece may join it to a call")
+                if any(_piece_given(t) == pid for t in others):
+                    raise MempoolError("this piece is already being given or destroyed")
         if tx.kind == UNSTAKE and \
                 acc.stake < tx.amount + sum(t.amount for t in others if t.kind == UNSTAKE):
             raise MempoolError("insufficient deposit")
@@ -246,8 +261,18 @@ class Mempool:
             raise MempoolError("unknown piece")
         if piece.owner != sender:
             raise MempoolError("only the owner of a piece may give it or destroy it")
-        if any(t.kind in (NFT_TRANSFER, NFT_BURN) and t.payload == tx.payload for t in others):
+        if any(_piece_given(t) == tx.payload for t in others):
             raise MempoolError("this piece is already being given or destroyed")
+
+    def _piece_lost(self, tx: Transaction, sender: bytes) -> bool:
+        """Does this pending transaction give, destroy or join a piece that, as of the
+        last final block, no longer exists or is no longer its sender's?"""
+        pid = _piece_given(tx)
+        if pid is None or len(pid) != CALL_NFT_HEAD:
+            return False
+        piece = nfts.get_piece(self.chain.state, pid[:32], int.from_bytes(pid[32:], "big"),
+                               committed=True)
+        return piece is None or piece.owner != sender
 
     def _stuck(self, sender: bytes, queue: dict) -> list[int]:
         """Nonces of `sender` that wait behind a missing one."""
@@ -306,6 +331,13 @@ class Mempool:
             nonce = state.committed(sender).nonce
             for n in [n for n in queue if n < nonce]:
                 self._remove(sender, n)
+            # A piece that left its owner with this block (given, destroyed, joined to a
+            # call) may still be named by another transaction of the same owner, taken
+            # by this node before it knew. No block will ever carry it: left here, it
+            # would hold the owner's next nonce for nothing, and everything the owner
+            # sends after it would wait behind it (review of 22 December 2026).
+            for n in [n for n, (_, tx) in queue.items() if self._piece_lost(tx, sender)]:
+                self._remove(sender, n)
         horizon = self.chain.height - GAP_EXPIRY_BLOCKS
         if horizon > 0 and self._born:
             for sender, queue in list(self.by_sender.items()):
@@ -323,6 +355,16 @@ def _token_spent(tx: Transaction, tid: bytes) -> int:
     if tx.kind == CONTRACT_CALL_TOKEN:
         return tx.call_token_amount if tx.call_token == tid else 0
     return 0
+
+
+def _piece_given(tx: Transaction) -> bytes | None:
+    """The piece (collection id | number) a pending transaction takes from its sender:
+    given, destroyed, or joined to a contract call. None for any other transaction."""
+    if tx.kind in (NFT_TRANSFER, NFT_BURN):
+        return tx.payload
+    if tx.kind == CONTRACT_CALL_NFT:
+        return tx.payload[:CALL_NFT_HEAD]
+    return None
 
 
 def _cost(tx: Transaction, created: int) -> int:

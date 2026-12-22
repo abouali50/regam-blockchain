@@ -118,7 +118,8 @@ Si tu perds à la fois ce navigateur et ta copie papier de la clé, tes REGAM so
 "use strict";
 const UNIT = 1000000000n, ALG = 0x01, STORE = 'regam-portefeuille-v1', ITER = 600000;
 const KINDS = {TRANSFER: 1, STAKE: 2, UNSTAKE: 3, TICKET: 4, TOKEN_CREATE: 5, TOKEN_TRANSFER: 6, NFT_TRANSFER: 12,
-               CONTRACT_DEPLOY: 15, CONTRACT_CALL: 16, CONTRACT_CALL_TOKEN: 17};
+               CONTRACT_DEPLOY: 15, CONTRACT_CALL: 16, CONTRACT_CALL_TOKEN: 17,
+               CONTRACT_CALL_NFT: 18};
 const enc = new TextEncoder();
 const $ = id => document.getElementById(id);
 let wallet = null;        // {seed, pub, sk, address} once unlocked; only in memory
@@ -943,6 +944,8 @@ async function contractTx(box, button, text, kind, to, value, payload, gas) {
     if (!status.contracts) throw new Error('ce réseau n’a pas les contrats, rien n’est signé');
     if (kind === KINDS.CONTRACT_CALL_TOKEN && !status.call_tokens)
       throw new Error('ce réseau ne permet pas de joindre des jetons à un appel, rien n’est signé');
+    if (kind === KINDS.CONTRACT_CALL_NFT && !status.contract_nfts)
+      throw new Error('ce réseau ne permet pas de joindre une pièce à un appel, rien n’est signé');
     const g = Math.min(gas, MAX_GAS), fee = BigInt(status.base_fee) + BigInt(g);
     const tx = await prepareTx(kind, to, value, payload, fee);
     if (!confirm(plain(text) + '\n\nGas autorisé ' + g.toLocaleString('fr-FR') + ' · frais maximum ' + amount(tx.fee) +
@@ -1011,6 +1014,16 @@ function contractsView() {
       // token, and how many. They leave the wallet with the call and come back if it fails.
       const tok = f.token_payable ? el('input', {placeholder: 'identifiant du jeton (64 caractères)', autocomplete: 'off', spellcheck: 'false'}) : null;
       const qty = f.token_payable ? el('input', {placeholder: 'quantité jointe, ex. 250', inputmode: 'decimal'}) : null;
+      // A function that takes one unique piece (NFT) joined to the call (rule
+      // CONTRACT_NFTS): chosen among the pieces of this wallet. It leaves the wallet
+      // with the call and comes back if the call fails.
+      const pc = f.nft_payable ? el('select', {class: 'piece-jointe'}, el('option', {value: ''}, 'Aucune pièce jointe')) : null;
+      if (pc) api('/assets/' + wallet.address).then(a => {
+        for (const q of a.pieces || [])
+          pc.append(el('option', {value: q.collection + ':' + q.number},
+                       keep((q.symbol || '?') + ' n° ' + q.number + (q.label ? ' — ' + cleanName(q.label, 40) : ''))));
+        if (!(a.pieces || []).length) pc.replaceChildren(el('option', {value: ''}, 'Ce portefeuille n’a aucune pièce à joindre'));
+      }).catch(() => {});
       const gas = f.view ? null : el('input', {value: '300000', inputmode: 'numeric'});
       const res = el('div');
       const calldata = () => concat(unhex(f.selector), ...argWords(fields));
@@ -1032,11 +1045,22 @@ function contractsView() {
             const units = parseTokenAmount(qty.value, info.decimals);
             joined = {id, units, text: tokenAmount(units, info.decimals) + ' ' + info.symbol};
           }
+          let piece = null;
+          if (pc && pc.value) {
+            if (joined) throw new Error('un appel joint des jetons ou une pièce, pas les deux');
+            const [cid, n] = pc.value.split(':');
+            const info = await api('/collection/' + cid + '/' + n);      // still there, still mine
+            if (info.owner !== wallet.address) throw new Error('cette pièce n’est plus dans ce portefeuille');
+            piece = {cid, number: BigInt(n), text: (info.collection.symbol || '?') + ' n° ' + n};
+          }
           const r = await contractTx(res, btn, 'Appeler ' + name + ' sur\n' + at.value.trim() +
                                      (v ? '\navec ' + amount(v) + ' RGC' : '') +
-                                     (joined ? '\navec ' + joined.text + ' joints à l’appel (jeton ' + joined.id.slice(0, 10) + '…' + joined.id.slice(-6) + ')' : '') + ' ?',
-                                     joined ? KINDS.CONTRACT_CALL_TOKEN : KINDS.CONTRACT_CALL, to, v,
-                                     joined ? concat(unhex(joined.id), be(joined.units, 8), calldata()) : calldata(),
+                                     (joined ? '\navec ' + joined.text + ' joints à l’appel (jeton ' + joined.id.slice(0, 10) + '…' + joined.id.slice(-6) + ')' : '') +
+                                     (piece ? '\navec la pièce ' + piece.text + ' jointe à l’appel (collection ' + piece.cid.slice(0, 10) + '…' + piece.cid.slice(-6) +
+                                              ') : elle passe au contrat, et revient si l’appel échoue' : '') + ' ?',
+                                     piece ? KINDS.CONTRACT_CALL_NFT : joined ? KINDS.CONTRACT_CALL_TOKEN : KINDS.CONTRACT_CALL, to, v,
+                                     piece ? concat(unhex(piece.cid), be(piece.number, 8), calldata())
+                                           : joined ? concat(unhex(joined.id), be(joined.units, 8), calldata()) : calldata(),
                                      parseInt(gas.value, 10) || 0);
           if (!r) return;
           if (!r.rec.success) { say(res, 'Refusé par le contrat : ' + refusal(r.rec) + ' (le gas utilisé est payé, rien d’autre n’a changé).', false); return; }
@@ -1046,12 +1070,14 @@ function contractsView() {
         } catch (e) { say(res, e.message, false); }
       }}}, f.view ? 'Lire' : 'Envoyer');
       const tags = [f.view ? 'lecture seule, gratuit' : '', f.payable ? 'accepte des REGAM' : '',
-                    f.token_payable ? 'accepte des jetons joints à l’appel' : ''].filter(Boolean).join(', ');
+                    f.token_payable ? 'accepte des jetons joints à l’appel' : '',
+                    f.nft_payable ? 'accepte une pièce unique (NFT) jointe à l’appel' : ''].filter(Boolean).join(', ');
       return el('div', {class: 'fn fnc'}, el('b', {class: 'mono'}, keep(f.signature + (f.returns ? ' → ' + f.returns : ''))),
         tags ? el('div', {class: 'muted'}, tags) : '',
         ...fields.flatMap(x => [el('label', {}, keep(x.name + ' (' + x.type + ')')), x.input]),
         ...(val ? [el('label', {}, 'REGAM envoyés (RGC)'), val] : []),
         ...(tok ? [el('label', {}, 'Jeton joint à l’appel'), tok, el('label', {}, 'Quantité jointe'), qty] : []),
+        ...(pc ? [el('label', {}, 'Pièce (NFT) jointe à l’appel'), pc] : []),
         ...(gas ? [el('label', {}, 'Gas autorisé'), gas] : []), res, btn);
     });
     return el('div', {class: 'fn'}, el('h2', {}, 'Utiliser un contrat déployé'),

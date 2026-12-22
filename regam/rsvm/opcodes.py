@@ -18,6 +18,10 @@ the EVM does not use:
   0xB3 TOKENSEND  pay units of a native token the contract holds
   0xB4 TOKENID    the native token joined to this call, 0 if none   (rule CALL_TOKENS)
   0xB5 TOKENVALUE how many units of it were joined, 0 if none       (rule CALL_TOKENS)
+  0xB6 NFTOWNER   owner of a unique piece (nfts.py), 0 if none      (rule CONTRACT_NFTS)
+  0xB7 NFTSEND    give a piece the contract owns                    (rule CONTRACT_NFTS)
+  0xB8 NFTID      the collection of the piece joined to this call, 0 if none   (same rule)
+  0xB9 NFTNUMBER  the number of that piece, 0 if none                          (same rule)
 
 Gas. Each instruction has a fixed price; the instructions that read or write
 memory add the cost of growing it, and the ones that call, store or verify add
@@ -70,6 +74,9 @@ TOKENID, TOKENVALUE = 0xB4, 0xB5
 # The instructions that exist only where the rule CALL_TOKENS applies (upgrades.py).
 # Elsewhere the machine treats them as it always did: invalid instructions.
 CALL_TOKEN_OPS = frozenset((TOKENID, TOKENVALUE))
+# The same for the rule CONTRACT_NFTS: unique pieces in contracts.
+NFTOWNER, NFTSEND, NFTID, NFTNUMBER = 0xB6, 0xB7, 0xB8, 0xB9
+CONTRACT_NFT_OPS = frozenset((NFTOWNER, NFTSEND, NFTID, NFTNUMBER))
 # --- calls and exits
 CALL, RETURN, REVERT = 0xF1, 0xF3, 0xFD
 
@@ -92,6 +99,14 @@ GAS_SCHEDULE = 1
 # price of a schedule, they can no longer be changed in place once a network has
 # recorded blocks under them: a change would be a new schedule, under a new rule.
 GAS_SCHEDULE_CALL_TOKENS = 2
+# Schedule 3 is schedule 2, with no price changed, plus what the rule CONTRACT_NFTS
+# adds: NFTOWNER (one record read, the price of TOKENBAL), NFTSEND (one record
+# written, the price of TOKENSEND), NFTID and NFTNUMBER (they read the frame, like
+# TOKENID) and GAS_CALL_NFT, paid before the first instruction by a call that joins
+# a piece (the same move as NFTSEND, the same price). Decided by Aziz Mernissi on
+# 22 December 2026;
+# like every price they are fixed once a network has recorded blocks under them.
+GAS_SCHEDULE_CONTRACT_NFTS = 3
 CHEAP_FACTOR = 8           # the cheap instructions, times their EVM price (see above)
 GAS_ZERO = 0
 GAS_BASE, GAS_VERYLOW, GAS_LOW, GAS_MID, GAS_HIGH = (2 * CHEAP_FACTOR, 3 * CHEAP_FACTOR,
@@ -113,6 +128,9 @@ GAS_PQVERIFY = 50_000      # an ML-DSA-65 verification: the heaviest thing a con
 GAS_TOKENBAL = 400
 GAS_TOKENSEND = 10_000
 GAS_CALL_TOKEN = 10_000    # schedule 2: moving the tokens joined to a call
+GAS_NFTOWNER = 400         # schedule 3
+GAS_NFTSEND = 10_000       # schedule 3
+GAS_CALL_NFT = 10_000      # schedule 3: moving the piece joined to a call
 GAS_MEMORY_WORD = 3        # linear part of growing the memory ...
 GAS_MEMORY_QUAD = 512      # ... and the divisor of its quadratic part
 
@@ -139,6 +157,8 @@ _SIMPLE = {
     TRANSFER: (2, 1, GAS_TRANSFER), PQVERIFY: (6, 1, GAS_PQVERIFY), TOKENBAL: (2, 1, GAS_TOKENBAL),
     TOKENSEND: (3, 1, GAS_TOKENSEND),
     TOKENID: (0, 1, GAS_BASE), TOKENVALUE: (0, 1, GAS_BASE),
+    NFTOWNER: (2, 1, GAS_NFTOWNER), NFTSEND: (3, 1, GAS_NFTSEND),
+    NFTID: (0, 1, GAS_BASE), NFTNUMBER: (0, 1, GAS_BASE),
     CALL: (7, 1, GAS_CALL), RETURN: (2, 0, GAS_ZERO), REVERT: (2, 0, GAS_ZERO),
 }
 
@@ -155,6 +175,7 @@ _NAMES = {
     JUMP: "JUMP", JUMPI: "JUMPI", PC: "PC", MSIZE: "MSIZE", GAS: "GAS", JUMPDEST: "JUMPDEST",
     TRANSFER: "TRANSFER", PQVERIFY: "PQVERIFY", TOKENBAL: "TOKENBAL", TOKENSEND: "TOKENSEND",
     TOKENID: "TOKENID", TOKENVALUE: "TOKENVALUE",
+    NFTOWNER: "NFTOWNER", NFTSEND: "NFTSEND", NFTID: "NFTID", NFTNUMBER: "NFTNUMBER",
     CALL: "CALL", RETURN: "RETURN", REVERT: "REVERT",
 }
 

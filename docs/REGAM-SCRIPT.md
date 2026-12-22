@@ -125,6 +125,10 @@ second terme n'est pas évalué si le premier suffit).
 | `token_send(t, to, amount)` | bool | payer des unités d'un jeton natif que le contrat détient |
 | `token_in` | u256 | l'identifiant du jeton joint à l'appel, 0 si aucun (règle `CALL_TOKENS`) |
 | `token_value` | u256 | les unités de ce jeton jointes à l'appel, 0 si aucune |
+| `nft_owner(c, n)` | address | le propriétaire de la pièce `n` de la collection `c` ; l'adresse zéro si elle n'existe pas (règle `CONTRACT_NFTS`) |
+| `nft_send(c, n, to)` | bool | donner une pièce unique que le contrat possède |
+| `nft_in` | u256 | la collection de la pièce jointe à l'appel, 0 si aucune (règle `CONTRACT_NFTS`) |
+| `nft_number` | u256 | le numéro de cette pièce, 0 si aucune |
 | `hash(x, ...)` | u256 | BLAKE2b-256 des valeurs (1 à 16) |
 
 Ces noms sont réservés : ils ne peuvent pas servir de nom de variable ou de paramètre.
@@ -161,6 +165,31 @@ pub token_payable fn sell(min_out: u256) -> u256 {
   règle (`call_tokens` dans sa description et dans `GET /status`). Ailleurs il se
   déploierait, mais chacun de ses appels échouerait : la commande `contract-deploy` refuse
   donc de l'y envoyer.
+
+### Pièces uniques (NFT) : `nft_payable`
+
+Règle `CONTRACT_NFTS` (`docs/RSVM.md`, « Pièces uniques dans les contrats »). Une fonction
+`nft_payable` reçoit **une** pièce unique jointe à l'appel :
+
+```
+pub nft_payable fn sell(price: u256) {
+    require(nft_in == collection, "wrong collection");
+    seller[nft_number] = caller;
+    ...
+}
+```
+
+- `nft_in` et `nft_number` valent 0 quand rien n'est joint.
+- Le compilateur refuse une fonction `nft_payable` qui ne regarde jamais `nft_in` : elle
+  prendrait n'importe quelle pièce pour celle qu'elle attend. Il refuse aussi `nft_in` et
+  `nft_number` dans un contrat sans fonction `nft_payable`, et dans `init`.
+- Dans un contrat qui a une fonction `nft_payable`, toute autre fonction refuse une pièce
+  jointe (« piece not accepted ») : elle revient à son propriétaire.
+- `nft_send(c, n, to)` écrit comme instruction annule tout si le don échoue (le contrat ne
+  possède pas la pièce) ; employé comme valeur, il répond `true` ou `false`.
+- Un contrat qui emploie une de ces quatre choses ne tourne que sur un réseau qui a la règle
+  (`contract_nfts` dans sa description et dans `GET /status`).
+- Exemple complet : `docs/exemples-rsvm/marche-nft.rsc`.
 
 Appeler une telle fonction en ligne de commande :
 

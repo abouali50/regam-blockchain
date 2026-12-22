@@ -253,3 +253,107 @@ def test_buy_from_the_pool_and_sell_back_from_the_browser(tmp_path, procs):
         assert "500" in row and "unités" not in row and pool[:10] in row
         assert not errors, errors
         browser.close()
+
+
+def test_join_a_unique_piece_to_a_call_from_the_browser(tmp_path, procs):
+    """Le marché de pièces d'exemple (marche-nft.rsc) depuis le portefeuille : la pièce du
+    portefeuille est choisie dans une liste et jointe à l'appel de sell (règle
+    CONTRACT_NFTS) ; elle passe au contrat, puis withdraw la rend."""
+    import re
+    net = str(tmp_path / "net")
+    base = free_base_port(10)
+    regam("init", "--dir", net, "--base-port", str(base), "--block-time-ms", "300")
+    for i in range(1, 5):
+        start_node(procs, os.path.join(net, f"node{i}"))
+    rpc = base + 1
+    url = f"http://127.0.0.1:{rpc}"
+    wait_for(lambda: json.loads(get(rpc, "/status")[2])["height"] >= 3, timeout=60)
+    assert json.loads(get(rpc, "/status")[2])["contract_nfts"] is True
+    faucet = os.path.join(net, "faucet.json")
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:                       # no browser on this machine
+            pytest.skip(f"Chromium absent: {e}")
+        page = browser.new_page()
+        errors, dialogs = [], []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
+        page.goto(url + "/portefeuille")
+        page.click("text=Créer un portefeuille")
+        address = page.locator("p.mono").inner_text().strip()
+        page.check("#copied")
+        page.click("text=Continuer")
+        page.fill("input >> nth=0", "mot-de-passe-solide")
+        page.fill("input >> nth=1", "mot-de-passe-solide")
+        page.click("text=Enregistrer dans ce navigateur")
+        page.wait_for_selector("text=Mon adresse")
+        regam("send", "--rpc", url, "--key", faucet, "--to", address, "--amount", "20")
+        # a collection of the faucet, and two pieces given to the wallet of the browser
+        out = regam("collection-create", "--rpc", url, "--key", faucet, "--symbol", "ART", "--name", "Tableaux").stdout
+        cid = re.search(r"\b[0-9a-f]{64}\b", out).group(0)
+        wait_for(lambda: get(rpc, f"/collection/{cid}")[0] == 200, timeout=60)
+        for label in ("Lever de soleil", "Nuit"):
+            regam("nft-mint", "--rpc", url, "--key", faucet, "--collection", cid, "--to", address, "--label", label)
+        owner = lambda n: json.loads(get(rpc, f"/collection/{cid}/{n}")[2]).get("owner")   # noqa: E731
+        wait_for(lambda: owner(2) == address, timeout=60)
+
+        page.click("button:text-is('Contrats')")
+        page.wait_for_selector("text=Charger le texte collé")
+        page.fill("textarea", _package("marche-nft.rsc"))
+        page.click("text=Charger le texte collé")
+        page.wait_for_selector("text=Déployer ce contrat")
+        page.click("button:text-is('Déployer')")
+        page.wait_for_selector("text=Contrat déployé à l’adresse", timeout=90_000)
+        market = page.locator("text=Contrat déployé à l’adresse").inner_text().split("adresse ")[1].split(" ")[0]
+
+        # sell: the only function that takes a piece; the pieces of the wallet are listed
+        block = page.locator(".fnc", has_text="sell(u256)")
+        assert "accepte une pièce unique (NFT) jointe à l’appel" in block.inner_text()
+        assert page.locator("select.piece-jointe").count() == 1
+        pick = block.locator("select.piece-jointe")
+        pick.locator("option", has_text="ART n° 2").wait_for(state="attached")
+        assert pick.locator("option").count() == 3                       # aucune, la 1, la 2
+
+        # without a piece joined the contract refuses, and says why
+        block.locator("input").first.fill("3 rgc")
+        block.locator("button:text-is('Envoyer')").click()
+        block.locator("text=Refusé par le contrat : join the piece to sell").wait_for(timeout=90_000)
+
+        # with the piece 2 joined: it goes to the contract with the call
+        pick.select_option(f"{cid}:2")
+        block.locator("button:text-is('Envoyer')").click()
+        block.locator("text=Fait (gas utilisé").wait_for(timeout=90_000)
+        assert any("avec la pièce ART n° 2 jointe à l’appel" in m and "revient si l’appel échoue" in m for m in dialogs)
+        assert owner(2) == market and owner(1) == address
+        sent = [t for t in json.loads(get(rpc, f"/history/{address}")[2])["txs"] if t["kind"] == 18]
+        assert len(sent) == 1 and sent[0]["joined_collection"] == cid and sent[0]["joined_piece"] == 2
+
+        # the price is recorded; a piece that is no longer in the wallet is not sent twice
+        look = page.locator(".fnc", has_text="price_of(u256,u256)")
+        look.locator("input >> nth=0").fill("0x" + cid)
+        look.locator("input >> nth=1").fill("2")
+        look.locator("button:text-is('Lire')").click()
+        look.locator("text=price_of = 3").wait_for()
+        n = len(dialogs)
+        block.locator("button:text-is('Envoyer')").click()
+        block.locator("text=cette pièce n’est plus dans ce portefeuille").wait_for()
+        assert len(dialogs) == n                                         # nothing was signed
+
+        # a wrong price with the piece 1: refused by the contract, the piece comes back
+        pick.select_option(f"{cid}:1")
+        block.locator("input").first.fill("0")
+        block.locator("button:text-is('Envoyer')").click()
+        block.locator("text=Refusé par le contrat : price must not be zero").wait_for(timeout=90_000)
+        assert owner(1) == address
+
+        # the seller takes the piece 2 back
+        back = page.locator(".fnc", has_text="withdraw(u256,u256)")
+        back.locator("input >> nth=0").fill("0x" + cid)
+        back.locator("input >> nth=1").fill("2")
+        back.locator("button:text-is('Envoyer')").click()
+        back.locator("text=Fait (gas utilisé").wait_for(timeout=90_000)
+        assert owner(2) == address
+        assert not errors, errors
+        browser.close()

@@ -40,6 +40,12 @@ The contract kinds exist only where the rule CONTRACTS is active (upgrades.py).
                    token id (32 bytes), the number of units (8 bytes, big-endian, not
                    zero), then the call data; `amount` is the REGAM sent along, as for
                    CONTRACT_CALL. Exists only where the rule CALL_TOKENS is active too.
+  CONTRACT_CALL_NFT  calls the contract at `to` and joins one unique piece (nfts.py)
+                   to the call: the piece goes from the sender to the contract in the
+                   same transaction, and comes back if the call fails. The payload is
+                   the collection id (32 bytes), the number of the piece (8 bytes,
+                   big-endian, not zero), then the call data; `amount` is the REGAM
+                   sent along. Exists only where the rule CONTRACT_NFTS applies.
 """
 from __future__ import annotations
 
@@ -52,14 +58,17 @@ KINDS = (TRANSFER, STAKE, UNSTAKE, TICKET)
 COLLECTION_CREATE, NFT_MINT, NFT_TRANSFER, NFT_BURN, COLLECTION_CLOSE = 10, 11, 12, 13, 14
 CONTRACT_DEPLOY, CONTRACT_CALL = 15, 16
 CONTRACT_CALL_TOKEN = 17
+CONTRACT_CALL_NFT = 18
 TOKEN_KINDS = (TOKEN_CREATE, TOKEN_TRANSFER, TOKEN_MINT, TOKEN_BURN, TOKEN_CLOSE)
 NFT_KINDS = (COLLECTION_CREATE, NFT_MINT, NFT_TRANSFER, NFT_BURN, COLLECTION_CLOSE)
 ASSET_KINDS = TOKEN_KINDS + NFT_KINDS
 # What runs code. CONTRACT_CALL_TOKEN is one of them only where the rule CALL_TOKENS
-# applies: check_static and apply_tx refuse it elsewhere as an unknown kind.
-CONTRACT_KINDS = (CONTRACT_DEPLOY, CONTRACT_CALL, CONTRACT_CALL_TOKEN)
-CALL_KINDS = (CONTRACT_CALL, CONTRACT_CALL_TOKEN)
+# applies, CONTRACT_CALL_NFT only where the rule CONTRACT_NFTS applies: check_static
+# and apply_tx refuse them elsewhere as unknown kinds.
+CONTRACT_KINDS = (CONTRACT_DEPLOY, CONTRACT_CALL, CONTRACT_CALL_TOKEN, CONTRACT_CALL_NFT)
+CALL_KINDS = (CONTRACT_CALL, CONTRACT_CALL_TOKEN, CONTRACT_CALL_NFT)
 CALL_TOKEN_HEAD = HASH_LEN + 8     # token id and units, before the call data
+CALL_NFT_HEAD = HASH_LEN + 8       # collection id and number of the piece, before the call data
 PUBLIC, HIDDEN = 0, 1          # payload_type: readable by all, or encrypted (Hidden Mode)
 U64 = 1 << 64
 
@@ -138,10 +147,24 @@ class Transaction:
     def call_token_amount(self) -> int:
         return int.from_bytes(self.payload[HASH_LEN:CALL_TOKEN_HEAD], "big")
 
+    # a call that joins a unique piece (kind CONTRACT_CALL_NFT):
+    # payload = collection id (32 bytes) | number of the piece (8 bytes) | call data
+    @property
+    def call_piece(self) -> bytes:
+        return self.payload[:HASH_LEN]
+
+    @property
+    def call_piece_number(self) -> int:
+        return int.from_bytes(self.payload[HASH_LEN:CALL_NFT_HEAD], "big")
+
     @property
     def call_data(self) -> bytes:
-        """The call data of a contract call, with or without tokens."""
-        return self.payload[CALL_TOKEN_HEAD:] if self.kind == CONTRACT_CALL_TOKEN else self.payload
+        """The call data of a contract call, with or without tokens or a piece."""
+        if self.kind == CONTRACT_CALL_TOKEN:
+            return self.payload[CALL_TOKEN_HEAD:]
+        if self.kind == CONTRACT_CALL_NFT:
+            return self.payload[CALL_NFT_HEAD:]
+        return self.payload
 
     # ----------------------------------------------------------------- signature
     def sign(self, kp: KeyPair) -> "Transaction":
@@ -155,17 +178,21 @@ class Transaction:
 
     # ---------------------------------------------------------------- validation
     def check_static(self, params, tokens: bool = False, contracts: bool = False,
-                     polw2: bool = False, call_tokens: bool = False) -> None:
+                     polw2: bool = False, call_tokens: bool = False,
+                     contract_nfts: bool = False) -> None:
         """Checks that need no chain state. Raises TxError. `tokens` says whether the
         rule TOKENS applies at the height the transaction is checked for: without it
         the token kinds are unknown, as they were before the rule existed. `contracts`
         says the same for the rule CONTRACTS and the contract kinds, `polw2` for the
         rule POLW2 and the form of a ticket, `call_tokens` for the rule CALL_TOKENS and
-        the call that joins tokens (it needs the two rules TOKENS and CONTRACTS too)."""
+        the call that joins tokens (it needs the two rules TOKENS and CONTRACTS too),
+        `contract_nfts` for the call that joins a piece (State.nft_calls)."""
         if self.kind not in KINDS and not (tokens and self.kind in ASSET_KINDS) \
                 and not (contracts and self.kind in CONTRACT_KINDS):
             raise TxError("unknown transaction kind")
         if self.kind == CONTRACT_CALL_TOKEN and not (call_tokens and tokens):
+            raise TxError("unknown transaction kind")
+        if self.kind == CONTRACT_CALL_NFT and not (contract_nfts and call_tokens and tokens):
             raise TxError("unknown transaction kind")
         if len(self.sender_pub) != PUB_LEN or len(self.to) != ADDR_LEN:
             raise TxError("malformed key or address")
@@ -204,6 +231,11 @@ class Transaction:
                         raise TxError("a call that joins tokens names a token and a number of units")
                     if self.call_token_amount == 0:
                         raise TxError("token amount out of range")
+                if self.kind == CONTRACT_CALL_NFT:
+                    if len(self.payload) < CALL_NFT_HEAD:
+                        raise TxError("a call that joins a piece names its collection and its number")
+                    if self.call_piece_number == 0:
+                        raise TxError("pieces are numbered from 1")
                 if len(self.call_data) > MAX_CALLDATA:
                     raise TxError("payload too large")
             return
@@ -408,4 +440,16 @@ def contract_call_token(kp: KeyPair, to: bytes, token: bytes, units: int, data: 
         raise TxError("a call that joins tokens names a token and a number of units")
     payload = token + units.to_bytes(8, "big") + data
     return Transaction(chain_id, CONTRACT_CALL_TOKEN, kp.public, nonce, to, amount,
+                       fee_for_gas(base_fee, gas), PUBLIC, payload).sign(kp)
+
+
+def contract_call_nft(kp: KeyPair, to: bytes, collection: bytes, number: int, data: bytes,
+                      nonce: int, base_fee: int, chain_id: int, gas: int, amount: int = 0) -> Transaction:
+    """Call the contract at `to` and join the piece `number` of `collection` to the call
+    (rule CONTRACT_NFTS); `amount` is the REGAM sent along, as for contract_call."""
+    from .rsvm.contracts import fee_for_gas
+    if len(collection) != HASH_LEN or not 0 < number < U64:
+        raise TxError("a call that joins a piece names its collection and its number")
+    payload = collection + number.to_bytes(8, "big") + data
+    return Transaction(chain_id, CONTRACT_CALL_NFT, kp.public, nonce, to, amount,
                        fee_for_gas(base_fee, gas), PUBLIC, payload).sign(kp)
