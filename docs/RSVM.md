@@ -342,8 +342,8 @@ recréer (`RSVM_RESET=1`).
 
 ## Pièces uniques (NFT) dans les contrats (règle `CONTRACT_NFTS`)
 
-**Écrite le 22 décembre 2026, à la demande d'Aziz Mernissi. Ses prix en gas sont une
-proposition : ils restent à décider par lui avant toute fusion.** Absente du mainnet ; un
+**Écrite le 22 décembre 2026, à la demande d'Aziz Mernissi ; ses prix en gas ont été décidés
+par lui le même jour.** Absente du mainnet ; un
 réseau neuf (un testnet) l'a dès son premier bloc.
 
 ### Le problème
@@ -381,7 +381,7 @@ Elle ne s'applique que là où `CONTRACTS`, `TOKENS` et `CALL_TOKENS` s'applique
 Dans la file d'attente d'un nœud, une pièce jointe à un appel est « prise » comme une pièce
 donnée ou détruite : la même pièce n'attend pas deux fois.
 
-### Ce que ça coûte (barème n° 3, proposé)
+### Ce que ça coûte (barème n° 3)
 
 Le barème n° 3 est le barème n° 2, **sans aucun prix changé**, plus (`GET /status` montre
 `gas_schedule` : 3 là où la règle s'applique) :
@@ -393,7 +393,8 @@ Le barème n° 3 est le barème n° 2, **sans aucun prix changé**, plus (`GET /
 | `NFTID`, `NFTNUMBER` | 16 chacune | elles lisent le cadre d'appel, comme `TOKENID` : même prix |
 | Déplacement de la pièce jointe | 10 000, avant la première instruction | le même déplacement que `NFTSEND` : même prix |
 
-**Ces prix sont proposés, pas décidés.** Une fois des blocs enregistrés sous eux sur un
+**Ces prix ont été décidés par Aziz Mernissi le 22 décembre 2026**, les mêmes que pour les
+jetons. Une fois des blocs enregistrés sous eux sur un
 réseau qu'on garde, ils ne se changent plus sur place.
 
 ### Sans la règle, rien ne change
@@ -425,7 +426,7 @@ premier bloc : dans le doute, le recréer (`RSVM_RESET=1`).
 
 ### Ce qui reste à faire
 
-- Décision des prix par Aziz Mernissi, relecture extérieure, puis essai sur le testnet RSVM.
+- Relecture extérieure, puis essai sur le testnet RSVM. Les prix sont décidés.
 - Le portefeuille web et la ligne de commande ne savent pas encore joindre une pièce à un
   appel : la transaction se construit pour l'instant par le code (`contract_call_nft`).
 - Un contrat qui n'a aucune fonction `nft_payable` ne refuse pas de lui-même une pièce

@@ -103,7 +103,8 @@ GAS_SCHEDULE_CALL_TOKENS = 2
 # adds: NFTOWNER (one record read, the price of TOKENBAL), NFTSEND (one record
 # written, the price of TOKENSEND), NFTID and NFTNUMBER (they read the frame, like
 # TOKENID) and GAS_CALL_NFT, paid before the first instruction by a call that joins
-# a piece (the same move as NFTSEND, the same price). Proposed on 22 December 2026;
+# a piece (the same move as NFTSEND, the same price). Decided by Aziz Mernissi on
+# 22 December 2026;
 # like every price they are fixed once a network has recorded blocks under them.
 GAS_SCHEDULE_CONTRACT_NFTS = 3
 CHEAP_FACTOR = 8           # the cheap instructions, times their EVM price (see above)
