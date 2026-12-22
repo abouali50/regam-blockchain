@@ -65,7 +65,8 @@ from .shard import shard_of
 from . import nfts, pools, tokens
 from .upgrades import CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, DEPOSIT_SHARES, POLW2, TOKENS
 from . import rsvm
-from .transaction import (CALL_TOKEN_HEAD, COLLECTION_CREATE, CONTRACT_CALL_TOKEN, NFT_BURN, NFT_KINDS,
+from .transaction import (CALL_NFT_HEAD, CALL_TOKEN_HEAD, COLLECTION_CREATE, CONTRACT_CALL_NFT,
+                          CONTRACT_CALL_TOKEN, NFT_BURN, NFT_KINDS,
                           NFT_TRANSFER, TICKET, TOKEN_CREATE, TOKEN_KINDS, Transaction, TxError)
 from .pool_page import POOL_HEADERS, POOL_PAGE
 from .wallet_page import WALLET_HEADERS, wallet_page
@@ -117,6 +118,9 @@ def _joined_of(tx: Transaction) -> dict:
     """The native tokens a contract call brings with it (rule CALL_TOKENS): which token
     and how many units. Kept apart from "token" and "amount", which for such a call
     still mean what they mean for any call: no token, and the REGAM sent."""
+    if tx.kind == CONTRACT_CALL_NFT and len(tx.payload) >= CALL_NFT_HEAD:
+        # The unique piece a call brings with it (rule CONTRACT_NFTS).
+        return {"joined_collection": tx.call_piece.hex(), "joined_piece": tx.call_piece_number}
     if tx.kind != CONTRACT_CALL_TOKEN or len(tx.payload) < CALL_TOKEN_HEAD:
         return {}
     return {"joined_token": tx.call_token.hex(), "joined_amount": str(tx.call_token_amount)}
@@ -345,6 +349,7 @@ class RpcServer:
         if method == "GET" and parts == ["status"]:
             call_tokens = all(chain.state.rule(rule, chain.height + 1)
                               for rule in (CALL_TOKENS, CONTRACTS, TOKENS))
+            contract_nfts = chain.state.nft_calls(chain.height + 1)
             return 200, {
                 "chain_id": p.chain_id,
                 # Do native tokens and collections exist in the next block? (upgrades.py)
@@ -357,12 +362,17 @@ class RpcServer:
                 "polw2": chain.state.rule(POLW2, chain.height + 1),
                 # May a contract call join native tokens in the next block? (upgrades.py)
                 "call_tokens": call_tokens,
+                # May a contract handle unique pieces in the next block? (upgrades.py)
+                "contract_nfts": contract_nfts,
                 # Is the miners' pool shared by deposit (one share per `min_deposit`
                 # locked) rather than one equal share per ticket? (upgrades.py)
                 "deposit_shares": chain.state.rule(DEPOSIT_SHARES, chain.height + 1),
                 # The gas schedule this node's machine applies to the next block
-                # (rsvm/opcodes.py): 2 where the rule CALL_TOKENS applies, 1 elsewhere.
-                "gas_schedule": rsvm.GAS_SCHEDULE_CALL_TOKENS if call_tokens else rsvm.GAS_SCHEDULE,
+                # (rsvm/opcodes.py): 3 where the rule CONTRACT_NFTS applies, 2 where
+                # only CALL_TOKENS does, 1 elsewhere.
+                "gas_schedule": (rsvm.GAS_SCHEDULE_CONTRACT_NFTS if contract_nfts
+                                 else rsvm.GAS_SCHEDULE_CALL_TOKENS if call_tokens
+                                 else rsvm.GAS_SCHEDULE),
                 "create_fee": chain.state.create_fee(chain.height + 1),
                 "shard": chain.shard_id,
                 "shards": p.shard_count,
@@ -532,13 +542,22 @@ class RpcServer:
                     return 400, {"error": "bad call"}
                 if not (chain.state.rule(CALL_TOKENS, height) and chain.state.rule(TOKENS, height)):
                     return 400, {"error": "this network does not join tokens to a call"}
+            # A piece imagined with the call, as CONTRACT_CALL_NFT would join it.
+            nft, nft_number = b"", 0
+            if req.get("collection"):
+                nft = bytes.fromhex(req["collection"])
+                nft_number = int(req.get("piece", 0) or 0)
+                if len(nft) != 32 or not 0 < nft_number < 1 << 64 or token:
+                    return 400, {"error": "bad call"}
+                if not chain.state.nft_calls(height):
+                    return 400, {"error": "this network does not join a piece to a call"}
             timestamp_ms = chain.tip.timestamp_ms + chain.params.block_time_ms
             epoch = epoch_of(chain.params, height)
             result, logs = rsvm.simulate(chain.state, sender, to, data, amount, gas, height,
-                                         timestamp_ms, epoch, token, token_amount)
+                                         timestamp_ms, epoch, token, token_amount, nft, nft_number)
             execution = gas - result.gas_left
-            intrinsic = rsvm.intrinsic_gas(bytes(40) + data if token else data, False,
-                                           joins_tokens=bool(token))
+            intrinsic = rsvm.intrinsic_gas(bytes(40) + data if token or nft else data, False,
+                                           joins_tokens=bool(token), joins_piece=bool(nft))
             return 200, {
                 "success": result.success, "output": result.output[:rsvm.MAX_OUTPUT].hex(),
                 "output_size": len(result.output),

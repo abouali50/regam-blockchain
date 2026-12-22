@@ -34,20 +34,26 @@ The language, in short (docs/REGAM-SCRIPT.md has the whole of it):
               `token_payable` accepts units of a native token joined to the call
               (rule CALL_TOKENS): the function reads them with `token_in` (the id
               of the token) and `token_value` (the units), and must look at
-              `token_in`, or any token would be taken for the right one
+              `token_in`, or any token would be taken for the right one;
+              `nft_payable` accepts one unique piece joined to the call (rule
+              CONTRACT_NFTS): the function reads it with `nft_in` (the id of its
+              collection) and `nft_number`, and must look at `nft_in`
   statements  let, assignment (=, +=, -=, *=), if / else, while, return,
               require(cond, "message"), revert("message"), emit Event(...)
   safety      + - * revert on overflow, / and % revert on division by zero;
               a function that does not accept REGAM refuses them; in a contract
               that has a `token_payable` function, every other function refuses
-              joined tokens; a `bool`
+              joined tokens, and the same for `nft_payable` and a joined piece; a `bool`
               argument other than 0 or 1 is refused; `transfer(...)` and
-              `token_send(...)` used as statements revert if the payment fails;
+              `token_send(...)` used as statements revert if the payment fails,
+              and so does `nft_send(...)`;
               internal functions may not call themselves, even indirectly
   built-ins   caller, value, self, origin, height, epoch, timestamp, chain_id,
               self_balance, token_in, token_value; balance(a), transfer(to, amount),
               token_balance(t, a),
               token_send(t, to, amount), hash(x, ...), address(x), u256(x);
+              nft_in, nft_number; nft_owner(c, n) (the zero address if there is no
+              such piece), nft_send(c, n, to) (a piece the contract owns);
               `5 rgc` is 5 REGAM in the smallest unit (10^9)
 
 Author: Aziz Mernissi
@@ -93,10 +99,13 @@ _TOKEN = re.compile(r"""
   | (?P<op>=>|->|==|!=|<=|>=|&&|\|\||\+=|-=|\*=|[-+*/%<>=!(){}\[\];:,])
 """, re.VERBOSE)
 KEYWORDS = {"contract", "storage", "map", "event", "const", "init", "receive", "pub", "fn",
-            "payable", "view", "token_payable", "let", "if", "else", "while", "return",
+            "payable", "view", "token_payable", "nft_payable", "let", "if", "else", "while", "return",
             "require", "revert", "emit", "true", "false"}
 # The values a contract reads about the tokens joined to a call (rule CALL_TOKENS).
 TOKEN_VALUES = ("token_in", "token_value")
+# The same for the unique piece joined to a call (rule CONTRACT_NFTS).
+NFT_VALUES = ("nft_in", "nft_number")
+NFT_OPS = ("NFTOWNER", "NFTSEND", "NFTID", "NFTNUMBER")
 
 
 @dataclass
@@ -237,6 +246,7 @@ class Function:
     view: bool = False
     line: int = 0
     token_payable: bool = False     # accepts native tokens joined to the call
+    nft_payable: bool = False       # accepts a unique piece joined to the call
 
     @property
     def signature(self) -> str:
@@ -362,7 +372,7 @@ class Parser:
                                      line=tok.line)
             else:
                 public = self.accept("pub")
-                payable = view = token_payable = False
+                payable = view = token_payable = nft_payable = False
                 while True:
                     if self.accept("payable"):
                         payable = True
@@ -370,6 +380,8 @@ class Parser:
                         view = True
                     elif self.accept("token_payable"):
                         token_payable = True
+                    elif self.accept("nft_payable"):
+                        nft_payable = True
                     else:
                         break
                 tok = self.take("fn")
@@ -384,8 +396,12 @@ class Parser:
                     self.error("une fonction ne peut pas être à la fois token_payable et view", tok)
                 if token_payable and not public:
                     self.error("seule une fonction pub peut être token_payable", tok)
+                if nft_payable and view:
+                    self.error("une fonction ne peut pas être à la fois nft_payable et view", tok)
+                if nft_payable and not public:
+                    self.error("seule une fonction pub peut être nft_payable", tok)
                 c.functions[name] = Function(name, params, returns, self.block(), public,
-                                             payable, view, tok.line, token_payable)
+                                             payable, view, tok.line, token_payable, nft_payable)
         if self.cur.kind != "end":
             self.error("rien n'est attendu après la fin du contrat")
         return c
@@ -554,6 +570,9 @@ BUILTIN_VALUES = {
     "self_balance": ("u256", ["SELFBALANCE"]),
     # the native token joined to the call and its units, 0 and 0 if none (rule CALL_TOKENS)
     "token_in": ("u256", ["TOKENID"]), "token_value": ("u256", ["TOKENVALUE"]),
+    # the unique piece joined to the call: its collection and its number, 0 and 0 if
+    # none (rule CONTRACT_NFTS)
+    "nft_in": ("u256", ["NFTID"]), "nft_number": ("u256", ["NFTNUMBER"]),
 }
 # name -> (argument types, result type, opcode, changes state)
 BUILTIN_FUNCS = {
@@ -561,6 +580,8 @@ BUILTIN_FUNCS = {
     "transfer": (["address", "u256"], "bool", "TRANSFER", True),
     "token_balance": (["u256", "address"], "u256", "TOKENBAL", False),
     "token_send": (["u256", "address", "u256"], "bool", "TOKENSEND", True),
+    "nft_owner": (["u256", "u256"], "address", "NFTOWNER", False),
+    "nft_send": (["u256", "u256", "address"], "bool", "NFTSEND", True),
     "hash": (None, "u256", "HASH", False),
     "address": (None, "address", None, False),
     "u256": (None, "u256", None, False),
@@ -604,6 +625,7 @@ class Codegen:
         self._vtypes: dict = {}               # (function, memory offset) -> type
         self.check_calls()
         self.joins_tokens = self.check_tokens()
+        self.joins_pieces = self.check_pieces()
 
     def label(self, hint: str) -> str:
         self.labels += 1
@@ -656,6 +678,30 @@ class Codegen:
             if not self._mentions(f.body, ("token_in",), set()):
                 raise ScriptError(f"{f.name} est token_payable mais ne vérifie pas token_in : "
                                   "n'importe quel jeton serait accepté", f.line)
+        return True
+
+    def check_pieces(self) -> bool:
+        """Does the contract take a unique piece joined to a call (rule CONTRACT_NFTS)?
+        The same care as check_tokens: it does as soon as one function is
+        `nft_payable`, and its other entry points then refuse a joined piece, which
+        would otherwise stay in the contract for nothing; reading the joined piece
+        where none can come is refused, and so is an `nft_payable` function that
+        never looks at `nft_in`, which would take any piece for the one it expects."""
+        c = self.c
+        takers = [f for f in c.functions.values() if f.nft_payable]
+        if c.init and self._mentions(c.init.body, NFT_VALUES, set()):
+            raise ScriptError("init ne reçoit pas de pièce : nft_in et nft_number n'y ont "
+                              "pas de sens", c.init.line)
+        if not takers:
+            for f in list(c.functions.values()) + ([c.receive] if c.receive else []):
+                if self._mentions(f.body, NFT_VALUES, set()):
+                    raise ScriptError("nft_in et nft_number demandent une fonction "
+                                      "nft_payable dans le contrat", f.line)
+            return False
+        for f in takers:
+            if not self._mentions(f.body, ("nft_in",), set()):
+                raise ScriptError(f"{f.name} est nft_payable mais ne vérifie pas nft_in : "
+                                  "n'importe quelle pièce serait acceptée", f.line)
         return True
 
     def _mentions(self, stmts, names: tuple, seen: set) -> bool:
@@ -722,6 +768,8 @@ class Codegen:
         u.emit(f"{no_data}:")
         if self.joins_tokens:
             u.emit("TOKENVALUE", f"PUSH @{u.revert_label('tokens not accepted')}", "JUMPI")
+        if self.joins_pieces:
+            u.emit("NFTNUMBER", f"PUSH @{u.revert_label('piece not accepted')}", "JUMPI")
         if self.c.receive:
             self.frame(self.c.receive)
             self.block(u, self.c.receive, self.c.receive.body)
@@ -734,6 +782,8 @@ class Codegen:
                 u.emit("CALLVALUE", f"PUSH @{u.revert_label('not payable')}", "JUMPI")
             if self.joins_tokens and not f.token_payable:
                 u.emit("TOKENVALUE", f"PUSH @{u.revert_label('tokens not accepted')}", "JUMPI")
+            if self.joins_pieces and not f.nft_payable:
+                u.emit("NFTNUMBER", f"PUSH @{u.revert_label('piece not accepted')}", "JUMPI")
             size = 4 + 32 * len(f.params)
             u.emit(f"PUSH {size}", "CALLDATASIZE", "EQ", "ISZERO",
                    f"PUSH @{u.revert_label('bad arguments')}", "JUMPI")
@@ -876,7 +926,7 @@ class Codegen:
             if not isinstance(e, Call):
                 raise ScriptError("cette instruction ne fait rien", s.line, s.col)
             t = self.expr(u, f, e, scope)
-            if e.name in ("transfer", "token_send"):
+            if e.name in ("transfer", "token_send", "nft_send"):
                 u.emit("ISZERO", f"PUSH @{u.revert_label(e.name + ' failed')}", "JUMPI")
             elif t is not None:
                 u.emit("POP")
@@ -1176,11 +1226,15 @@ def compile_script(source: str) -> Compiled:
         "functions": {f.name: {"selector": f"{selector_of(f.signature):08x}",
                                "signature": f.signature, "params": f.params,
                                "returns": f.returns, "payable": f.payable, "view": f.view,
-                               "token_payable": f.token_payable}
+                               "token_payable": f.token_payable,
+                               "nft_payable": f.nft_payable}
                       for f in c.functions.values() if f.public},
         # True: the code uses the instructions of the rule CALL_TOKENS, and runs only
         # on a network that has it.
         "call_tokens": gen.joins_tokens,
+        # True: the code uses the instructions of the rule CONTRACT_NFTS (a piece
+        # joined to a call, nft_owner, nft_send), and runs only on a network that has it.
+        "contract_nfts": any(word in NFT_OPS for word in (asm_runtime + " " + asm_init).split()),
         "init": c.init.params if c.init else [],
         "receive": c.receive is not None,
         "events": {name: {"topic": _h(f"{name}({','.join(t for _, t in fields)})").hex(),

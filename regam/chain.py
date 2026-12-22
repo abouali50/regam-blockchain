@@ -536,10 +536,12 @@ class Blockchain:
         block ran, so the pieces added to a collection in it are its last numbers.
         A token may also come from a contract (a purchase from a pool, a sale paid in
         tokens), or go to one with a call: no field of the transaction says so, the
-        node noted it while running the block (Receipt.token_receivers)."""
+        node noted it while running the block (Receipt.token_receivers). The same for
+        a piece a contract gives, or receives with a call (Receipt.piece_receivers)."""
         out, mints = [], {}
         for receipt in self.state.receipts_rsvm:
             out += [(addr, 0, tid) for addr, tid in receipt.token_receivers]
+            out += [(addr, 1, pid) for addr, pid in receipt.piece_receivers]
         for tx in block.txs:
             if tx.kind == TOKEN_CREATE:
                 out.append((tx.sender, 0, tokens.token_id(tx.sender, tx.nonce)))
@@ -654,9 +656,11 @@ class Blockchain:
         with_contracts = self.state.rule(CONTRACTS, hdr.height)
         with_polw2 = self.state.rule(POLW2, hdr.height)
         with_call_tokens = self.state.rule(CALL_TOKENS, hdr.height)
+        with_contract_nfts = self.state.nft_calls(hdr.height)
         for tx in block.txs:
             try:
-                tx.check_static(p, with_tokens, with_contracts, with_polw2, with_call_tokens)
+                tx.check_static(p, with_tokens, with_contracts, with_polw2, with_call_tokens,
+                                with_contract_nfts)
             except TxError as e:
                 raise BlockError(f"invalid transaction: {e}") from e
             if not self.verify_tx_sig(tx):

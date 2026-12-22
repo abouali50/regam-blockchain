@@ -17,6 +17,11 @@ Rules that differ from the EVM, on purpose:
     and come back with them if the call fails. The contract reads which token and
     how many with TOKENID and TOKENVALUE, as it reads the REGAM with CALLVALUE.
     Only a transaction joins tokens: a contract calling another one (CALL) cannot.
+  - A call may carry one unique piece instead (rule CONTRACT_NFTS): it goes from the
+    caller to the contract before its code runs and comes back if the call fails.
+    The contract reads which one with NFTID and NFTNUMBER, asks who owns any piece
+    with NFTOWNER, and gives a piece it owns with NFTSEND. Only a transaction joins
+    a piece, and never together with tokens.
   - Integers only, 256 bits, unsigned: nothing here depends on the machine it runs on.
   - The call depth stops at 64 (the EVM allows 1024), enough for any program and
     safe for a reference written in Python.
@@ -58,12 +63,15 @@ def _words(n: int) -> int:
 class Message:
     """One call: who calls whom, with what value, data and gas; and, under the rule
     CALL_TOKENS, the native token joined to the call (`token`, its id) and how many
-    units of it (`token_value`; 0: no token joined)."""
-    __slots__ = ("caller", "to", "value", "data", "gas", "code", "depth", "token", "token_value")
+    units of it (`token_value`; 0: no token joined); and, under the rule
+    CONTRACT_NFTS, the unique piece joined to the call (`nft`, the id of its
+    collection, and `nft_number`; 0: no piece joined)."""
+    __slots__ = ("caller", "to", "value", "data", "gas", "code", "depth", "token", "token_value",
+                 "nft", "nft_number")
 
     def __init__(self, caller: bytes, to: bytes, value: int, data: bytes, gas: int,
                  code: bytes | None = None, depth: int = 0, token: bytes = b"",
-                 token_value: int = 0) -> None:
+                 token_value: int = 0, nft: bytes = b"", nft_number: int = 0) -> None:
         self.caller = caller
         self.to = to
         self.value = value
@@ -73,6 +81,8 @@ class Message:
         self.depth = depth
         self.token = token
         self.token_value = token_value
+        self.nft = nft
+        self.nft_number = nft_number
 
 
 class Result:
@@ -90,7 +100,8 @@ class Result:
 
 class Frame:
     __slots__ = ("code", "address", "caller", "value", "data", "gas", "stack", "memory",
-                 "memory_gas", "pc", "returndata", "dests", "depth", "token", "token_value")
+                 "memory_gas", "pc", "returndata", "dests", "depth", "token", "token_value",
+                 "nft", "nft_number")
 
     def __init__(self, msg: Message, code: bytes, dests: frozenset[int]) -> None:
         self.code = code
@@ -102,6 +113,8 @@ class Frame:
         self.depth = msg.depth
         self.token = msg.token
         self.token_value = msg.token_value
+        self.nft = msg.nft
+        self.nft_number = msg.nft_number
         self.stack: list[int] = []
         self.memory = bytearray()
         self.memory_gas = 0
@@ -163,9 +176,9 @@ class Machine:
 
     # ------------------------------------------------------------ entry points
     def call(self, msg: Message) -> Result:
-        """Run a call. Value moves first, then the tokens joined to the call;
-        everything the frame did is undone if it fails or reverts, these two moves
-        included; the logs it emitted are dropped with it."""
+        """Run a call. Value moves first, then the tokens joined to the call, then
+        the piece joined to it; everything the frame did is undone if it fails or
+        reverts, these moves included; the logs it emitted are dropped with it."""
         host = self.host
         if msg.depth > MAX_CALL_DEPTH:
             return Result(False, 0, error="call depth exceeded")
@@ -177,6 +190,10 @@ class Machine:
                 msg.token, msg.caller, msg.to, msg.token_value)):
             host.rollback(cp)
             return Result(False, msg.gas, error="insufficient tokens for the call")
+        if msg.nft_number and not (host.contract_nfts and host.nft_send(
+                msg.nft, msg.nft_number, msg.caller, msg.to)):
+            host.rollback(cp)
+            return Result(False, msg.gas, error="the piece joined to the call is not the caller's")
         if not code:
             return Result(True, msg.gas)        # paying an address without code
         if msg.to in self.active:
@@ -238,7 +255,8 @@ class Machine:
         while f.pc < n:
             c = code[f.pc]
             o = OPS.get(c)
-            if o is None or (c in op.CALL_TOKEN_OPS and not host.call_tokens):
+            if o is None or (c in op.CALL_TOKEN_OPS and not host.call_tokens) \
+                    or (c in op.CONTRACT_NFT_OPS and not host.contract_nfts):
                 raise InvalidOpcode(f"0x{c:02x} at {f.pc}")
             if len(stack) < o.pops:
                 raise StackUnderflow(o.name)
@@ -426,6 +444,16 @@ class Machine:
                 stack.append(to_word(f.token) if f.token_value else 0)
             elif c == op.TOKENVALUE:
                 stack.append(f.token_value)
+            elif c == op.NFTOWNER:
+                cid, number = to_bytes32(stack.pop()), stack.pop()
+                stack.append(to_word(host.nft_owner(cid, number)))
+            elif c == op.NFTSEND:
+                cid, number, to = to_bytes32(stack.pop()), stack.pop(), to_bytes32(stack.pop())
+                stack.append(1 if host.nft_send(cid, number, f.address, to) else 0)
+            elif c == op.NFTID:
+                stack.append(to_word(f.nft) if f.nft_number else 0)
+            elif c == op.NFTNUMBER:
+                stack.append(f.nft_number)
             # ----------------------------------------------------------- calls
             elif c == op.CALL:
                 gas_asked, to, value = stack.pop(), to_bytes32(stack.pop()), stack.pop()

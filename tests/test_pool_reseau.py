@@ -37,7 +37,8 @@ def test_le_pool_avec_cadenas_en_ligne_de_commande(tmp_path, procs):
     assert status["contracts"] is True and status["tokens"] is True
     assert status["call_tokens"] is True                  # la vente joint des jetons à l'appel
     assert status["deposit_shares"] is True               # un nouveau réseau : le pool des mineurs selon le dépôt
-    assert status["gas_schedule"] == 2
+    assert status["contract_nfts"] is True                # et les pièces uniques dans les contrats
+    assert status["gas_schedule"] == 3                    # barème n° 3 : le n° 2 plus les prix des pièces
     creator = os.path.join(net, "faucet.json")            # le créateur du jeton et du pool
     buyer = str(tmp_path / "acheteur.json")
     buyer_addr = regam("keygen", "--out", buyer).stdout.split()[2]

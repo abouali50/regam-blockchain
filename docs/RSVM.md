@@ -168,6 +168,10 @@ d'activation ; le changer est un changement de consensus.
 | B3 | TOKENSEND | jeton à montant → 1/0 | 10 000 | **REGAM** : jeton natif du contrat |
 | B4 | TOKENID | → jeton joint à l'appel | 16 | **REGAM**, règle `CALL_TOKENS` : 0 si aucun jeton joint |
 | B5 | TOKENVALUE | → unités jointes | 16 | **REGAM**, règle `CALL_TOKENS` : 0 si aucun jeton joint |
+| B6 | NFTOWNER | collection numéro → propriétaire | 400 | **REGAM**, règle `CONTRACT_NFTS` : 0 si la pièce n'existe pas |
+| B7 | NFTSEND | collection numéro à → 1/0 | 10 000 | **REGAM**, règle `CONTRACT_NFTS` : une pièce que le contrat possède |
+| B8 | NFTID | → collection de la pièce jointe à l'appel | 16 | **REGAM**, règle `CONTRACT_NFTS` : 0 si aucune pièce jointe |
+| B9 | NFTNUMBER | → numéro de la pièce jointe | 16 | **REGAM**, règle `CONTRACT_NFTS` : 0 si aucune pièce jointe |
 | F1 | CALL | gas à valeur in_off in_len out_off out_len → 1/0 | 700 (+ 9 000 avec valeur) | réentrance refusée |
 | F3 | RETURN | off len → | 0 | |
 | FD | REVERT | off len → | 0 | annule, rend le gas restant |
@@ -190,7 +194,9 @@ adresse sans code transfère simplement la valeur.
 
 Deux nouveaux genres de transactions, qui n'existent que là où la règle `CONTRACTS` est
 active (`upgrades.py`). Un troisième, l'appel qui joint des jetons, demande en plus la règle
-`CALL_TOKENS` : voir « Jetons joints à un appel » plus bas.
+`CALL_TOKENS` : voir « Jetons joints à un appel » plus bas. Un quatrième, l'appel qui joint
+une pièce unique, demande la règle `CONTRACT_NFTS` : voir « Pièces uniques dans les
+contrats ».
 
 | Genre | `to` | `amount` | `payload` |
 |---|---|---|---|
@@ -333,6 +339,99 @@ recréer (`RSVM_RESET=1`).
 - Les REGAM qu'un contrat paie (une vente au pool) n'apparaissent pas dans l'historique
   d'une adresse : ce n'est pas une transaction. Le solde est juste, le reçu dit combien.
 - La version Rust (v1) devra reproduire cette règle à l'identique.
+
+## Pièces uniques (NFT) dans les contrats (règle `CONTRACT_NFTS`)
+
+**Écrite le 22 décembre 2026, à la demande d'Aziz Mernissi. Ses prix en gas sont une
+proposition : ils restent à décider par lui avant toute fusion.** Absente du mainnet ; un
+réseau neuf (un testnet) l'a dès son premier bloc.
+
+### Le problème
+
+Les pièces uniques (`nfts.py`) existent sur la chaîne depuis la règle `TOKENS`, mais un
+contrat ne pouvait rien en faire : ni savoir à qui est une pièce, ni en recevoir une en
+sachant de qui, ni en donner une. Pas de vente de pièces, pas d'enchères, pas de séquestre.
+
+### La règle
+
+Elle ne s'applique que là où `CONTRACTS`, `TOKENS` et `CALL_TOKENS` s'appliquent aussi
+(`State.nft_calls`). Elle ajoute quatre instructions et un genre de transaction.
+
+| Instruction | Ce qu'elle fait |
+|---|---|
+| `NFTOWNER` | le propriétaire d'une pièce (collection, numéro) ; 0 si elle n'existe pas (jamais ajoutée, détruite, numéro zéro ou plus grand qu'un numéro de pièce) |
+| `NFTSEND` | le contrat donne une pièce **qu'il possède** ; rend 1, ou 0 sans rien faire (pièce d'un autre, inexistante, destinataire zéro) |
+| `NFTID`, `NFTNUMBER` | la pièce jointe à l'appel : sa collection et son numéro ; 0 et 0 sans pièce jointe |
+
+| Genre | `to` | `amount` | `payload` |
+|---|---|---|---|
+| `CONTRACT_CALL_NFT` (18) | le contrat | REGAM envoyés avec l'appel | identifiant de la collection (32 octets) ‖ numéro de la pièce (8 octets, gros-boutiste, jamais zéro) ‖ données d'appel (4 096 octets au plus) |
+
+1. **Avant d'exécuter**, en plus des refus d'un appel ordinaire : la pièce doit exister et
+   appartenir au signataire (« unknown piece », « only the owner of a piece may join it to
+   a call »). Une transaction refusée ici n'entre pas dans le bloc et ne coûte rien.
+2. Les REGAM de l'appel passent au contrat, **puis la pièce**, puis le code tourne.
+3. Si le code échoue ou annule, la pièce et les REGAM **reviennent au signataire**. La
+   transaction est incluse et son gas payé.
+4. **Seule une transaction joint une pièce**, une seule, et jamais avec des jetons. Un
+   contrat qui en appelle un autre ne lui transmet rien.
+5. Seul son propriétaire déplace une pièce, ici comme partout : un contrat ne peut ni
+   prendre la pièce d'un autre, ni en créer, ni en détruire.
+
+Dans la file d'attente d'un nœud, une pièce jointe à un appel est « prise » comme une pièce
+donnée ou détruite : la même pièce n'attend pas deux fois.
+
+### Ce que ça coûte (barème n° 3, proposé)
+
+Le barème n° 3 est le barème n° 2, **sans aucun prix changé**, plus (`GET /status` montre
+`gas_schedule` : 3 là où la règle s'applique) :
+
+| Prix | Gas | Pourquoi ce montant |
+|---|---|---|
+| `NFTOWNER` | 400 | une lecture de l'état, comme `TOKENBAL` : même prix |
+| `NFTSEND` | 10 000 | une écriture de l'état, comme `TOKENSEND` : même prix |
+| `NFTID`, `NFTNUMBER` | 16 chacune | elles lisent le cadre d'appel, comme `TOKENID` : même prix |
+| Déplacement de la pièce jointe | 10 000, avant la première instruction | le même déplacement que `NFTSEND` : même prix |
+
+**Ces prix sont proposés, pas décidés.** Une fois des blocs enregistrés sous eux sur un
+réseau qu'on garde, ils ne se changent plus sur place.
+
+### Sans la règle, rien ne change
+
+Avant la hauteur de la règle (et sur le mainnet, qui ne la programme pas) : la transaction
+18 est une transaction inconnue, et les octets `B6` à `B9` sont des instructions invalides,
+**exactement comme avant que la règle existe**. `tests/test_nft_contrats.py` garde la racine
+d'état et les reçus qu'un petit scénario donnait avec le code d'avant la règle (commit
+`022fd88`) : règle éteinte, ce code doit donner les mêmes, octet pour octet. Les six contrats
+d'exemple d'avant se compilent vers le même code, octet pour octet.
+
+Un testnet déjà en marche qui n'est pas listé dans `upgrades.py` prend la règle depuis son
+premier bloc : dans le doute, le recréer (`RSVM_RESET=1`).
+
+### Dans le langage, l'exemple et l'API
+
+- REGAM Script : `nft_payable`, `nft_in`, `nft_number`, `nft_owner(c, n)`, `nft_send(c, n, à)`
+  (`docs/REGAM-SCRIPT.md`). Dans un contrat qui a une fonction `nft_payable`, toutes les
+  autres refusent une pièce jointe (« piece not accepted »), pour qu'elle ne reste pas
+  bloquée dans le contrat.
+- Exemple : `docs/exemples-rsvm/marche-nft.rsc`, un marché où chacun met sa pièce en vente à
+  prix fixe ; l'achat donne la pièce à l'acheteur et les REGAM au vendeur dans la même
+  transaction.
+- API : `GET /status` donne `contract_nfts` ; une transaction 18 montre `joined_collection`
+  et `joined_piece` ; `POST /contract/call` accepte `collection` et `piece` pour imaginer une
+  pièce jointe ; `GET /assets` connaît une pièce reçue d'un contrat.
+- Version Rust : la règle y est reproduite à l'identique (`rust/`), vérifiée par les
+  vecteurs écrits par Python (machine, règles, file d'attente).
+
+### Ce qui reste à faire
+
+- Décision des prix par Aziz Mernissi, relecture extérieure, puis essai sur le testnet RSVM.
+- Le portefeuille web et la ligne de commande ne savent pas encore joindre une pièce à un
+  appel : la transaction se construit pour l'instant par le code (`contract_call_nft`).
+- Un contrat qui n'a aucune fonction `nft_payable` ne refuse pas de lui-même une pièce
+  jointe : comme une pièce donnée par erreur à une adresse, elle y resterait. Le
+  portefeuille devra refuser de joindre une pièce à une fonction qui n'est pas
+  `nft_payable`, comme il le fait pour les jetons.
 
 ### Ce que le nœud montre (hors consensus)
 
