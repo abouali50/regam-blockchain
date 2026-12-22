@@ -17,6 +17,11 @@ des appels y joignent des jetons, détenus ou non, et les programmes tirés au h
 emploient TOKENID et TOKENVALUE. Les autres tournent sans elle : ces deux instructions y
 sont invalides, et un appel qui joint des jetons y échoue.
 
+Une partie de ceux-là tourne aussi sous la règle CONTRACT_NFTS (pièces uniques dans les
+contrats) : des appels y joignent une pièce, possédée ou non, et les programmes tirés
+au hasard y emploient NFTOWNER, NFTSEND, NFTID et NFTNUMBER. Sans elle, ces quatre
+instructions sont invalides, et un appel qui joint une pièce échoue.
+
     python3 rust/vecteurs_rsvm.py                 -> rust/regam-core/tests/vecteurs-rsvm.json
     python3 rust/vecteurs_rsvm.py --sortie f.json --hasard 3000 --graine 1
 """
@@ -29,7 +34,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from regam import KeyPair, tokens  # noqa: E402
+from regam import KeyPair, nfts, tokens  # noqa: E402
 from regam.codec import Writer  # noqa: E402
 from regam.crypto import h  # noqa: E402
 from regam.rsvm import opcodes as op  # noqa: E402
@@ -59,11 +64,12 @@ def state_digest(records: dict, balances: dict) -> bytes:
 class World:
     """A sandbox state and the steps run on it, each with what Python answered."""
 
-    def __init__(self, rng, env=None, call_tokens=False):
+    def __init__(self, rng, env=None, call_tokens=False, contract_nfts=False):
         self.rng = rng
         self.env = env or {"chain_id": 7342, "height": rng.randrange(1, 10**6),
                            "timestamp_ms": 1_797_000_000_000 + rng.randrange(10**9),
-                           "epoch": rng.randrange(1000), "call_tokens": call_tokens}
+                           "epoch": rng.randrange(1000), "call_tokens": call_tokens,
+                           "contract_nfts": contract_nfts}
         self.records: dict = {}
         self.balances: dict = {}
         self.start = None
@@ -77,7 +83,7 @@ class World:
     def _host(self, origin):
         e = self.env
         host = MemoryHost(e["chain_id"], e["height"], e["timestamp_ms"], e["epoch"], origin,
-                          e.get("call_tokens", False))
+                          e.get("call_tokens", False), e.get("contract_nfts", False))
         host.records, host.balances = self.records, self.balances
         return host
 
@@ -105,10 +111,19 @@ class World:
                    address if r.success else None)
         return address
 
-    def call(self, sender, to, data, amount=0, gas_limit=400_000, token=None, units=0):
+    def call(self, sender, to, data, amount=0, gas_limit=400_000, token=None, units=0, piece=None):
         """`token`: the call joins `units` of that native token (a CONTRACT_CALL_TOKEN);
-        the payload is then the token id, the units and the call data."""
+        the payload is then the token id, the units and the call data. `piece`: the call
+        joins that unique piece, (collection id, number) (a CONTRACT_CALL_NFT); the
+        payload is then the collection id, the number and the call data."""
         host = self._host(sender)
+        if piece is not None:
+            cid, number = piece
+            payload = cid + number.to_bytes(8, "big") + data
+            gas = gas_limit - intrinsic_gas(payload, False, joins_piece=True)
+            assert gas >= 0
+            r = Machine(host).call(Message(sender, to, amount, data, gas, nft=cid, nft_number=number))
+            return self._note("call_nft", sender, 0, to, amount, payload, gas_limit, host, r, None)
         if token is None:
             gas = gas_limit - intrinsic_gas(data, False)
             assert gas >= 0
@@ -140,6 +155,14 @@ def put_token(world, tid, creator, holders):
         world.records[tokens.balance_key(tid, holder)] = units.to_bytes(16, "big")
 
 
+def put_pieces(world, cid, creator, owners):
+    """A collection and its pieces: {number: owner}."""
+    world.records[nfts.collection_key(cid)] = nfts.Collection(
+        creator, "VEC", "Vecteurs", 1, minted=max(owners), live=len(owners)).encode()
+    for number, owner in owners.items():
+        world.records[nfts.piece_key(cid, number)] = nfts.Piece(owner, bytes(32), f"pièce {number}").encode()
+
+
 # ------------------------------------------------------------------ the examples
 def examples(rng, rounds):
     out = []
@@ -147,15 +170,21 @@ def examples(rng, rounds):
         name = os.path.basename(path)[:-4]
         compiled = compile_script(open(path).read())
         for attempt in range(rounds):
-            w = World(rng, call_tokens=attempt % 2 == 0 or rng.random() < 0.3)
+            # a contract that handles unique pieces runs under their rule most of the time
+            pieces_on = rng.random() < (0.85 if compiled.abi["contract_nfts"] else 0.3)
+            w = World(rng, call_tokens=pieces_on or attempt % 2 == 0 or rng.random() < 0.3,
+                      contract_nfts=pieces_on)
             actors = [rb(rng, 32) for _ in range(4)]
-            tid = rb(rng, 32)
+            tid, cid = rb(rng, 32), rb(rng, 32)
             for a in actors:
                 w.balances[a] = rng.choice((0, 1, 50, 5000)) * UNIT + rng.randrange(1000)
             put_token(w, tid, actors[0], {a: rng.randrange(0, 500) for a in actors[:2]})
             contract = contract_address(actors[0], attempt)
             if rng.random() < 0.7:                      # the contract already holds tokens
                 w.records[tokens.balance_key(tid, contract)] = (200).to_bytes(16, "big")
+            # pieces 1 to 5: to the actors, and one already held by the contract
+            put_pieces(w, cid, actors[0], {1: actors[0], 2: actors[0], 3: actors[1], 4: contract,
+                                           5: actors[2]})
             w.freeze()
 
             def value(typ):
@@ -163,8 +192,9 @@ def examples(rng, rounds):
                     return rng.choice(actors + [contract, bytes(32)])
                 if typ == "bool":
                     return rng.random() < 0.5
-                return rng.choice((0, 1, 2, 3, 5, 100, UNIT // 10, UNIT, 7 * UNIT, 10**30, MAX,
-                                   int.from_bytes(tid, "big")))
+                return rng.choice((0, 1, 2, 3, 4, 5, 100, UNIT // 10, UNIT, 7 * UNIT, 10**30, MAX,
+                                   int.from_bytes(tid, "big"), int.from_bytes(cid, "big"),
+                                   int.from_bytes(cid, "big")))
 
             abi = compiled.abi
             args = compiled.init_args(*[value(t) for _, t in abi["init"]])
@@ -188,9 +218,13 @@ def examples(rng, rounds):
                     data = b""                                              # the receive path
                 amount = rng.choice((0, 0, 0, 1, UNIT // 10, UNIT, 3 * UNIT, 10**4 * UNIT))
                 joined = {}
-                if rng.random() < 0.3:                  # units of a token joined to the call
+                roll = rng.random()
+                if roll < 0.3:                          # units of a token joined to the call
                     joined = {"token": rng.choice((tid, tid, tid, rb(rng, 32))),
                               "units": rng.choice((1, 3, 50, 499, 500, 10**6, (1 << 64) - 1))}
+                elif roll < (0.75 if compiled.abi["contract_nfts"] else 0.4):   # or one unique piece
+                    joined = {"piece": (rng.choice((cid, cid, cid, rb(rng, 32))),
+                                        rng.choice((1, 1, 2, 2, 3, 4, 5, 6, 0, (1 << 64) - 1)))}
                 w.call(rng.choice(actors), contract, data, amount,
                        gas_limit=rng.choice((400_000, 400_000, 100_000, 40_000, 2_000_000)), **joined)
             out.append(w.done(f"{name}-{attempt}"))
@@ -314,6 +348,75 @@ def by_hand(rng):
         for more in (0, 15, 16, 200):                                    # no gas left for the code, or little
             w.call(alice, a, b"", token=tid, units=2, gas_limit=exact + more)
         out.append(w.done("jetons-joints" if on else "jetons-joints-sans-la-regle"))
+
+    # --- unique pieces in contracts, under the rule CONTRACT_NFTS and without it
+    show = assemble("NFTID\n PUSH 0\n MSTORE\n NFTNUMBER\n PUSH 32\n MSTORE\n PUSH 64\n PUSH 0\n RETURN\n")
+
+    def owner_of(cid, number):
+        return assemble(f"PUSH {number}\n PUSH {to_word(cid)}\n NFTOWNER\n PUSH 0\n MSTORE\n PUSH 32\n PUSH 0\n RETURN\n")
+
+    def give(cid, number, to, then=""):
+        return assemble(f"PUSH {to_word(to)}\n PUSH {number}\n PUSH {to_word(cid)}\n NFTSEND\n PUSH 0\n MSTORE\n"
+                        f" {then} PUSH 32\n PUSH 0\n RETURN\n")
+
+    for on in (True, False):
+        w = World(rng, call_tokens=True, contract_nfts=on)
+        alice, bob, cid, tid = rb(rng, 32), rb(rng, 32), rb(rng, 32), rb(rng, 32)
+        w.balances[alice], w.balances[bob] = 100 * UNIT, UNIT
+        put_token(w, tid, alice, {alice: 1000})
+        put_pieces(w, cid, alice, {1: alice, 2: alice, 3: bob, 4: alice, 5: alice, 7: alice})
+        a, b, c, d, e, f, g = (h(b"regam/test", bytes([210 + i])) for i in range(7))
+        w.records[code_key(a)] = show                                   # says what it received
+        w.records[code_key(b)] = assemble("PUSH 0\n PUSH 0\n REVERT\n")
+        w.records[code_key(c)] = assemble("NFTNUMBER\n PUSH 99999\n JUMP\n")    # a fault, not a revert
+        # D calls A and returns what A saw: nothing, a contract does not pass a piece on
+        w.records[code_key(d)] = assemble("\n".join(
+            ["PUSH 64", "PUSH 0", "PUSH 0", "PUSH 0", "PUSH 0", f"PUSH {to_word(a)}", "PUSH 100000", "CALL",
+             "POP", "PUSH 64", "PUSH 0", "RETURN"]))
+        w.records[code_key(e)] = give(cid, 4, bob)                      # gives the piece 4 to Bob
+        w.records[code_key(f)] = give(cid, 5, bob, then="PUSH 0\n PUSH 0\n REVERT\n")   # gives, then reverts
+        w.freeze()
+        r = w.call(alice, a, b"", piece=(cid, 2))
+        assert r.success == on and (not on or r.output == cid + (2).to_bytes(32, "big"))
+        r = w.call(alice, a, b"")                                        # nothing joined: two zeros
+        assert r.success == on and (not on or r.output == bytes(64))
+        w.call(alice, a, b"", amount=3 * UNIT, piece=(cid, 1))           # REGAM and a piece together
+        w.call(alice, b, b"", amount=3 * UNIT, piece=(cid, 7))           # a revert: both come back
+        w.call(alice, c, b"", piece=(cid, 7))                            # a fault: the same
+        r = w.call(alice, a, b"", amount=3 * UNIT, piece=(cid, 3))       # the piece of Bob
+        assert not r.success
+        w.call(alice, a, b"", piece=(cid, 6))                            # a piece that does not exist
+        w.call(alice, a, b"", piece=(rb(rng, 32), 1))                    # a collection that does not exist
+        w.call(alice, a, b"", piece=(cid, 2))                            # a piece she no longer owns
+        w.call(bob, a, b"", piece=(cid, 3))                              # its owner: accepted
+        r = w.call(alice, d, b"", piece=(cid, 7))
+        assert r.success == on and (not on or r.output == bytes(64))
+        w.call(alice, e, b"")                                            # E does not own the piece 4
+        r = w.call(alice, e, b"", piece=(cid, 4))                        # joined, then given to Bob
+        assert r.success == on and (not on or to_word(r.output) == 1)
+        w.call(alice, f, b"", piece=(cid, 5))                            # given, then reverted: it comes back
+        w.call(alice, rb(rng, 32), b"", piece=(cid, 5))                  # an address without code
+        w.call(alice, bytes(32), b"", piece=(cid, 5))                    # the zero address
+        w.call(alice, alice, b"", piece=(cid, 5))                        # to herself
+        r = w.call(alice, a, b"", piece=(cid, 0))                        # number zero: no piece joined
+        assert r.success == on and (not on or r.output == bytes(64))
+        w.call(alice, a, b"\x01" * 10, piece=(cid, (1 << 64) - 1))       # the largest number
+        # who owns what: pieces that exist, that do not, numbers no piece can carry
+        for k, (collection, number) in enumerate(((cid, 1), (cid, 3), (cid, 4), (cid, 6), (cid, 0),
+                                                   (cid, 1 << 64), (cid, MAX), (rb(rng, 32), 1), (tid, 1))):
+            w.plant(g, owner_of(collection, number))
+            w.call(bob, g, b"")
+        # a contract never gives what it does not own, nor to the zero address
+        for collection, number, to in ((cid, 3, alice), (cid, 0, alice), (cid, 1 << 64, alice),
+                                       (cid, 2, bytes(32)), (rb(rng, 32), 2, alice), (cid, 2, a)):
+            w.plant(g, give(collection, number, to))
+            w.call(bob, g, b"")
+        w.plant(a, give(cid, 2, bob))                                    # A owns the piece 2: it gives it
+        w.call(bob, a, b"")
+        exact = intrinsic_gas(cid + bytes(8), False, joins_piece=True)
+        for more in (0, 15, 16, 200):                                    # no gas left for the code, or little
+            w.call(alice, d, b"", piece=(cid, 5), gas_limit=exact + more)
+        out.append(w.done("pieces-jointes" if on else "pieces-jointes-sans-la-regle"))
     return out
 
 
@@ -321,10 +424,12 @@ def by_hand(rng):
 # Without the rule CALL_TOKENS its two instructions are invalid: they are left out of
 # the programs of those scenarios (the random bytes below already try invalid
 # instructions), and put in the programs of the scenarios that run under the rule.
-_PLAIN = [c for c in op.OPS if not op.PUSH1 <= c <= op.PUSH32 and c not in op.CALL_TOKEN_OPS]
+_PLAIN = [c for c in op.OPS if not op.PUSH1 <= c <= op.PUSH32 and c not in op.CALL_TOKEN_OPS
+          and c not in op.CONTRACT_NFT_OPS]
 
 
 _WITH_TOKENS = _PLAIN + sorted(op.CALL_TOKEN_OPS) * 3      # under the rule, and often
+_WITH_PIECES = _WITH_TOKENS + sorted(op.CONTRACT_NFT_OPS) * 3   # the same for CONTRACT_NFTS
 
 
 def random_program(rng, targets, length=None, plain=_PLAIN):
@@ -380,17 +485,20 @@ def random_program(rng, targets, length=None, plain=_PLAIN):
 def at_random(rng, count):
     out = []
     for n in range(0, count, 8):
-        w = World(rng, call_tokens=rng.random() < 0.5)
-        plain = _WITH_TOKENS if w.env["call_tokens"] else _PLAIN
+        with_tokens = rng.random() < 0.5
+        w = World(rng, call_tokens=with_tokens, contract_nfts=with_tokens and rng.random() < 0.6)
+        plain = _WITH_PIECES if w.env["contract_nfts"] else _WITH_TOKENS if with_tokens else _PLAIN
         actors = [rb(rng, 32) for _ in range(3)]
         library = [h(b"regam/test-lib", bytes([i])) for i in range(4)]
-        tid = rb(rng, 32)
-        targets = actors + library + [bytes(32), tid]
+        tid, cid = rb(rng, 32), rb(rng, 32)
+        targets = actors + library + [bytes(32), tid, cid, cid]
         for a in actors + library[:2]:
             w.balances[a] = rng.choice((0, 5, 10**9, 10**12, 10**20))
         for addr in library:
             w.records[code_key(addr)] = random_program(rng, targets, plain=plain)
         put_token(w, tid, actors[0], {x: rng.randrange(1, 10**4) for x in library + actors[:2]})
+        # pieces with small numbers, which the programs push often: to contracts and actors
+        put_pieces(w, cid, actors[0], {number: rng.choice(library + actors) for number in range(1, 13)})
         w.freeze()
         for k in range(8):
             sender = rng.choice(actors)
@@ -408,9 +516,13 @@ def at_random(rng, count):
                 if rng.random() < 0.5:
                     w.plant(target, program)
                 joined = {}
-                if rng.random() < 0.35:                 # with or without the rule: it must fail without
+                roll = rng.random()
+                if roll < 0.35:                         # with or without the rule: it must fail without
                     joined = {"token": rng.choice((tid, tid, tid, rb(rng, 32))),
                               "units": rng.choice((1, 7, 10**3, 10**4, 10**5))}
+                    target = rng.choice(library + library + [rb(rng, 32), bytes(32)])
+                elif roll < 0.6:                        # the same with a unique piece
+                    joined = {"piece": (rng.choice((cid, cid, cid, rb(rng, 32))), rng.randrange(0, 14))}
                     target = rng.choice(library + library + [rb(rng, 32), bytes(32)])
                 w.call(sender, target, data, amount=rng.choice((0, 0, 1, 10**9)), gas_limit=gas_limit, **joined)
         out.append(w.done(f"hasard-{n // 8}"))

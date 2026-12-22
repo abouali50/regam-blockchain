@@ -191,6 +191,7 @@ fn main() {
                     println!("regle polw2 {}", never(r.polw2));
                     println!("regle call_tokens {}", never(r.call_tokens));
                     println!("regle deposit_shares {}", never(r.deposit_shares));
+                    println!("regle contract_nfts {}", never(r.contract_nfts));
                 }
                 Err(e) => {
                     eprintln!("genesis refusé : {e}");
@@ -210,7 +211,7 @@ fn main() {
             let code = vec![0x60, 0, 0x5b, 0x60, 1, 0x01, 0x80, 0x50, 0x60, 2, 0x56];
             let gas: u64 = args[2].parse().expect("gas");
             let base = MemoryBase::default();
-            let env = Env { chain_id: 7342, height: 1, timestamp_ms: 0, epoch: 0, origin: [1; 32], call_tokens: false };
+            let env = Env { chain_id: 7342, height: 1, timestamp_ms: 0, epoch: 0, origin: [1; 32], call_tokens: false, contract_nfts: false };
             let t = Instant::now();
             let mut host = Host::new(&base, env);
             let mut msg = Message::plain([1; 32], [2; 32], Default::default(), vec![], gas, 0);

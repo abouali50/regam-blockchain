@@ -67,6 +67,7 @@ fn rules(chain: &Value) -> Rules {
         polw2: at("polw2"),
         call_tokens: at("call_tokens"),
         deposit_shares: at("deposit_shares"),
+        contract_nfts: at("contract_nfts"),
         create_fees: chain["create_fees"].as_array().unwrap().iter().map(|f| (f[0].as_u64().unwrap(), big(&f[1]))).collect(),
         recoveries: chain["recoveries"]
             .as_array()
@@ -357,10 +358,10 @@ fn formulas_and_the_rules_of_the_mainnet() {
     let r = Rules::of(&MAINNET_GENESIS);
     let at = |name: &str| m["rules"][name].as_u64().unwrap();
     assert_eq!(
-        (r.mandate_lock, r.tokens, r.contracts, r.contract_receipts, r.polw2, r.call_tokens, r.deposit_shares),
-        (at("mandate_lock"), at("tokens"), at("contracts"), at("contract_receipts"), at("polw2"), at("call_tokens"), at("deposit_shares"))
+        (r.mandate_lock, r.tokens, r.contracts, r.contract_receipts, r.polw2, r.call_tokens, r.deposit_shares, r.contract_nfts),
+        (at("mandate_lock"), at("tokens"), at("contracts"), at("contract_receipts"), at("polw2"), at("call_tokens"), at("deposit_shares"), at("contract_nfts"))
     );
-    assert_eq!(m["rule_names"].as_array().unwrap().len(), 7, "a new rule in upgrades.py: rules.rs must take it");
+    assert_eq!(m["rule_names"].as_array().unwrap().len(), 8, "a new rule in upgrades.py: rules.rs must take it");
     assert_eq!(r.recoveries.len() as u64, m["recoveries"].as_u64().unwrap(), "a restart listed in upgrades.py: rules.rs must list it");
     assert_eq!(h(b"regam/params", &[&Params::default().encode()]), hash32(&m["params_hash"]));
     assert_ne!(Rules::of(&[1; 32]), r); // any other network: every rule from the start

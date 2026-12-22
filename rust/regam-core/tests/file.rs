@@ -59,6 +59,7 @@ fn start(chain: &Value) -> Chain {
         polw2: at("polw2"),
         call_tokens: at("call_tokens"),
         deposit_shares: at("deposit_shares"),
+        contract_nfts: at("contract_nfts"),
         create_fees: chain["create_fees"]
             .as_array()
             .unwrap()

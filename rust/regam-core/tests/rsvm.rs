@@ -8,7 +8,7 @@
 use regam_core::codec::Writer;
 use regam_core::crypto::h;
 use regam_core::rsvm::host::code_key;
-use regam_core::rsvm::receipt::{run_call, run_deploy, ContractTx};
+use regam_core::rsvm::receipt::{run_call, run_deploy, ContractTx, Joined};
 use regam_core::rsvm::{receipts_root, Env, MemoryBase};
 use serde_json::Value;
 
@@ -70,6 +70,7 @@ fn same_receipts_and_same_state_as_python() {
                 epoch: e["epoch"].as_u64().unwrap(),
                 origin: sender,
                 call_tokens: e["call_tokens"].as_bool().unwrap_or(false),
+                contract_nfts: e["contract_nfts"].as_bool().unwrap_or(false),
             };
             let tx = ContractTx {
                 tx_hash: hash32(&step["tx"]),
@@ -79,7 +80,11 @@ fn same_receipts_and_same_state_as_python() {
                 amount: step["amount"].as_u64().expect("an amount below 2^64"),
                 payload: &payload,
                 gas_limit: step["gas_limit"].as_u64().unwrap(),
-                joins_tokens: kind == "call_token",
+                joined: match kind {
+                    "call_token" => Joined::Tokens,
+                    "call_nft" => Joined::Piece,
+                    _ => Joined::Nothing,
+                },
             };
             let (receipt, changes) = if kind == "deploy" {
                 run_deploy(&base, env, &tx).expect("a well-formed deployment")
@@ -111,6 +116,16 @@ fn same_receipts_and_same_state_as_python() {
         .flat_map(|w| w["steps"].as_array().unwrap().iter())
         .filter(|s| s["kind"] == "call_token")
         .count();
-    assert!(txs > 100 && good > 20 && joined > 50, "{txs} transactions, {good} successful, {joined} with tokens joined");
+    let pieces = worlds
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|w| w["steps"].as_array().unwrap().iter())
+        .filter(|s| s["kind"] == "call_nft")
+        .count();
+    assert!(
+        txs > 100 && good > 20 && joined > 50 && pieces > 50,
+        "{txs} transactions, {good} successful, {joined} with tokens joined, {pieces} with a piece joined"
+    );
     println!("{txs} transactions, {good} successful");
 }

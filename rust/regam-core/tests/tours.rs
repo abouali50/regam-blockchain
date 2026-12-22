@@ -79,6 +79,7 @@ fn start(chain: &Value) -> Chain {
         polw2: at("polw2"),
         call_tokens: at("call_tokens"),
         deposit_shares: at("deposit_shares"),
+        contract_nfts: at("contract_nfts"),
         create_fees: list(&chain["create_fees"]).iter().map(|f| (f[0].as_u64().unwrap(), f[1].as_str().unwrap().parse().unwrap())).collect(),
         recoveries: BTreeMap::new(),
     };

@@ -193,6 +193,19 @@ joignent des jetons détenus ou non, l'autre moitié sans elle. Ces trois prix o
 décidés le 13 décembre 2026 ; la règle n'a de hauteur sur aucun réseau qui doit durer, et
 elle est absente du mainnet.
 
+**Règle `CONTRACT_NFTS` (pièces uniques dans les contrats, `docs/RSVM.md`) : reprise en Rust.**
+La machine Rust a les quatre instructions `NFTOWNER` (B6), `NFTSEND` (B7), `NFTID` (B8) et
+`NFTNUMBER` (B9), valides seulement là où la règle s'applique, la transaction de sorte 18
+(un appel qui joint une pièce : elle passe au contrat avant la première instruction et
+revient si l'appel échoue), ses refus avant d'exécuter et dans la file d'attente, et les
+prix du barème n° 3 (le n° 2, sans un prix changé, plus ceux-là). Les vecteurs écrits par
+Python la couvrent aux trois étages : la machine (`vecteurs_rsvm.py` : un scénario écrit à
+la main sous la règle et sans elle, le marché d'exemple, des programmes tirés au hasard),
+les règles (`vecteurs_regles.py` : une chaîne où la règle vaut dès le début, une où elle
+démarre au bloc 16, et des milliers de transactions d'essai de sorte 18) et la file
+(`vecteurs_file.py`). Écrite le 22 décembre 2026 ; prix proposés, à décider ; absente du
+mainnet.
+
 Bibliothèques : `ml-dsa` (RustCrypto, FIPS 204, pur Rust), `blake2b_simd`, `scrypt`
 (le puzzle de la version 1) et `serde_json` (le fichier genesis). `ml-dsa` n'a
 pas encore été auditée de façon indépendante : son accord avec la bibliothèque de Python

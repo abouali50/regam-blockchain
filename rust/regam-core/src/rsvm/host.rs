@@ -2,6 +2,7 @@
 //! code and the block, through an overlay with a journal. A frame that reverts
 //! takes back its own writes; only a transaction that ends well is flushed.
 
+use crate::assets::{self, Piece};
 use crate::crypto::{self, h, Address, Hash, ZERO_ADDR};
 use std::collections::HashMap;
 
@@ -44,6 +45,9 @@ pub struct Env {
     /// Does the rule CALL_TOKENS apply to this block? Without it the instructions
     /// TOKENID and TOKENVALUE are invalid, and no call carries tokens.
     pub call_tokens: bool,
+    /// The same for the rule CONTRACT_NFTS: without it the instructions NFTOWNER,
+    /// NFTSEND, NFTID and NFTNUMBER are invalid, and no call carries a piece.
+    pub contract_nfts: bool,
 }
 
 /// The store under the overlay: the state of the chain, or plain maps.
@@ -180,6 +184,36 @@ impl<'a, B: Base> Host<'a, B> {
             self.set_token_units(tid, src, held - amount);
             let to = self.token_units(tid, dst);
             self.set_token_units(tid, dst, to.checked_add(amount).expect("more units than a supply"));
+        }
+        true
+    }
+
+    // ---------------------------------------------------------- unique pieces
+    fn piece(&self, cid: &Hash, number: Option<u64>) -> Option<(u64, Piece)> {
+        let number = number.filter(|n| *n != 0)?;
+        let raw = self.record(&assets::piece_key(cid, number))?;
+        Piece::decode(&raw).ok().map(|piece| (number, piece))
+    }
+
+    /// The owner of the piece `number` of the collection `cid`; the zero address
+    /// if there is no such piece. `number` None: a number no piece can carry.
+    pub fn nft_owner(&self, cid: &Hash, number: Option<u64>) -> Address {
+        self.piece(cid, number).map(|(_, piece)| piece.owner).unwrap_or(ZERO_ADDR)
+    }
+
+    /// Give the piece to `dst`; false (and nothing done) unless `src` owns it and
+    /// `dst` is a real address. Only its owner moves a piece, here as everywhere.
+    pub fn nft_send(&mut self, cid: &Hash, number: Option<u64>, src: &Address, dst: &Address) -> bool {
+        if dst == &ZERO_ADDR {
+            return false;
+        }
+        let Some((number, mut piece)) = self.piece(cid, number) else { return false };
+        if &piece.owner != src {
+            return false;
+        }
+        if src != dst {
+            piece.owner = *dst;
+            self.set_record(assets::piece_key(cid, number), Some(piece.encode()));
         }
         true
     }

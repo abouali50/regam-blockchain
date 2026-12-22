@@ -44,11 +44,11 @@ from regam.rsvm.host import contract_address  # noqa: E402
 from regam.rsvm.script import compile_script  # noqa: E402
 from regam.state import apply_tx  # noqa: E402
 from regam.transaction import (Transaction, TxError, collection_close, collection_create,  # noqa: E402
-                               contract_call, contract_call_token, contract_deploy, nft_burn, nft_mint,
+                               contract_call, contract_call_nft, contract_call_token, contract_deploy, nft_burn, nft_mint,
                                nft_transfer, stake,
                                ticket, token_burn, token_close, token_create, token_mint,
                                token_transfer, transfer, unstake)
-from regam.upgrades import (CALL_TOKENS, CONTRACT_RECEIPTS, CONTRACTS, CREATE_FEE, DEPOSIT_SHARES, MANDATE_LOCK,  # noqa: E402
+from regam.upgrades import (CALL_TOKENS, CONTRACT_NFTS, CONTRACT_RECEIPTS, CONTRACTS, CREATE_FEE, DEPOSIT_SHARES, MANDATE_LOCK,  # noqa: E402
                             NEVER, POLW2, RULES, TOKENS, activation_heights, recoveries)
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -80,6 +80,37 @@ contract Guichet {
     pub fn plain() -> u256 { return 7; }
     pub payable fn pay() -> u256 { return value; }
     pub view fn total() -> u256 { return taken; }
+    receive { }
+}
+""")
+# A contract that handles unique pieces (rule CONTRACT_NFTS): it takes a piece joined to
+# a call, says who owns a piece and gives back the ones it holds (the instructions NFTID,
+# NFTNUMBER, NFTOWNER and NFTSEND).
+GALERIE = compile_script("""
+contract Galerie {
+    storage wanted: u256;
+    storage count: u256;
+    map from: u256 => address;
+
+    init(c: u256) { wanted = c; }
+
+    pub nft_payable fn deposit() -> u256 {
+        require(nft_in == wanted, "wrong collection");
+        from[nft_number] = caller;
+        count += 1;
+        return nft_number;
+    }
+
+    pub fn take_back(n: u256) {
+        require(from[n] == caller, "not yours");
+        from[n] = address(0);
+        nft_send(wanted, n, caller);
+    }
+
+    pub fn try_give(n: u256, to: address) -> bool { return nft_send(wanted, n, to); }
+    pub fn plain() -> u256 { return 7; }
+    pub view fn who(n: u256) -> address { return nft_owner(wanted, n); }
+    pub view fn total() -> u256 { return count; }
     receive { }
 }
 """)
@@ -120,8 +151,9 @@ class Sim:
             n.chain.state.create_fees = self.fees
         self.chain = nodes[0].chain
         self.blocks, self.probes, self.recoveries = [], [], {}
-        self.token = self.collection = self.contract = self.guichet = None
+        self.token = self.collection = self.contract = self.guichet = self.galerie = None
         self.pieces = 0
+        self.deposited = []                          # (who, number) of the pieces left at the gallery
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -233,6 +265,31 @@ class Sim:
                          amount=rng.choice((0, 0, 3)))
             else:
                 self.gas(contract_call, a, self.guichet, GUICHET.call_data(fn), gas=120_000)
+        if contracts_on and self.galerie and rng.random() < 0.7:
+            # a unique piece joined to a call (refused by the nodes before the rule
+            # CONTRACT_NFTS), taken back, given, and plain calls of the same contract:
+            # before the rule its four instructions are invalid
+            st = self.chain.state
+            number = rng.randrange(1, self.pieces + 2) if self.pieces else 1
+            piece = nfts.get_piece(st, self.collection, number)
+            owner = next((u for u in users if piece and u.address == piece.owner), None)
+            a = owner if owner and rng.random() < 0.8 else rng.choice(users)
+            pick = rng.random()
+            if pick < 0.5:
+                fn = rng.choice(("deposit", "deposit", "deposit", "plain", "total"))
+                self.gas(contract_call_nft, a, self.galerie,
+                         self.collection if rng.random() < 0.9 else bytes(32), number,
+                         GALERIE.call_data(fn), gas=rng.choice((200_000, 200_000, 50_000)),
+                         amount=rng.choice((0, 0, 0, 3)))
+            elif pick < 0.75:
+                self.gas(contract_call, rng.choice(users), self.galerie, GALERIE.call_data("take_back", number),
+                         gas=150_000)
+            elif pick < 0.85:
+                self.gas(contract_call, rng.choice(users), self.galerie,
+                         GALERIE.call_data("try_give", number, int.from_bytes(a.address, "big")), gas=150_000)
+            else:
+                self.gas(contract_call, a, self.galerie,
+                         GALERIE.call_data(*rng.choice((("who", number), ("total",), ("plain",)))), gas=120_000)
         if contracts_on and self.contract and rng.random() < 0.3:
             self.gas(contract_call, rng.choice(users), self.contract, COMPTEUR.call_data("increment"),
                      gas=rng.choice((100_000, 30_000, 21_100)), amount=0)
@@ -252,6 +309,10 @@ class Sim:
             self.guichet = contract_address(u[2].address, self.nonce(u[2]))
             self.gas(contract_deploy, u[2], GUICHET.runtime, gas=1_500_000, init=GUICHET.init,
                      args=GUICHET.init_args(int.from_bytes(self.token, "big")))
+        if contracts_on and self.collection and self.galerie is None:
+            self.galerie = contract_address(u[4].address, self.nonce(u[4]))
+            self.gas(contract_deploy, u[4], GALERIE.runtime, gas=1_500_000, init=GALERIE.init,
+                     args=GALERIE.init_args(int.from_bytes(self.collection, "big")))
 
     def miners(self, candidates=True, share=1.0):
         rng = self.rng
@@ -263,6 +324,24 @@ class Sim:
         height = self.height + 1
         for label in (b"x", b"y"):
             self.net.broadcast_vote(make_vote(cheater, self.cid, 0, height, 0, PREVOTE, h(b"regam/test", label)))
+
+    def gallery_round(self, height):
+        """A piece joined to a call by its owner, and two blocks later taken back."""
+        if not (self.galerie and self.pieces):
+            return
+        st = self.chain.state
+        if height % 4 == 0:
+            for number in range(1, self.pieces + 1):
+                piece = nfts.get_piece(st, self.collection, number)
+                owner = next((u for u in self.users if piece and u.address == piece.owner), None)
+                if owner:
+                    self.gas(contract_call_nft, owner, self.galerie, self.collection, number,
+                             GALERIE.call_data("deposit"), gas=200_000)
+                    self.deposited.append((owner, number))
+                    break
+        elif height % 4 == 2 and self.deposited:
+            owner, number = self.deposited.pop(0)
+            self.gas(contract_call, owner, self.galerie, GALERIE.call_data("take_back", number), gas=150_000)
 
     # ------------------------------------------------------------------ probes
     def probe(self):
@@ -288,6 +367,7 @@ def chain_vie(rng, blocks):
         if height % 3 == 0 and sim.guichet:   # tokens joined to a call, all along the chain
             sim.gas(contract_call_token, sim.users[0], sim.guichet, sim.token, height,
                     GUICHET.call_data("deposit" if height % 2 else "both"), gas=150_000)
+        sim.gallery_round(height)             # unique pieces joined to a call, all along the chain
         if height == 8:
             sim.double_vote(sim.vkeys[4])
         if height == 14:                      # a block more than half full: the fee rises
@@ -327,7 +407,7 @@ def mainnet_once(rng, blocks):
     p = Params(epoch_blocks=5, committee_min=3, committee_max=3, max_lottery_entries=4, max_block_txs=40,
                puzzle_log_n=4, puzzle_r=1, puzzle_bits=2, unbonding_blocks=6, max_block_tickets=3)
     rules = {MANDATE_LOCK: 11, TOKENS: 16, CONTRACTS: NEVER, CONTRACT_RECEIPTS: NEVER, POLW2: NEVER,
-             CALL_TOKENS: NEVER, DEPOSIT_SHARES: NEVER}
+             CALL_TOKENS: NEVER, DEPOSIT_SHARES: NEVER, CONTRACT_NFTS: NEVER}
     sim = Sim("mainnet", rng, p, (4, 4, 4, 4), rules=rules)
     for height in range(1, blocks + 1):
         if height == 1:
@@ -370,7 +450,10 @@ def chain_bascule(rng, blocks):
     p = Params(epoch_blocks=5, committee_min=3, max_block_txs=50, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2,
                unbonding_blocks=4, max_lottery_entries=4)
     # (the miners' pool: equal shares for the epochs paid before block 16, by deposit from it)
-    rules = {CONTRACTS: 6, CONTRACT_RECEIPTS: 11, POLW2: 16, CALL_TOKENS: 11, DEPOSIT_SHARES: 16}
+    # (unique pieces in contracts from block 16: before it a call that joins a piece is an
+    # unknown transaction, and the four instructions of the rule are invalid)
+    rules = {CONTRACTS: 6, CONTRACT_RECEIPTS: 11, POLW2: 16, CALL_TOKENS: 11, DEPOSIT_SHARES: 16,
+             CONTRACT_NFTS: 16}
     sim = Sim("bascule", rng, p, (6, 6, 6, 6), rules=rules, fees=((0, CREATE_FEE), (9, CREATE_FEE // 10)),
               vesting=False)
     for height in range(1, blocks + 1):
@@ -387,6 +470,16 @@ def chain_bascule(rng, blocks):
         if height >= 11 and sim.guichet:      # from the first block of the rule: tokens joined to a call
             sim.gas(contract_call_token, sim.users[0], sim.guichet, sim.token, height,
                     GUICHET.call_data("deposit" if height % 3 else "both"), gas=150_000, amount=height % 2)
+        if height in (12, 13):                # two pieces for the first user, before the rule of the pieces
+            sim.pieces += 1
+            sim.send(lambda k, *x: nft_mint(k, sim.collection, sim.users[0].address, *x, label=f"pièce {sim.pieces}"),
+                     sim.users[1])
+        if height in (14, 15) and sim.galerie:   # before the rule: an unknown transaction, invalid instructions
+            sim.gas(contract_call_nft, sim.users[0], sim.galerie, sim.collection, 1,
+                    GALERIE.call_data("deposit"), gas=200_000)
+            sim.gas(contract_call, sim.users[0], sim.galerie, GALERIE.call_data("who", 1), gas=120_000)
+        if height >= 16:                      # from the first block of the rule
+            sim.gallery_round(height)
         sim.mine(sim.miners())
         sim.step()
         if height in (5, 10, 15, 20):
@@ -562,7 +655,8 @@ def variants(rng, tx, base_fee, spendable):
            copy(fee=(1 << 64) - 1), copy(amount=0), copy(amount=1), copy(amount=(1 << 64) - 1),
            copy(to=ZERO_ADDR), copy(to=h(b"regam/test", b"ailleurs")), copy(payload_type=1),
            copy(payload_type=2), copy(payload=pl[:-1]), copy(payload=pl + b"\0"), copy(payload=b""),
-           copy(payload=bytes(rng.getrandbits(8) for _ in pl)), copy(kind=0), copy(kind=17), copy(kind=200)]
+           copy(payload=bytes(rng.getrandbits(8) for _ in pl)), copy(kind=0), copy(kind=17), copy(kind=18),
+           copy(kind=19), copy(kind=200)]
     if tx.nonce:
         out.append(copy(nonce=tx.nonce - 1))
     if pl:
@@ -572,7 +666,7 @@ def variants(rng, tx, base_fee, spendable):
     for edge in (spendable - base_fee - 1, spendable - base_fee, spendable - base_fee + 1, spendable):
         if 0 < edge < 1 << 64:
             out.append(copy(amount=edge))
-    for other in range(1, 18):
+    for other in range(1, 19):
         if other != tx.kind and rng.random() < 0.25:
             out.append(copy(kind=other))
     return out
@@ -587,7 +681,7 @@ def probes(sim):
     height, base_fee = chain.height + 1, chain.next_base_fee()
     cid, fee = sim.cid, sim.fee
     timestamp = chain.tip.timestamp_ms + p.block_time_ms
-    flags = tuple(st.rule(r, height) for r in (TOKENS, CONTRACTS, POLW2, CALL_TOKENS))
+    flags = tuple(st.rule(r, height) for r in (TOKENS, CONTRACTS, POLW2, CALL_TOKENS)) + (st.nft_calls(height),)
     epoch, seed = chain.mining_info()
     known = sim.users + sim.vkeys + [sim.frozen]
     sitting = [k for k in sim.vkeys if k.address in st.committee]
@@ -676,6 +770,34 @@ def probes(sim):
                     (sim.guichet or other, 0, tid[:31]), (sim.guichet or other, 0, tid + b"\0\0\1"),
                     (sim.guichet or other, 0, one + bytes(4096)), (sim.guichet or other, 0, one + bytes(4097))):
                 txs.append(raw(17, kp, n, to=to, amount=amount, fee=base_fee + 2_000_000, payload=payload, chain_id=cid))
+        # --- calls that join a unique piece (rule CONTRACT_NFTS)
+        gallery = sim.galerie or other
+        keep = GALERIE.call_data("deposit")
+        for cid_ in filter(None, (sim.collection, some_hash)):
+            for number in sorted({0, 1, 2, 3, sim.pieces, sim.pieces + 1}):
+                payload = cid_ + number.to_bytes(8, "big") + keep
+                needed = rsvm.intrinsic_gas(payload, False, joins_piece=True)
+                for gas in (needed - 1, needed, needed + 300, 250_000):
+                    txs.append(raw(18, kp, n, to=gallery, fee=base_fee + gas, payload=payload, chain_id=cid))
+            held = (k for k in range(1, sim.pieces + 1) for q in (nfts.get_piece(st, cid_, k),)
+                    if q is not None and q.owner == kp.address)
+            mine = next(held, 1)
+            one = cid_ + mine.to_bytes(8, "big")                                     # a piece of this sender, if any
+            for to, amount, payload in (
+                    (gallery, 3, one + keep),                                        # deposit is not payable
+                    (gallery, 0, one + GALERIE.call_data("plain")),                  # piece not accepted
+                    (gallery, 0, one + GALERIE.call_data("who", mine)),
+                    (gallery, 0, one),                                               # the receive path
+                    (sim.contract or other, 0, one + keep),                          # a contract that ignores it
+                    (sim.guichet or other, 0, one + GUICHET.call_data("plain")),
+                    (other, 0, one + keep), (ZERO_ADDR, 0, one + keep),
+                    (gallery, 0, cid_[:31]), (gallery, 0, cid_ + b"\0\0\1"), (gallery, 0, cid_ + b"\1"),
+                    (gallery, 0, one + bytes(4096)), (gallery, 0, one + bytes(4097))):
+                txs.append(raw(18, kp, n, to=to, amount=amount, fee=base_fee + 2_000_000, payload=payload, chain_id=cid))
+        for call in (("deposit",), ("take_back", 1), ("take_back", 2), ("try_give", 1, int.from_bytes(other, "big")),
+                     ("who", 1), ("who", 0), ("who", sim.pieces + 1), ("who", 1 << 64), ("plain",), ("total",)):
+            txs.append(raw(16, kp, n, to=gallery, fee=base_fee + 150_000, chain_id=cid,   # without a piece
+                           payload=GALERIE.call_data(*call)))
         for fn in ("deposit", "both", "plain", "total"):                             # without tokens
             txs.append(raw(16, kp, n, to=sim.guichet or other, fee=base_fee + 150_000, chain_id=cid,
                            payload=GUICHET.call_data(fn)))

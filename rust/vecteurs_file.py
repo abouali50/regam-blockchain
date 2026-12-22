@@ -31,14 +31,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import vecteurs_regles as vr                                          # noqa: E402
-from vecteurs_regles import COMPTEUR, GUICHET, NO_SIG, Sim, key       # noqa: E402
+from vecteurs_regles import COMPTEUR, GALERIE, GUICHET, NO_SIG, Sim, key       # noqa: E402
 
 from regam import UNIT, Params, mempool, nfts, polw, tokens           # noqa: E402
 from regam.block import Block                                         # noqa: E402
 from regam.crypto import h, verify                                    # noqa: E402
 from regam.mempool import Mempool, MempoolError                       # noqa: E402
 from regam.transaction import (Transaction, collection_close, collection_create, contract_call,  # noqa: E402
-                               contract_call_token, nft_burn, nft_mint, nft_transfer, stake, ticket,
+                               contract_call_nft, contract_call_token, nft_burn, nft_mint, nft_transfer, stake, ticket,
                                token_burn, token_close, token_create, token_mint, token_transfer, transfer,
                                unstake)
 from regam.upgrades import MANDATE_LOCK, NEVER, POLW2                  # noqa: E402
@@ -305,6 +305,39 @@ class Recorder:
                 self.offer(contract_call_token(a, sim.guichet, sim.token, held + 1, call, nonce(a), base, cid, 150_000))
                 self.offer(contract_call_token(a, sim.guichet, h(b"regam/test", b"jeton"), 1, call, nonce(a), base,
                                                cid, 150_000))
+            if sim.galerie and sim.collection:
+                # a unique piece joined to a call (rule CONTRACT_NFTS): unknown, a stranger's,
+                # to an address without a contract, with a fee that does not buy its move
+                col, keep = sim.collection, GALERIE.call_data("deposit")
+                if self.offer(nft_mint(users[1], col, a.address, nonce(users[1]), fee, cid, digest=bytes(32),
+                                       label="galerie")):
+                    sim.pieces += 1                    # one more piece, so that one of them is free
+                self.offer(contract_call_nft(a, sim.galerie, col, 999_999, keep, nonce(a), base, cid, 200_000))
+                self.offer(contract_call_nft(a, sim.galerie, h(b"regam/test", b"collection"), 1, keep, nonce(a),
+                                             base, cid, 200_000))
+                def taken(k, number):                  # something of its owner already waits for this piece
+                    waiting = mp.by_sender.get(k.address, {}).values()
+                    return any(mempool._piece_given(t) == nfts.piece_id(col, number) for _, t in waiting)
+                owned = [(number, k) for number in range(sim.pieces, 0, -1) for k in users
+                         for piece in (nfts.get_piece(chain.state, col, number),)
+                         if piece is not None and piece.owner == k.address]
+                owned.sort(key=lambda pair: taken(pair[1], pair[0]))     # a free piece first, if there is one
+                for number, owner in owned[:1]:
+                    stranger = next(k for k in users if k is not owner)
+                    self.offer(contract_call_nft(stranger, sim.galerie, col, number, keep, nonce(stranger), base,
+                                                 cid, 200_000))
+                    self.offer(contract_call_nft(owner, other, col, number, keep, nonce(owner), base, cid, 200_000))
+                    self.offer(contract_call_nft(owner, sim.galerie, col, number, keep, nonce(owner), base, cid,
+                                                 30_000))
+                    # joined, given and destroyed at once: only the first one that comes waits
+                    three = [contract_call_nft(owner, sim.galerie, col, number, keep, nonce(owner), base, cid, 200_000),
+                             nft_transfer(owner, col, number, b.address, nonce(owner), fee, cid),
+                             nft_burn(owner, col, number, nonce(owner), fee, cid)]
+                    first = three.pop(height % 3)
+                    self.offer(first)
+                    for late in three:
+                        self.offer(Transaction(late.chain_id, late.kind, late.sender_pub, nonce(owner), late.to,
+                                               late.amount, late.fee, late.payload_type, late.payload, NO_SIG), owner)
 
     def tickets(self):
         """After the miners of the block: what a queue refuses of a ticket."""
@@ -403,7 +436,8 @@ def main():
     mempool.GAP_EXPIRY_BLOCKS = 6
     base = dict(epoch_blocks=5, committee_min=3, max_block_txs=8, puzzle_log_n=4, puzzle_r=1, puzzle_bits=2,
                 unbonding_blocks=7, max_unbonding_entries=3)
-    never = {r: NEVER for r in ("contracts", "contract_receipts", "polw2", "call_tokens", "deposit_shares")}
+    never = {r: NEVER for r in ("contracts", "contract_receipts", "polw2", "call_tokens", "deposit_shares",
+                                "contract_nfts")}
     runs = [
         # every rule from the first block: contracts, tokens joined to calls, version 2 tickets
         run("tout", rng, Params(**base), None, max(args.blocs, 12), True, True),

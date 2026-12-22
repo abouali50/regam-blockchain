@@ -48,6 +48,11 @@ pub struct Rules {
     /// instead of one equal share per ticket. The first pool shared this way is the
     /// one of the epoch that ends just before this height.
     pub deposit_shares: u64,
+    /// Unique pieces in contracts: the transaction kind 18 (a call that joins a
+    /// piece) and the four instructions NFTOWNER, NFTSEND, NFTID and NFTNUMBER
+    /// (gas schedule 3). It applies only where `contracts`, `tokens` and
+    /// `call_tokens` apply too (nft_calls).
+    pub contract_nfts: u64,
     /// The fee burned to create a token or a collection over time:
     /// (first height, fee) in rising heights, starting at height 0.
     pub create_fees: Vec<(u64, u128)>,
@@ -60,7 +65,7 @@ pub struct Rules {
 impl Rules {
     /// A new chain: every rule from the start.
     pub fn all_from_start() -> Self {
-        Self { mandate_lock: 0, tokens: 0, contracts: 0, contract_receipts: 0, polw2: 0, call_tokens: 0, deposit_shares: 0, create_fees: vec![(0, CREATE_FEE)], recoveries: BTreeMap::new() }
+        Self { mandate_lock: 0, tokens: 0, contracts: 0, contract_receipts: 0, polw2: 0, call_tokens: 0, deposit_shares: 0, contract_nfts: 0, create_fees: vec![(0, CREATE_FEE)], recoveries: BTreeMap::new() }
     }
 
     /// The rules of the network of this genesis.
@@ -78,6 +83,7 @@ impl Rules {
                 polw2: 523_801,
                 call_tokens: NEVER,
                 deposit_shares: NEVER,
+                contract_nfts: NEVER,
                 create_fees: vec![(0, CREATE_FEE)],
                 recoveries: BTreeMap::new(), // nothing has ever stopped
             };
@@ -101,10 +107,18 @@ impl Rules {
                 "polw2" => rules.polw2 = height,
                 "call_tokens" => rules.call_tokens = height,
                 "deposit_shares" => rules.deposit_shares = height,
+                "contract_nfts" => rules.contract_nfts = height,
                 other => return Err(format!("règle inconnue : {other}")),
             }
         }
         Ok(rules)
+    }
+
+    /// May a contract of the block at `height` handle unique pieces (rule
+    /// CONTRACT_NFTS)? Only where contracts, pieces and the calls that join tokens
+    /// exist too (State.nft_calls in regam/state.py).
+    pub fn nft_calls(&self, height: u64) -> bool {
+        height >= self.contract_nfts && height >= self.call_tokens && height >= self.contracts && height >= self.tokens
     }
 
     /// The creation fee that applies to the block at `height`.
