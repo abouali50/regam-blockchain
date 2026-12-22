@@ -427,12 +427,14 @@ premier bloc : dans le doute, le recréer (`RSVM_RESET=1`).
 ### Ce qui reste à faire
 
 - Relecture extérieure, puis essai sur le testnet RSVM. Les prix sont décidés.
-- Le portefeuille web et la ligne de commande ne savent pas encore joindre une pièce à un
-  appel : la transaction se construit pour l'instant par le code (`contract_call_nft`).
+- Portefeuille web, onglet Contrats : une fonction `nft_payable` montre la liste des pièces
+  du portefeuille ; celle qu'on choisit est jointe à l'appel, après une confirmation qui dit
+  qu'elle passe au contrat et revient si l'appel échoue (`tests/test_portefeuille_contrats.py`,
+  le marché d'exemple dans un vrai navigateur).
+- La ligne de commande ne sait pas encore joindre une pièce à un appel.
 - Un contrat qui n'a aucune fonction `nft_payable` ne refuse pas de lui-même une pièce
   jointe : comme une pièce donnée par erreur à une adresse, elle y resterait. Le
-  portefeuille devra refuser de joindre une pièce à une fonction qui n'est pas
-  `nft_payable`, comme il le fait pour les jetons.
+  portefeuille ne propose donc de joindre une pièce qu'aux fonctions `nft_payable`.
 
 ### Ce que le nœud montre (hors consensus)
 
