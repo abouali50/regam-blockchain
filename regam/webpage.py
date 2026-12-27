@@ -1,4 +1,7 @@
-"""Explorer served by a node at GET /. Self-contained: no external file.
+"""Explorer served by a node at GET /. The interface assets remain embedded.
+
+Optional public-site metadata is configured through REGAM_EXPLORER_* settings
+at process start. Its public image URLs may use a different HTTPS domain.
 
 Everything shown comes from the node's own read-only JSON API (/status, /h/<n>,
 /account/<address>, /validators) and is written into the page as text, never as
@@ -9,73 +12,223 @@ Author: Aziz Mernissi.
 from .logo import LOGO_DATA_URI
 from .page_text import KEEP_JS
 
+import json
+import os
+from html import escape
+from urllib.parse import urlsplit
+
+
+def _https_url(value: str, *, origin: bool = False) -> str:
+    """Optional public presentation URL; never inferred from request headers."""
+    value = value.strip()
+    if (not value or any(ord(char) <= 32 for char in value)
+            or any(char in value for char in '<>"\\')):
+        return ""
+    try:
+        parts = urlsplit(value)
+        parts.port  # validate a supplied port without changing the configured URL
+        if (parts.scheme != "https" or not parts.hostname or parts.username
+                or parts.password or parts.fragment):
+            return ""
+        if origin and (parts.path not in ("", "/") or parts.query):
+            return ""
+        return value.rstrip("/") + "/" if origin else value
+    except ValueError:
+        return ""
+
+
+def _public_metadata() -> str:
+    """Only the public gateway opts into origin-specific search metadata."""
+    origin = _https_url(os.environ.get("REGAM_EXPLORER_ORIGIN", ""), origin=True)
+    if not origin:
+        return ""
+    url = escape(origin, quote=True)
+    website = {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "REGAM Blockchain",
+        "alternateName": "REGAM",
+        "url": origin,
+        "inLanguage": "fr",
+    }
+    # Escape '<' as well as HTML attributes, so a setting cannot close the script.
+    schema = json.dumps(website, ensure_ascii=False).replace("<", "\\u003c")
+    tags = [
+        f'<link rel="canonical" href="{url}">',
+        '<meta name="robots" content="index,follow,max-image-preview:large">',
+        f'<meta property="og:url" content="{url}">',
+        '<script type="application/ld+json">' + schema + '</script>',
+    ]
+    image = _https_url(os.environ.get("REGAM_EXPLORER_IMAGE_URL", ""))
+    if image:
+        image = escape(image, quote=True)
+        tags += [
+            f'<meta property="og:image" content="{image}">',
+            '<meta property="og:image:alt" content="REGAM Blockchain, explorateur de blocs">',
+            '<meta name="twitter:card" content="summary_large_image">',
+            f'<meta name="twitter:image" content="{image}">',
+            '<meta name="twitter:image:alt" content="REGAM Blockchain, explorateur de blocs">',
+        ]
+    else:
+        tags.append('<meta name="twitter:card" content="summary">')
+    return "\n".join(tags)
+
+
+_PUBLIC_ICON = (
+    _https_url(os.environ.get("REGAM_EXPLORER_ICON_URL", ""))
+    if _https_url(os.environ.get("REGAM_EXPLORER_ORIGIN", ""), origin=True)
+    else ""
+)
+
+
 STATUS_PAGE = """<!doctype html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>REGAM Blockchain — Explorateur</title>
-<link rel="icon" href="__LOGO__">
+<title>REGAM Blockchain | Explorateur de blocs</title>
+<meta name="description" content="Explorez REGAM Blockchain : blocs, transactions, adresses et validateurs. Consultez l’activité du réseau et les données publiques de la monnaie RGC.">
+<meta name="theme-color" content="#12151b">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="REGAM Blockchain">
+<meta property="og:locale" content="fr_FR">
+<meta property="og:title" content="REGAM Blockchain | Explorateur de blocs">
+<meta property="og:description" content="Explorez les blocs, les transactions et les adresses. Suivez les validateurs et l’activité du réseau REGAM.">
+<meta name="twitter:title" content="REGAM Blockchain | Explorateur de blocs">
+<meta name="twitter:description" content="Explorez les blocs, les transactions et les adresses. Suivez les validateurs et l’activité du réseau REGAM.">
+<link rel="icon" href="__ICON__">
+__PUBLIC_METADATA__
 <style>
-:root { --bg:#f5f6f8; --card:#ffffff; --text:#14171c; --muted:#5d6878; --line:#e3e6eb;
-        --ok:#0a7d5a; --okbg:#e3f5ee; --bad:#b42318; --badbg:#fde8e6; --link:#1f5fbf; }
+:root {
+  color-scheme: light dark;
+  --bg:#f6f5f2; --card:#ffffff; --text:#22242b; --muted:#616573; --line:#e0e1e5;
+  --ok:#086549; --okbg:#e1f4ec; --bad:#a92319; --badbg:#fff0eb; --link:#76551b;
+  --gold:#8a6218; --gold-soft:#f7ecd5; --header:#12151b; --header-text:#fffaf0;
+  --shadow:0 12px 36px rgba(18,30,48,.045); --hover:#f8f6f0;
+}
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#0e1116; --card:#161b22; --text:#e7eaef; --muted:#93a0b1; --line:#262d38;
-          --ok:#45d6a0; --okbg:#10291f; --bad:#ff8a7c; --badbg:#33161a; --link:#7fb0ff; } }
-* { box-sizing: border-box; }
+  :root {
+    --bg:#0c0e12; --card:#16191f; --text:#f3f2ef; --muted:#aeb3be; --line:#30343d;
+    --ok:#89e1bb; --okbg:#123a2d; --bad:#ffc1b4; --badbg:#402621; --link:#e4bf79;
+    --gold:#d9b36f; --gold-soft:#30291b; --header:#12151b; --header-text:#fffaf0;
+    --shadow:0 16px 40px rgba(0,0,0,.12); --hover:#21252d;
+  }
+}
+* { box-sizing:border-box; }
+html { scroll-padding-top:24px; }
 body { margin:0; background:var(--bg); color:var(--text);
-       font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
-main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
-header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-h1 { font-size:20px; margin:0; letter-spacing:.02em; }
-h1 a { color:inherit; text-decoration:none; }
-h1 img { width:34px; height:34px; border-radius:50%; vertical-align:middle; margin-right:8px; }
-h1 span { color:var(--muted); font-weight:400; }
-a { color:var(--link); text-decoration:none; }
+  font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+  -webkit-font-smoothing:antialiased; }
+main { width:min(100%,1180px); margin:0 auto; padding:32px 28px 56px; }
+a { color:var(--link); text-decoration:none; text-underline-offset:.2em; }
 a:hover { text-decoration:underline; }
-.pill { font-size:13px; font-weight:600; padding:4px 12px; border-radius:999px;
-        background:var(--okbg); color:var(--ok); }
+a:focus-visible, button:focus-visible, input:focus-visible {
+  outline:3px solid var(--gold); outline-offset:4px;
+}
+header { display:flex; align-items:center; justify-content:space-between; gap:20px;
+  flex-wrap:wrap; padding:20px 24px; border:1px solid #354050;
+  border-radius:20px; background:var(--header); color:var(--header-text); }
+h1 { font-size:clamp(20px,2.4vw,25px); margin:0; letter-spacing:-.025em; line-height:1.35; }
+h1 a { display:inline-flex; align-items:center; color:inherit; }
+h1 img { width:42px; height:42px; margin-right:12px; border-radius:50%; flex:none; }
+h1 #net { display:block; margin:4px 0 0 54px; font-size:12px; letter-spacing:.025em;
+  color:#b5c0d0; font-weight:400; }
+.header-actions { display:flex; align-items:center; flex-wrap:wrap; gap:14px; font-size:14px; }
+.header-actions a { color:#f1ce88; font-weight:600; }
+.pill { display:inline-flex; align-items:center; gap:7px; font-size:14px; line-height:1.5;
+  font-weight:650; padding:6px 11px; border-radius:999px; background:var(--okbg); color:var(--ok); }
+.pill::before { content:""; width:6px; height:6px; flex:none; border-radius:50%; background:currentColor; }
 .pill.bad { background:var(--badbg); color:var(--bad); }
-form { display:flex; gap:8px; margin:18px 0 4px; }
-input { flex:1; min-width:0; font:inherit; font-size:15px; padding:10px 14px; border-radius:10px;
-        border:1px solid var(--line); background:var(--card); color:var(--text); }
-button { font:inherit; font-size:15px; padding:10px 16px; border-radius:10px; border:0;
-         background:var(--text); color:var(--bg); cursor:pointer; }
-.hero { margin:16px 0 12px; padding:20px; background:var(--card); border:1px solid var(--line);
-        border-radius:12px; }
-.label { font-size:13px; color:var(--muted); }
-.height { font-size:56px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; }
-.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
-.stat { padding:14px 16px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
-.stat b { display:block; font-size:20px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
-h2 { font-size:15px; margin:28px 0 10px; }
-.scroll { overflow-x:auto; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+.intro { padding:42px 2px 24px; max-width:790px; }
+.eyebrow { margin:0 0 10px; font-size:11px; line-height:1.5; letter-spacing:.16em;
+  color:var(--gold); font-weight:750; text-transform:uppercase; }
+.intro h2 { font-size:clamp(28px,4.2vw,45px); letter-spacing:-.045em; line-height:1.15;
+  margin:0 0 16px; max-width:24ch; font-weight:750; }
+.intro p:last-child { margin:0; color:var(--muted); font-size:16px; line-height:1.75; max-width:68ch; }
+.search-label { display:block; font-size:14px; font-weight:650; margin:0 0 8px; }
+form { display:flex; gap:10px; margin:0; }
+input { flex:1; min-width:0; font:inherit; font-size:16px; min-height:50px; padding:12px 16px;
+  border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--text); }
+input::placeholder { color:var(--muted); opacity:1; }
+button { font:inherit; font-size:14px; font-weight:700; min-height:50px; padding:12px 24px;
+  border:1px solid transparent; border-radius:12px; background:var(--text); color:var(--bg); cursor:pointer; }
+button:hover { box-shadow:0 0 0 2px var(--gold); }
+.search-help { color:var(--muted); font-size:13px; margin:8px 0 22px; }
+#view { min-width:0; }
+.hero { position:relative; margin:0 0 14px; padding:26px 28px; background:var(--card);
+  border:1px solid var(--line); border-left:4px solid var(--gold); border-radius:16px; box-shadow:var(--shadow); }
+.label { font-size:14px; line-height:1.55; color:var(--muted); }
+.hero > .label:first-child { font-size:14px; font-weight:650; }
+.height { font-size:clamp(38px,6.8vw,68px); font-weight:750; letter-spacing:-.045em;
+  line-height:1.2; margin:8px 0 4px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.stat { display:flex; flex-direction:column; justify-content:space-between; gap:12px; min-height:112px;
+  padding:18px 20px; background:var(--card); border:1px solid var(--line); border-radius:14px; }
+.stat b { display:block; font-size:21px; font-weight:650; line-height:1.45;
+  letter-spacing:-.02em; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+h2 { font-size:20px; font-weight:700; letter-spacing:-.025em; line-height:1.35; margin:34px 0 14px; }
+.scroll { overflow-x:auto; background:var(--card); border:1px solid var(--line);
+  border-radius:14px; scrollbar-color:var(--muted) var(--card); }
 table { width:100%; border-collapse:collapse; font-size:14px; font-variant-numeric:tabular-nums; }
-th, td { text-align:left; padding:10px 14px; border-bottom:1px solid var(--line); white-space:nowrap; }
-th { font-size:12px; color:var(--muted); font-weight:600; }
+th, td { text-align:left; padding:14px 18px; border-bottom:1px solid var(--line); white-space:nowrap; }
+th { font-size:13px; letter-spacing:.04em; color:var(--muted); font-weight:700; background:var(--hover); }
+tbody tr:hover { background:var(--hover); }
 tr:last-child td { border-bottom:0; }
-.mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }
+.mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:13px; letter-spacing:0; }
 p.mono { overflow-wrap:anywhere; }
 .muted { color:var(--muted); }
-dl { display:grid; grid-template-columns:minmax(120px,max-content) 1fr; gap:10px 18px; margin:0;
-     padding:18px 20px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+dl { display:grid; grid-template-columns:minmax(120px,max-content) minmax(0,1fr);
+  gap:12px 22px; margin:0; padding:22px 24px; background:var(--card); border:1px solid var(--line); border-radius:14px; }
 dt { font-size:13px; color:var(--muted); }
 dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
-.msg { padding:18px 20px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
-footer { margin-top:24px; font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+.msg { padding:20px 24px; background:var(--card); border:1px solid var(--line); border-radius:14px; }
+footer { margin-top:32px; padding-top:20px; border-top:1px solid var(--line);
+  font-size:13px; line-height:1.85; color:var(--muted); overflow-wrap:anywhere; }
+noscript p { padding:16px; border:1px solid var(--line); border-radius:12px; }
+@media (max-width:680px) {
+  main { padding:16px 16px 36px; }
+  header { gap:16px; padding:17px 18px; border-radius:16px; }
+  .header-actions { justify-content:space-between; width:100%; gap:10px; }
+  .intro { padding:30px 2px 22px; }
+  .intro p:last-child { font-size:16px; }
+  .hero { padding:22px 20px; }
+  .grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .stat { min-height:112px; padding:15px; }
+  .stat b { font-size:18px; }
+  th, td { padding:12px 14px; }
+  dl { grid-template-columns:minmax(0,1fr); gap:5px; padding:20px; }
+  dd:not(:last-child) { margin-bottom:13px; }
+}
+@media (max-width:420px) {
+  form { flex-direction:column; }
+  button { width:100%; }
+  h1 #net { margin-left:0; }
+}
 </style>
 </head>
 <body>
 <main>
   <header>
-    <h1><a href="#/"><img src="__LOGO__" alt="">REGAM Blockchain</a> <span id="net">— Explorateur</span></h1>
-    <span><a id="pools" href="/pools" hidden style="margin-right:14px">Pools</a><a href="/portefeuille">Portefeuille</a> &nbsp; <span id="pill" class="pill bad">connexion…</span></span>
+    <h1><a href="#/" translate="no"><img src="__LOGO__" alt="" width="42" height="42">REGAM Blockchain</a> <span id="net">Explorateur du réseau</span></h1>
+    <nav class="header-actions" aria-label="Services REGAM">
+      <a id="pools" href="/pools" hidden>Pools</a>
+      <a href="/portefeuille">Portefeuille</a>
+      <span id="pill" class="pill bad">connexion…</span>
+    </nav>
   </header>
-  <form id="search">
-    <input id="q" placeholder="Numéro de bloc ou adresse RG…" autocomplete="off" spellcheck="false">
-    <button type="submit">Chercher</button>
+  <section class="intro" aria-labelledby="explorer-intro">
+    <p class="eyebrow">Blocs · Transactions · Adresses</p>
+    <h2 id="explorer-intro">Explorez les blocs.<br>Suivez le réseau.</h2>
+    <p>Consultez les données publiques de REGAM Blockchain, des derniers blocs aux validateurs. Retrouvez l’activité d’une adresse et les transactions qui lui sont associées.</p>
+  </section>
+  <label for="q" class="search-label">Rechercher dans la blockchain</label>
+  <form id="search" role="search">
+    <input id="q" placeholder="Numéro de bloc ou adresse RG…" aria-describedby="search-help" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button type="submit">Rechercher</button>
   </form>
-  <div id="view"></div>
+  <p id="search-help" class="search-help">Saisissez un numéro de bloc ou une adresse publique commençant par RG.</p>
+  <noscript><p>Activez JavaScript pour consulter les données du réseau dans l’explorateur.</p></noscript>
+  <div id="view" tabindex="-1"></div>
   <footer id="footer"></footer>
 </main>
 <script>
@@ -395,4 +548,6 @@ setInterval(tick, 1000);
 </script>
 </body>
 </html>
-""".replace("__LOGO__", LOGO_DATA_URI).replace("__KEEP_JS__", KEEP_JS.strip())
+""".replace("__LOGO__", LOGO_DATA_URI).replace("__KEEP_JS__", KEEP_JS.strip())\
+    .replace("__ICON__", escape(_PUBLIC_ICON or LOGO_DATA_URI, quote=True))\
+    .replace("__PUBLIC_METADATA__", _public_metadata())
