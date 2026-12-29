@@ -3,6 +3,7 @@
   GET  /                       live status page (HTML)
   GET  /status                 chain and node summary
   GET  /account/<address>      balance, nonce, stake
+  GET  /distribution           the genesis funds and validators, and what each holds now
   GET  /validators             the committee of the current epoch, with the votes of each member
   GET  /invite                 the invitation another server needs to join (if one was saved)
   GET  /mining/<address>       the puzzle a light miner must solve this epoch
@@ -57,6 +58,7 @@ import os
 from .block import Block, Commit
 from .config import block_reward, epoch_of
 from .crypto import ZERO_ADDR, format_address, h, parse_address
+from .distribution import distribution
 from .faucet import LIMITS as FAUCET_LIMITS, FaucetRefused
 from .faucet_page import FAUCET_HEADERS, FAUCET_PAGE
 from .guard import Guard, is_loopback
@@ -434,6 +436,9 @@ class RpcServer:
                 "exclusions": acc.strikes,
                 "has_ticket": acc.ticket_epoch == epoch and acc.ticket_epoch >= 0,
             }
+        if method == "GET" and parts == ["distribution"]:
+            # Who received what in the genesis, and where those coins are now.
+            return 200, distribution(self.service.genesis, chain)
         if method == "GET" and len(parts) in (2, 3) and parts[0] == "token":
             # /token/<id>: a native token; /token/<id>/<address>: what that address holds.
             try:

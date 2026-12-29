@@ -4,8 +4,10 @@ Optional public-site metadata is configured through REGAM_EXPLORER_* settings
 at process start. Its public image URLs may use a different HTTPS domain.
 
 Everything shown comes from the node's own read-only JSON API (/status, /h/<n>,
-/account/<address>, /validators) and is written into the page as text, never as
-HTML. Pages are chosen by the part after "#": #/bloc/<n>, #/adresse/<RG...>.
+/account/<address>, /validators, /distribution) and is written into the page as
+text, never as HTML. Pages are chosen by the part after "#": #/bloc/<n>,
+#/adresse/<RG...>, #/repartition (the genesis funds, what is locked, what is left
+to mine).
 Author: Aziz Mernissi.
 """
 
@@ -177,6 +179,9 @@ tr:last-child td { border-bottom:0; }
 .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:13px; letter-spacing:0; }
 p.mono { overflow-wrap:anywhere; }
 .muted { color:var(--muted); }
+td.wrap { white-space:normal; min-width:19rem; }
+td .rule { margin-top:4px; color:var(--muted); font-size:13px; line-height:1.5; }
+p.note { margin:14px 2px 0; color:var(--muted); font-size:14px; max-width:78ch; }
 dl { display:grid; grid-template-columns:minmax(120px,max-content) minmax(0,1fr);
   gap:12px 22px; margin:0; padding:22px 24px; background:var(--card); border:1px solid var(--line); border-radius:14px; }
 dt { font-size:13px; color:var(--muted); }
@@ -196,6 +201,7 @@ noscript p { padding:16px; border:1px solid var(--line); border-radius:12px; }
   .stat { min-height:112px; padding:15px; }
   .stat b { font-size:18px; }
   th, td { padding:12px 14px; }
+  td.wrap { min-width:14rem; }
   dl { grid-template-columns:minmax(0,1fr); gap:5px; padding:20px; }
   dd:not(:last-child) { margin-bottom:13px; }
 }
@@ -211,6 +217,7 @@ noscript p { padding:16px; border:1px solid var(--line); border-radius:12px; }
   <header>
     <h1><a href="#/" translate="no"><img src="__LOGO__" alt="" width="42" height="42">REGAM Blockchain</a> <span id="net">Explorateur du réseau</span></h1>
     <nav class="header-actions" aria-label="Services REGAM">
+      <a href="#/repartition">Répartition</a>
       <a id="pools" href="/pools" hidden>Pools</a>
       <a href="/portefeuille">Portefeuille</a>
       <span id="pill" class="pill bad">connexion…</span>
@@ -498,12 +505,92 @@ async function addressView(addr) {
   v.appendChild(wrap);
 }
 
+// ----------------------------------------------------------- distribution page
+// Who received what in the genesis, what a schedule still freezes, what is left to
+// mine (GET /distribution). The figures are those of one block, named on the page:
+// the page does not follow the chain, the reader reloads it.
+function heightText(h) { return keep('#' + Number(h).toLocaleString('fr-FR')); }
+// When a height will be reached: the blocks left, at the block time of the chain.
+// An estimate, said as one: a chain that slows down reaches it later.
+function heightDate(h, d) {
+  if (h <= d.height) return 'déjà atteint';
+  const when = new Date(Date.now() + (h - d.height) * d.block_time_ms);
+  return 'vers ' + keep(when.toLocaleDateString('fr-FR', {month: 'long', year: 'numeric'}));
+}
+function vestingText(v, d) {
+  if (!v) return 'Aucun blocage';
+  const end = 'jusqu’au bloc ' + heightText(v.end) + ' (' + heightDate(v.end, d) + ')';
+  if (!v.cliff) return 'Libéré peu à peu depuis le premier bloc, ' + end;
+  return 'Tout est bloqué jusqu’au bloc ' + heightText(v.cliff) + ' (' + heightDate(v.cliff, d) +
+    '), puis libéré peu à peu ' + end;
+}
+async function distributionView() {
+  const v = $('view'); v.textContent = '';
+  v.appendChild(el('h2', 'Répartition des RGC'));
+  let d;
+  try { d = await getJSON('/distribution'); } catch (e) {
+    v.appendChild(el('div', 'Répartition indisponible : ' + e.message, 'msg')); return;
+  }
+  if (route !== 'repartition') return;
+  const live = x => x === null ? '—' : keep(amount(x, 2));
+  v.appendChild(el('p', 'Il n’existera jamais plus de ' + rgcText(d.max_supply, 0) + '. ' +
+    rgcText(d.genesis_total, 0) + ' ont été créés au premier bloc, la genèse, et répartis entre ' +
+    'les fonds ci-dessous. Les ' + rgcText(d.mining_reserve, 0) + ' restants ne peuvent être ' +
+    'créés que par le minage, bloc après bloc.', 'note'));
+  const grid = el('section', null, 'grid');
+  grid.style.marginTop = '18px';
+  for (const [id, label, value] of [['d-max', 'Maximum possible (RGC)', d.max_supply],
+      ['d-genesis', 'Créés à la genèse (RGC)', d.genesis_total],
+      ['d-locked', 'Encore bloqués par un calendrier (RGC)', d.locked],
+      ['d-reserve', 'Réservés au minage (RGC)', d.mining_reserve],
+      ['d-minted', 'Déjà minés (RGC)', d.minted], ['d-left', 'Reste à miner (RGC)', d.to_mine]]) {
+    const s = el('div', null, 'stat');
+    s.append(el('span', label, 'label'), el('b', keep(amount(value, 0))));
+    s.lastChild.id = id;
+    grid.appendChild(s);
+  }
+  v.appendChild(grid);
+  v.appendChild(el('p', 'Chiffres lus au bloc ' + heightText(d.height) + '. Rechargez la page pour les mettre à jour.', 'note'));
+
+  v.appendChild(el('h2', 'Fonds de la genèse'));
+  const [wrap, body] = table(['Fonds et déblocage', 'Adresse', 'À la genèse (RGC)', 'Solde actuel (RGC)',
+                              'Bloqué (RGC)', 'Disponible (RGC)']);
+  body.id = 'funds';
+  for (const f of d.funds) {
+    // The name the genesis gives the fund, and under it its unlocking schedule in blocks.
+    const row = el('tr'), name = el('td', null, 'wrap');
+    name.append(el('div', f.label ? f.label.charAt(0).toUpperCase() + f.label.slice(1) : 'Sans nom'),
+                el('div', vestingText(f.vesting, d), 'rule'));
+    row.appendChild(name);
+    td(row, addrLink(f.address));
+    td(row, keep(amount(f.genesis_amount, 2)));
+    td(row, live(f.balance)); td(row, live(f.locked)); td(row, live(f.spendable));
+    body.appendChild(row);
+  }
+  v.appendChild(wrap);
+  v.appendChild(el('p', '« Bloqué » : la chaîne refuse toute dépense de cette part, quelle que soit ' +
+    'la clé qui signe. Les dates sont une estimation, au rythme prévu des blocs. Le détail de ' +
+    'chaque fonds et ses transactions se lisent en ouvrant son adresse.', 'note'));
+
+  v.appendChild(el('h2', 'Premiers validateurs'));
+  const [vwrap, vbody] = table(['Adresse', 'Dépôt à la genèse (RGC)', 'Dépôt actuel (RGC)']);
+  vbody.id = 'genesis-validators';
+  for (const m of d.validators) {
+    const row = el('tr');
+    td(row, addrLink(m.address)); td(row, keep(amount(m.genesis_deposit, 2))); td(row, live(m.deposit));
+    vbody.appendChild(row);
+  }
+  v.appendChild(vwrap);
+  v.appendChild(el('p', 'Leurs dépôts font partie des RGC créés à la genèse.', 'note'));
+}
+
 // --------------------------------------------------------------------- routing
 function show() {
   route = location.hash.replace(/^#\\/?/, '');
   let m;
   if ((m = route.match(/^bloc\\/(\\d+)$/))) blockView(Number(m[1]));
   else if ((m = route.match(/^adresse\\/(RG[0-9a-fA-F]+)$/))) addressView(m[1]);
+  else if (route === 'repartition') distributionView();
   else { route = ''; homeView(); }
   window.scrollTo(0, 0);
 }

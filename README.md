@@ -340,6 +340,11 @@ client est l'adresse que Caddy a vue.
 `/status` et `/validators` indiquent les membres écartés du comité, `/account` jusqu'à
 quelle époque ; `/block` donne toutes les signatures que la chaîne a enregistrées pour le
 bloc, y compris celles arrivées juste après sa finalité.
+`GET /distribution` donne la répartition de la monnaie : chaque fonds de la genèse avec son
+nom, son adresse, son calendrier de déblocage, ce qu'il détient et ce qui y est encore bloqué,
+les dépôts des premiers validateurs, et ce qu'il reste à miner. L'explorateur l'affiche à la
+page `#/repartition`. Tout y est lu dans la genèse et dans l'état de la chaîne : rien n'est une
+règle, rien n'est écrit.
 
 ## Un validateur par serveur : la genèse à plusieurs (v0.9)
 

@@ -55,6 +55,7 @@ class NodeService:
             # coins sent to another shard would never arrive.
             raise ValueError("this version runs several shards in the local simulator only")
         self.home = home
+        self.genesis = genesis    # read by GET /distribution: its labels are nowhere else
         store = sign_path = ckpt_path = None
         node_key = noise.generate_key()   # used as is when the node has no home directory
         if home:
