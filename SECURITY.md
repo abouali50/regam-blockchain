@@ -205,16 +205,18 @@ la base.
    fonds (communauté, écosystème, équipe, réserve, 400 millions de REGAM) sur le serveur de
    Boston. Elles ont été recopiées sur papier (deux copies, vérifiées) puis effacées du serveur
    avec `shred`. Reste une archive sur un ordinateur, à effacer après une copie sur clé USB.
-2. **Un seul exploitant.** Depuis le 7 décembre, quatre validateurs de 10 voix chacun (Boston,
-   Paris, OVH, Royaume-Uni) : la chaîne avance si l'un d'eux tombe (27 voix sur 40). Tant
+2. **Un seul exploitant.** Depuis le 13 décembre, cinq validateurs de 10 voix chacun (Boston,
+   Paris, OVH, Royaume-Uni, Contabo) : la chaîne avance si l'un d'eux tombe (il faut 34 voix
+   sur 50). Tant
    qu'une seule personne tient tous les serveurs, la chaîne n'est pas décentralisée.
 3. **Clés des validateurs en clair sur disque** (lisibles par l'utilisateur `regam` seul).
    Quiconque prend le contrôle d'un serveur peut voter à sa place.
 4. **Découverte des pairs sans réputation.** Un attaquant qui annonce beaucoup d'adresses peut
    occuper les connexions sortantes d'un nouveau nœud ; les pairs écrits dans `config.json`
    restent toujours connectés, ce qui protège les validateurs.
-5. **Le proposeur du bloc suivant est connu un bloc à l'avance**, et le dernier proposeur
-   d'une époque peut influencer la graine du tirage du comité.
+5. **Le proposeur du bloc suivant est connu un bloc à l'avance**, et les proposeurs
+   des derniers blocs d'une époque gardent une influence limitée sur la graine du tirage du
+   comité (règle POLW2, white paper, chapitre 10).
 6. **Le portefeuille est une page web.** Elle vient du serveur de la passerelle : quelqu'un qui
    prendrait la main sur ce serveur pourrait changer la page. Les grosses sommes restent hors
    ligne (papier) ; une extension de navigateur ou une application signée réduira ce risque.

@@ -493,11 +493,10 @@ de l'ancienne règle.
 3. **Coût de vérification du puzzle.** Le white paper vise un puzzle de 256 Mo et 100 000
    identités. Or vérifier un ticket coûte autant qu'un essai du mineur : environ 0,8 seconde
    et 256 Mo avec ce réglage, soit quelques milliers de tickets par heure pour un nœud.
-   Le testnet utilise un puzzle plus léger (scrypt, 16 Mo, quelques secondes à résoudre) et
-   limite à 8 les tickets par bloc, soit 14 400 par époque au plus. Le puzzle définitif est
-   écrit (règle POLW2, [docs/MINAGE-V2.md](docs/MINAGE-V2.md)) : Equihash, environ une
-   seconde à résoudre et 23 microsecondes à vérifier, 64 tickets par bloc. Sur le mainnet, il
-   s'applique à partir du bloc 523 801 (décision du 15 décembre 2026).
+   Le réseau a donc commencé avec un puzzle plus léger (scrypt, 16 Mo, 8 tickets par bloc).
+   Depuis le bloc 523 801 du mainnet (18 décembre 2026), le puzzle est Equihash (règle POLW2,
+   [docs/MINAGE-V2.md](docs/MINAGE-V2.md)) : environ une seconde à résoudre, 23 microsecondes
+   à vérifier, 64 tickets par bloc, soit 115 200 par époque au plus.
 4. **Fonction du puzzle.** scrypt (bibliothèque standard de Python) au lieu d'Argon2id :
    même famille de fonctions à mémoire intensive, sans dépendance de plus. Equihash
    (règle POLW2) n'utilise que BLAKE2b, comme le reste de la chaîne. Sous la même règle, le
@@ -723,9 +722,8 @@ qu'un réseau réel atteindra.
   sur son serveur avec une clé créée sur place (genèse à plusieurs), et les nœuds se
   découvrent seuls. Tant que tous les serveurs appartiennent à la même personne, le réseau
   résiste aux pannes d'hébergeur, pas à son exploitant : la décentralisation viendra des
-  validateurs tenus par d'autres personnes. Le testnet actuel (deux serveurs, clés du second
-  serveur tirées d'un code partagé, `regam adopt`) reste compatible ; la genèse à plusieurs
-  est la voie prévue pour le mainnet.
+  validateurs tenus par d'autres personnes. Le mainnet est né de cette
+  genèse à plusieurs, le 5 décembre 2026 ; ses cinq validateurs sont tous tenus par le fondateur.
 - **Sécurité sans énergie.** Elle repose sur les dépôts bloqués, donc sur la valeur réelle du
   REGAM. Sur un testnet sans valeur, n'importe qui disposant de REGAM d'essai peut entrer au comité.
 - Un membre écarté pour silence revient de lui-même à la fin de son exclusion, s'il mine de
@@ -779,7 +777,7 @@ qu'un réseau réel atteindra.
 
 1. Validateurs sur quatre serveurs et plus, tenus par des personnes différentes. Fait en
    v0.9 : clés créées sur chaque serveur, découverte des pairs, limitation de débit.
-   Reste : lancer le réseau sur les serveurs loués, puis l'ouvrir à d'autres exploitants
+   Le mainnet tourne sur cinq serveurs. Reste : l'ouvrir à d'autres exploitants
 2. Shards sur le réseau réel : chaîne de coordination, répartition aléatoire des validateurs,
    transport des reçus
 3. Groupes de minage

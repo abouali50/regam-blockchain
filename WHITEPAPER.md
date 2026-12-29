@@ -63,7 +63,7 @@ Le réseau compte quatre types de participants.
 
 ### Shards (préparés, pas encore activés)
 
-Le testnet tourne avec un seul shard ; le code est prêt pour plusieurs. Un shard est une chaîne à part entière, avec son comité ; plusieurs shards qui partagent la même monnaie traitent leurs transactions en même temps.
+Le mainnet et le testnet tournent avec un seul shard ; le code est prêt pour plusieurs. Un shard est une chaîne à part entière, avec son comité ; plusieurs shards qui partagent la même monnaie traitent leurs transactions en même temps.
 
 - Le shard d'un compte est décidé par son adresse.
 - Chaque bloc et chaque vote portent le numéro de leur shard.
@@ -100,7 +100,7 @@ Sans tirage, ces seuils ne dépendent d'aucun hasard : un attaquant qui détient
 ### Le minage léger (Proof of Light Work, PoLW)
 
 1. **Dépôt** : bloquer au moins 1 000 RGC (paramètre à ajuster), rendus 21 jours après la sortie.
-2. **Travail** : résoudre un puzzle à difficulté fixe. Version définitive proposée le 13 décembre 2026 (règle POLW2) : **Equihash** (n = 96, k = 5), environ une seconde et quelques dizaines de Mo sur un PC ordinaire, un peu plus sur un téléphone, et **quelques microsecondes** à vérifier.
+2. **Travail** : résoudre un puzzle à difficulté fixe. Version définitive, en service sur le mainnet depuis le bloc 523 801, le 18 décembre 2026 (règle POLW2) : **Equihash** (n = 96, k = 5), environ une seconde et quelques dizaines de Mo sur un PC ordinaire, un peu plus sur un téléphone, et **quelques microsecondes** à vérifier.
 3. **Ticket** : un seul ticket par identité et par époque. Plus de matériel ne donne pas plus de tickets, donc pas de course aux ASIC.
 4. **Récompense** : le pool de l'époque est partagé selon le dépôt. Chaque ticket valide compte une part par tranche de 1 000 RGC encore bloquée chez son auteur quand l'époque est payée : plusieurs identités ne rapportent rien de plus qu'une seule avec le même dépôt (règle `DEPOSIT_SHARES`, `docs/PARTS-SELON-DEPOT.md`). Sur le mainnet, à partir du bloc 682 201 (décision du 16 décembre 2026) ; avant ce bloc, chaque ticket avait une part égale. Les validateurs, qui minent aussi avec leur dépôt de validateur, en reçoivent une part plus grande : avec les dépôts de décembre 2026, environ 86 % du pool des mineurs (chiffres et exemple dans `docs/PARTS-SELON-DEPOT.md`).
 
@@ -159,6 +159,7 @@ REGAM utilise un modèle à comptes : chaque adresse a un solde et un compteur. 
 | proposer | validateur qui a proposé le bloc |
 | commit | signatures de plus de 2/3 des voix du comité |
 | ticket\_root | racine des tickets de minage de l'époque |
+| rsvm\_root | racine des reçus de contrats, à partir du bloc 1 247 401 du mainnet (chapitre 19) |
 
 Le champ nonce de Bitcoin disparaît : il servait à la course de calcul.
 
@@ -242,7 +243,7 @@ Chaque phase a un critère de sortie : on ne passe à la suivante que s'il est r
 | 5 | Genesis et mainnet | validateurs externes indépendants en place |
 | 6 | Shards (chapitre 16) : chaîne de coordination, puis deux shards ou plus | conception simulée et auditée, au moins 201 voix par shard, vote de gouvernance |
 
-Les phases 0 à 5 sont inchangées. La phase 6 place les shards après le mainnet, qui démarre avec un seul shard ; le simulateur et les essais sur testnet peuvent avancer pendant les phases 2 à 4.
+**État au 29 décembre 2026.** Le mainnet a été lancé le 5 décembre 2026, avant que les critères des phases 4 et 5 soient remplis : pas encore de testnet public de longue durée, d'audit externe ni de validateur indépendant. Il tourne donc en phase privée, avec cinq validateurs tous tenus par le fondateur ; l'ouverture publique est prévue avec la RSVM, vers le 5 janvier 2027. Hidden Mode (phase 3) n'est pas encore dans la chaîne. La phase 6 place les shards après le mainnet, qui démarre avec un seul shard ; le simulateur et les essais sur testnet peuvent avancer pendant les phases 2 à 4.
 
 Deux capacités ont été ajoutées en décembre 2026 par des règles à hauteur d'activation, sans bifurcation : les jetons natifs (chapitre 18, mainnet au bloc 300 601) et la machine à contrats RSVM (chapitre 19, mainnet au bloc 1 247 401, vers le 5 janvier 2027). La RSVM suit sa propre feuille de route : v0 Python de référence (faite), v0.1 (racine des reçus dans l'en-tête, faite), v0.2 (langage simple compilé vers la machine, faite), puis v1 en Rust, essayée sur le réseau de test. La hauteur sur le mainnet a été décidée le 19 décembre 2026, avant la longue période de testnet public prévue au départ (chapitre 19).
 
@@ -252,8 +253,8 @@ Ces points sont les plus importants du document : ils disent ce que ce brouillon
 
 - **Sécurité sans énergie.** La sécurité de Bitcoin vient de l'énergie dépensée. Celle de REGAM viendrait du capital bloqué et du comité. C'est un autre modèle de confiance, pas une version gratuite du même : il doit être simulé et audité.
 - **Résistance aux fausses identités.** Le puzzle léger seul ne l'assure pas. Elle repose sur le dépôt minimum, dont le montant se règle par simulation.
-- **Décentralisation au départ.** Au début, il y aura peu de validateurs et ils seront connus. Le réseau ne devient décentralisé que quand des tiers font tourner leurs propres nœuds.
-- **Vitesse réelle.** Un bloc de 2 secondes dépend de la latence entre validateurs répartis sur plusieurs continents. Le débit annoncé est un objectif, pas une mesure.
+- **Décentralisation au départ.** Au début, il y aura peu de validateurs et ils seront connus. Le réseau ne devient décentralisé que quand des tiers font tourner leurs propres nœuds. Au 29 décembre 2026, les cinq validateurs du mainnet, chez trois hébergeurs, sont tous tenus par le fondateur.
+- **Vitesse réelle.** Un bloc de 2 secondes dépend de la latence entre validateurs répartis sur plusieurs continents. Sur le mainnet, en décembre 2026, un bloc arrive toutes les 2,1 secondes environ, avec cinq validateurs et peu de transactions. Le débit annoncé reste un objectif, pas une mesure.
 - **Aucune garantie de zéro faille.** On réduit le risque par audit, tests et bug bounty, sans pouvoir l'annuler.
 - **Cadre juridique.** Créer, distribuer ou vendre un token peut être réglementé selon les pays. Un réseau décentralisé n'exonère pas ses fondateurs (chapitre 12). Un avocat spécialisé doit valider ce point avant toute vente publique ou cotation.
 - **Nom du ticker.** Vérifié le 13 novembre 2026 : « RGC », le symbole de la v0.2, est déjà utilisé par d'autres projets, dont Ringcold et RGCoin (sources en fin de chapitre 11). Le 1er décembre 2026, le symbole était devenu « REGAM ». Décision du 11 décembre 2026, prise en connaissance de ces homonymes : la monnaie suit le modèle de Bitcoin (nom Bitcoin, unité « un bitcoin », symbole BTC). Le nom est **REGAM Coin**, chaque pièce minée s'appelle **un REGAM**, et le symbole des montants est **RGC** (R et G de REGAM, C de Coin). Un symbole de trois lettres n'est jamais unique ; ce qui identifie la monnaie, c'est le nom de la chaîne, REGAM, et son identifiant de réseau (7342). Le dépôt de la marque reste à voir avec un avocat avant tout lancement public.
@@ -320,7 +321,7 @@ Le REGAM Coin n'est émis ni garanti par une autorité, mais chaque personne qui
 ### Engagements de l'équipe fondatrice
 
 - L'équipe fondatrice déclare ses revenus, y compris ceux perçus en REGAM, et paie ses impôts dans son pays de résidence (pour le fondateur : le Maroc), selon les règles en vigueur à ce moment-là.
-- Elle suit l'évolution des lois sur les crypto-actifs dans son pays. Au Maroc, la détention et l'échange de crypto-monnaies sont interdits depuis 2017 et un projet de loi (n° 42.25) est en cours d'examen : il n'est pas encore en vigueur.
+- Elle suit l'évolution des lois sur les crypto-actifs dans son pays. Au Maroc, la détention et l'échange de crypto-monnaies sont interdits depuis 2017 et un projet de loi (n° 42.25) est en préparation : au 29 décembre 2026, il n'est ni adopté ni en vigueur.
 - Aucune vente de REGAM, aucune levée de fonds et aucune demande de cotation n'a lieu avant un avis écrit d'un avocat compétent.
 - Les prestataires qui touchent au REGAM Coin (plateformes d'échange, ponts vers d'autres chaînes) sont choisis parmi ceux qui sont agréés dans leur pays.
 - La légitimité du REGAM Coin ne vient pas d'une certification par un État, qui n'existe pas pour une monnaie : elle vient d'agréments obtenus par les prestataires, d'audits de sécurité indépendants et d'une gouvernance transparente.
@@ -340,7 +341,7 @@ Peu de règles sont gravées pour toujours ; le reste se modifie par un vote ave
 
 ### Les trois phases du pouvoir
 
-1. **Phase fondatrice** (testnet, jusqu'au lancement) : l'équipe peut tout modifier, et chaque changement est documenté publiquement.
+1. **Phase fondatrice** (testnet, jusqu'au lancement) : l'équipe peut tout modifier, et chaque changement est documenté publiquement. Au 29 décembre 2026, le projet en est encore là : le vote de gouvernance décrit dans ce chapitre n'est pas dans le code.
 2. **Transition** (au plus 24 mois après le genesis) : une multisignature 3 sur 5, avec des membres connus dont des indépendants, peut seulement proposer ; c'est le vote qui valide.
 3. **DAO** : les clés spéciales de l'équipe sont supprimées par le code à la date prévue.
 
@@ -408,7 +409,7 @@ Le chapitre 4 prévoit un puzzle à mémoire intensive de 256 Mo, et son estimat
 
 Un cœur de processeur vérifie donc environ 4 500 tickets par heure. Pour 100 000 tickets par époque d'une heure, chaque validateur devrait y consacrer environ 22 cœurs en permanence.
 
-Le testnet utilise pour l'instant un puzzle plus léger : scrypt (même famille qu'Argon2id) avec 16 Mo, 2 à 6 secondes pour le résoudre, environ 45 millisecondes pour le vérifier. Il accepte 8 tickets par bloc au plus, soit 14 400 par époque.
+Le testnet utilisait alors un puzzle plus léger : scrypt (même famille qu'Argon2id) avec 16 Mo, 2 à 6 secondes pour le résoudre, environ 45 millisecondes pour le vérifier. Il acceptait 8 tickets par bloc au plus, soit 14 400 par époque.
 
 Reporté en v0.3 aux chapitres 4 et 10. À décider : remplacer le puzzle par une preuve coûteuse à produire mais rapide à vérifier, ou garder un plafond de tickets par époque. Le chiffre de 100 000 identités du chapitre 4 dépend de ce choix. Décision du 1er décembre 2026 : on suit la feuille de route, et ce choix se fait avant le testnet public (phase 4). Proposition du 13 décembre 2026 : Equihash, une preuve rapide à vérifier (règle POLW2, chapitres 4 et 10).
 
@@ -501,11 +502,11 @@ Reporté aux chapitres 4 et 10.
 
 ### 9. Le proposeur peut influencer la graine du tirage
 
-Le tirage du comité utilise comme graine le hash du dernier bloc de l'époque précédente. Le validateur qui propose ce bloc en choisit le contenu : il peut essayer plusieurs versions et garder celle dont le tirage l'avantage.
+Le tirage du comité utilisait comme graine le hash du dernier bloc de l'époque précédente. Le validateur qui propose ce bloc en choisit le contenu : il peut essayer plusieurs versions et garder celle dont le tirage l'avantage.
 
-Aujourd'hui cela ne change rien, puisque tous les candidats siègent. Mais avant d'activer le tirage du comité ou la répartition entre shards, la graine doit venir d'une valeur que personne ne peut choisir, par exemple une fonction aléatoire vérifiable (VRF).
+À cette date, cela ne changeait rien, puisque tous les candidats siègent. Mais avant d'activer le tirage du comité ou la répartition entre shards, la graine devait venir d'une valeur que personne ne peut choisir, par exemple une fonction aléatoire vérifiable (VRF).
 
-Reporté aux chapitres 4 et 10. Proposition du 13 décembre 2026 : une graine faite des valeurs révélées par les tickets (oignons de hachage, règle POLW2), sans hash de bloc (chapitre 10).
+Reporté aux chapitres 4 et 10. Proposition du 13 décembre 2026 : une graine faite des valeurs révélées par les tickets (oignons de hachage, règle POLW2), sans hash de bloc (chapitre 10) ; en service sur le mainnet depuis le bloc 523 801.
 
 ## 16. Shards : conception proposée
 
