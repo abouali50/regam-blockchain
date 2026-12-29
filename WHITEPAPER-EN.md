@@ -1,6 +1,6 @@
 # REGAM — White Paper v0.5
 
-Draft of 12 December 2026 · REGAM Blockchain project · English edition of `WHITEPAPER.md` (the French text is the reference)
+Draft of 12 December 2026, updated on 29 December 2026 · REGAM Blockchain project · English edition of `WHITEPAPER.md` (the French text is the reference)
 
 Author: Aziz Mernissi
 
@@ -23,7 +23,7 @@ REGAM aims at a chain that is fast, low on energy and cheap, and that depends on
 | Encryption between nodes | hybrid X25519 + ML-KEM-768 (NIST FIPS 203) |
 | Model | Accounts (not UTXO) |
 | Tokens and unique pieces | native, with no contract: 0.1 RGC destroyed at creation (chapter 18) |
-| Smart contracts | REGAM Smart Virtual Machine (RSVM), post-quantum; testnet only, no height on the mainnet (chapter 19) |
+| Smart contracts | REGAM Smart Virtual Machine (RSVM), post-quantum; on the mainnet from block 1,247,401, around 5 January 2027 (chapter 19) |
 | Privacy | Hidden Mode (chapter 8), added without changing the blocks |
 
 ## 2. Why REGAM: what changes compared with Bitcoin
@@ -244,7 +244,7 @@ Each phase has an exit criterion: we only move to the next one when it is met. T
 
 Phases 0 to 5 are unchanged. Phase 6 places the shards after the mainnet, which starts with a single shard; the simulator and the testnet trials can advance during phases 2 to 4.
 
-Two capabilities were added in December 2026 by rules with an activation height, without a fork: native tokens (chapter 18, mainnet at block 300,601) and the RSVM contract machine (chapter 19, private testnet only). The RSVM follows its own roadmap: v0 Python reference (done), v0.1 (root of the receipts in the header), v0.2 (simple language compiled to the machine), public testnet for several months, then v1 in Rust; a height on the mainnet is only considered at the end of that road.
+Two capabilities were added in December 2026 by rules with an activation height, without a fork: native tokens (chapter 18, mainnet at block 300,601) and the RSVM contract machine (chapter 19, mainnet at block 1,247,401, around 5 January 2027). The RSVM follows its own roadmap: v0 Python reference (done), v0.1 (root of the receipts in the header, done), v0.2 (simple language compiled to the machine, done), then v1 in Rust, tried on the test network. The height on the mainnet was decided on 19 December 2026, before the long public testnet period planned at first (chapter 19).
 
 ## 10. Limits and open questions
 
@@ -260,10 +260,10 @@ These points are the most important in the document: they say what this draft do
 - **Cost of verifying tickets.** With a memory-hard puzzle, verifying a ticket costs as much as one attempt by the miner (chapter 4). Decision of 1 December 2026: the final puzzle is chosen before the public testnet (phase 4). Proposal of 13 December 2026, written in the code (rule POLW2): **Equihash**, a proof that is costly to produce and almost free to verify (about one second against 23 microseconds), and 64 tickets per block. Decision of 15 December 2026: on the mainnet the rule applies from **block 523,801** (first block of epoch 291), after the switch was rehearsed on a test network (`docs/MINAGE-V2.md`). The miners (program from version 0.9.2, web wallet, validators) produce both forms of ticket; a miner downloaded before that version stops at this block and must be replaced.
 - **Committee size.** Decided on 1 December 2026: one vote per share of deposit, all candidates sit up to 201, then 201 votes are drawn at random (chapter 4). The figure of 201 remains to be confirmed by speed measurement on the testnet; 301 would be safer if the network supports it (chapter 11).
 - **Silent seats.** A committee member that does not vote had no penalty until version 0.7 of the code. Decision of 1 December 2026: exclusion without a fine. A member that misses 300 blocks in a row (ten minutes) leaves the committee at once and does not come back for one day (24 epochs), doubled at each repeat, up to 30 days; its deposit is not touched. The code has applied the rule since version 0.8 (chapter 4). The threshold of 300 blocks and the duration of one day remain to be confirmed on the testnet.
-- **Blocked committee.** If 1/3 of the votes stop voting, the chain stops and does not restart alone (chapter 4). The recovery procedure is to be written before the mainnet: wait for the members to return, or restart with a committee without them, by decision of the node operators.
+- **Blocked committee.** If 1/3 of the votes stop voting, the chain stops and does not restart alone (chapter 4). Procedure written on 13 December 2026 (`docs/RELANCE.md`): first try to bring the members back; if they are lost for good, the operators publish a version that sets them aside, with no fine and their deposit intact, from the blocked block, and the remaining members restart the chain. There is no automatic restart: it could split the chain in two.
 - **Seed of the draw.** Before the rule POLW2 it comes from the hash of the last block of the epoch, which its proposer can influence. Post-quantum verifiable random functions (VRF) are not mature yet; the proposal of 13 December 2026 (rule POLW2) uses only hash functions, like Ethereum's RANDAO: each miner commits once to the end of a hash chain (an "onion"), then its ticket of each epoch reveals the next value. Each value is fixed in advance: the miner can only show it or keep it back. The values of the epoch are combined in any order, and no block hash goes into the seed: a proposer can no longer steer it by changing its block. A limited influence remains: a miner can withhold its value (it then loses its share of the epoch's pool), and the proposers of the last blocks of an epoch can leave out a ticket that arrives at the very end; with k such choices an attacker picks the best of 2^k draws, nothing more. On the mainnet it applies from the same block as the puzzle (523,801).
 - **Shards.** Chapter 16 proposes their design. It remains to be simulated, tested on the testnet and audited before anything is built.
-- **Smart contracts.** The RSVM (chapter 19) is not active on the mainnet and will only be after the conditions listed in that chapter. A contract is code that nobody can correct once deployed: the machine that executes it must be proven stable before real value is put into it.
+- **Smart contracts.** The RSVM (chapter 19) activates on the mainnet at block 1,247,401, around 5 January 2027. Not all the conditions set at first are met: chapter 19 says which ones. A contract is code that nobody can correct once deployed: it is better to start with small values.
 
 ## 11. Correspondence with Nakamoto's paper
 
@@ -399,7 +399,7 @@ Writing and running the testnet (versions 0.5 and 0.6 of the code), then rereadi
 | 5. A block is final with more than 2/3 of the votes, not "from 2/3" | 2, 4, 5, 7, 11, 13 and 14 | Nothing |
 | 6. Two final blocks are possible with a little more than 1/3 of the votes | 4, 7 and 11 | Nothing: double voting already costs the deposit |
 | 7. One seat per identity made a seat too cheap | 4, 7, 10, 11 and 14 | Confirm the size of 201 by measurement on the testnet |
-| 8. A blocked committee does not restart alone | 4 and 10 | The recovery procedure, before the mainnet |
+| 8. A blocked committee does not restart alone | 4 and 10 | Nothing: procedure written on 13 December 2026 (`docs/RELANCE.md`) |
 | 9. The proposer can influence the seed of the draw | 4 and 10 | Decided on 15 December 2026: hash-onion seed (rule POLW2), on the mainnet from block 523,801 |
 
 ### 1. Verifying a ticket costs as much as solving it
@@ -495,7 +495,7 @@ The code has applied the new rule since version 0.7. This version changes the fo
 
 Version 0.2 spoke of the blocking "of one epoch (1 hour)". But an epoch is counted in blocks: 1,800 blocks. If 1/3 of the votes stop voting, no block is finalised any more, the epoch does not end and the committee is never replaced. The chain stays stopped until these votes return. A local trial of the testnet stopped in this way (point 2).
 
-Changing the committee without a final block would risk splitting the chain. Recovery therefore goes through the return of the members, or through a restart decided by the node operators; this procedure remains to be written. The exclusion of silent members (point 2) changes nothing here: it counts absences in blocks, so it only acts while the chain is moving. It is one more reason not to draw the committee at random as long as all validators can sit.
+Changing the committee without a final block would risk splitting the chain. Recovery therefore goes through the return of the members, or through a restart decided by the node operators; this procedure has been written since 13 December 2026 (`docs/RELANCE.md`). The exclusion of silent members (point 2) changes nothing here: it counts absences in blocks, so it only acts while the chain is moving. It is one more reason not to draw the committee at random as long as all validators can sit.
 
 Carried to chapters 4 and 10.
 
@@ -616,7 +616,7 @@ Decision of 9 December 2026, rules confirmed on the 10th: REGAM carries **tokens
 
 Token balances and owners of pieces live in the state of the chain, under the same Merkle root as the accounts: a validator that cheated on a token would change the state root and would be rejected as for a false balance in RGC.
 
-**Activation.** Rule `TOKENS` of the code (0.9.1), with an activation height: on the mainnet, **block 300,601** (first block of epoch 167); on a new network, from the first block. Before this block, these transactions are refused; after it, they are valid, without a fork or a new genesis. The four validators and the public gateway have run this version since 11 December.
+**Activation.** Rule `TOKENS` of the code (0.9.1), with an activation height: on the mainnet, **block 300,601** (first block of epoch 167); on a new network, from the first block. Before this block, these transactions are refused; after it, they are valid, without a fork or a new genesis. The four validators of that time and the public gateway moved to this version on 11 December; the mainnet has had five validators since 13 December.
 
 Details in `docs/JETONS.md`.
 
@@ -642,22 +642,22 @@ REGAM's fixed fees do not change. A contract adds the gas it consumes, at **1 na
 
 The price schedule is **numbered** (schedule no. 1). A network that has recorded contracts can no longer change a price in place, its history would stop replaying; any change will be a new number, under a rule with an activation height. Schedule no. 1 was set on 12 December 2026 after measurement: the cheap instructions cost eight times their EVM price, because the EVM assumes an interpreter fifty to a hundred times faster than Python. The Rust version will be able to lower this factor, by a rule.
 
-### What is done (12 December 2026)
+### What is done (29 December 2026)
 
 - The machine, the journaled host (a call that fails leaves no trace), contracts as transactions, an assembler, the API and the command line: version 0 in Python, the reference implementation.
 - Two independent reviews by a second AI model, ten findings each, all verified in the code and corrected; frozen reference vectors (programs → outputs, gas, receipts, state root) that will serve as the oracle for the Rust version.
-- A private testnet of four validators on one server, contracts active, where the example counter and vault run; a load measurement: a block full of contracts executes in 199 to 331 ms depending on the node, the four nodes producing the same root of receipts.
+- A private testnet of four validators on one server, contracts active, where the example counter and vault run; a load measurement (12 December 2026): a block full of contracts executes in 199 to 331 ms depending on the node, the four nodes producing the same root of receipts. Since 13 December: the root of the receipts in the block header (v0.1), REGAM Script (v0.2) and native tokens joined to a call (rule `CALL_TOKENS`).
 
-### What is not done, and the conditions for a height on the mainnet
+### The height on the mainnet, and what is not done
 
-The RSVM has **no activation height on the mainnet** (rule `CONTRACTS`: never, as long as none is set). Contracts are refused there, as tokens were before block 300,601. A height will only be proposed once these conditions are met, in this order:
+Decision of Aziz Mernissi of 19 December 2026: on the mainnet, the RSVM activates at **block 1,247,401** (first block of epoch 693, around 5 January 2027), with the rules `CONTRACTS`, `CONTRACT_RECEIPTS` and `CALL_TOKENS` (version 0.9.3.2, `docs/CONTRATS-MAINNET.md`). Before this block, contracts are refused there. Unique pieces in contracts (rule `CONTRACT_NFTS`) have no height on the mainnet. This document set five conditions before a height; here is where each one stands:
 
-1. **v0.1**: the root of the receipts written in the block header (today computed by every node and comparable through the API, but outside the header), by a rule with a height;
-2. **v0.2**: a simple language (REGAM Script) compiled to the machine, with type checking, so that others than the team write contracts otherwise than in assembler;
-3. **public testnet** for several months, with real contracts (tokens under escrow, multi-signature, votes), the corrected measurement criteria, and a flaw-hunting campaign;
-4. **replay of the real history of the mainnet** on the candidate version, identical root at every block;
-5. **full review of the code** of the machine, line by line, and a written decision of the author, with the height, published in advance.
+1. **v0.1**, the root of the receipts written in the block header: **done** (13 December 2026);
+2. **v0.2**, a simple language (REGAM Script) compiled to the machine, with type checking: **done** (13 December 2026);
+3. **public testnet** for several months, with a flaw-hunting campaign: **not met**. Contracts have run since 12 December 2026 on a test network operated by the team, that is a few weeks;
+4. **replay of the real history of the mainnet** on the candidate version: **done** on 19 December 2026 on a copy of the mainnet;
+5. **full review of the code** of the machine and a written decision of the author, with the height, published in advance: **partly met**. The decision is published and version 0.9.3.2 was reviewed by a second AI model, but no external audit has taken place.
 
-A contract cannot be corrected once deployed, and a machine that diverges from one node to another breaks consensus: caution here is not slowness, it is the condition for the first contracts of REGAM not to be the last.
+A contract cannot be corrected once deployed, and a machine that diverges from one node to another breaks consensus. As long as conditions 3 and 5 are not met, a contract on the mainnet is to be considered experimental: put into it only what you accept to lose.
 
 Full specification in `docs/RSVM.md`.

@@ -4,7 +4,7 @@
 
 Blockchain indépendante de couche 1, écrite de zéro en Python, avec sa monnaie le
 **REGAM Coin** : une pièce s'appelle un REGAM, les montants s'écrivent en **RGC**. Version 0.9.5, **post-quantique** — le code applique les
-règles du [white paper v0.4](WHITEPAPER.md) :
+règles du [white paper v0.5](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
 tourner plusieurs ensemble. Voir « Écarts avec le white paper » et « Limites » pour ce qui
@@ -460,9 +460,9 @@ bannis, pour qu'une erreur ne coupe pas un validateur de ses pairs. Les bannisse
 gardés en mémoire : redémarrer le nœud les efface. `GET /peers` donne les
 pairs connectés, le nombre d'adresses connues et d'adresses bannies.
 
-## Écarts avec le white paper v0.4
+## Écarts avec le white paper v0.5
 
-Le code suit le [white paper v0.4](WHITEPAPER.md), sauf sur les points ci-dessous. La v0.3
+Le code suit le [white paper v0.5](WHITEPAPER.md), sauf sur les points ci-dessous. La v0.3
 a repris dans son texte ce que le testnet avait montré : seuls les candidats qui font tourner
 un nœud entrent au comité, et un bloc est final avec plus de 2/3 des voix. Son chapitre 15
 garde la trace de ces constats, et `simulations/committee_sim.py --v02` redonne les chiffres

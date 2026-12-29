@@ -9,7 +9,8 @@ lit la date sur la chaîne avant d'acheter : il sait que le créateur ne peut pa
 la liquidité avant.
 
 Ce contrat vit sur un réseau qui a les contrats **et la règle `CALL_TOKENS`** (un testnet).
-**Il n'est pas sur le mainnet** : ces règles n'y ont pas de hauteur (`docs/RSVM.md`).
+**Il n'est pas sur le mainnet** : ces règles n'y sont actives qu'à partir du bloc 1 247 401,
+vers le 5 janvier 2027 (`docs/CONTRATS-MAINNET.md`).
 
 ## Le déroulement
 
@@ -371,7 +372,7 @@ RGC. Elles passent du vendeur au contrat dans la transaction de l'appel et revie
 échoue. `sell` est donc **une seule transaction**, sans fenêtre pour un voleur.
 
 Les trois prix en gas de cette règle ont été décidés par Aziz Mernissi le 13 décembre 2026.
-La règle reste à relire, et elle est absente du mainnet.
+La règle reste à relire, et elle s'applique sur le mainnet à partir du bloc 1 247 401.
 
 ## Limites de cette étape
 
