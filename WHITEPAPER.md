@@ -1,6 +1,6 @@
 # REGAM — White Paper v0.5
 
-Brouillon du 12 décembre 2026 · Projet REGAM Blockchain
+Brouillon du 12 décembre 2026, mis à jour le 29 décembre 2026 · Projet REGAM Blockchain
 
 Auteur : Aziz Mernissi
 
@@ -23,7 +23,7 @@ REGAM vise une chaîne rapide, peu énergivore et peu chère, qui ne dépend d'a
 | Chiffrement entre nœuds | hybride X25519 + ML-KEM-768 (NIST FIPS 203) |
 | Modèle | Comptes (et non UTXO) |
 | Jetons et pièces uniques | natifs, sans contrat : 0,1 RGC détruits à la création (chapitre 18) |
-| Contrats intelligents | REGAM Smart Virtual Machine (RSVM), post-quantique ; testnet seulement, pas de hauteur sur le mainnet (chapitre 19) |
+| Contrats intelligents | REGAM Smart Virtual Machine (RSVM), post-quantique ; sur le mainnet à partir du bloc 1 247 401, vers le 5 janvier 2027 (chapitre 19) |
 | Confidentialité | Hidden Mode (chapitre 8), ajouté sans changer les blocs |
 
 ## 2. Pourquoi REGAM : ce qui change par rapport à Bitcoin
@@ -244,7 +244,7 @@ Chaque phase a un critère de sortie : on ne passe à la suivante que s'il est r
 
 Les phases 0 à 5 sont inchangées. La phase 6 place les shards après le mainnet, qui démarre avec un seul shard ; le simulateur et les essais sur testnet peuvent avancer pendant les phases 2 à 4.
 
-Deux capacités ont été ajoutées en décembre 2026 par des règles à hauteur d'activation, sans bifurcation : les jetons natifs (chapitre 18, mainnet au bloc 300 601) et la machine à contrats RSVM (chapitre 19, testnet privé seulement). La RSVM suit sa propre feuille de route : v0 Python de référence (faite), v0.1 (racine des reçus dans l'en-tête), v0.2 (langage simple compilé vers la machine), testnet public de plusieurs mois, puis v1 en Rust ; une hauteur sur le mainnet n'est envisagée qu'au bout de ce chemin.
+Deux capacités ont été ajoutées en décembre 2026 par des règles à hauteur d'activation, sans bifurcation : les jetons natifs (chapitre 18, mainnet au bloc 300 601) et la machine à contrats RSVM (chapitre 19, mainnet au bloc 1 247 401, vers le 5 janvier 2027). La RSVM suit sa propre feuille de route : v0 Python de référence (faite), v0.1 (racine des reçus dans l'en-tête, faite), v0.2 (langage simple compilé vers la machine, faite), puis v1 en Rust, essayée sur le réseau de test. La hauteur sur le mainnet a été décidée le 19 décembre 2026, avant la longue période de testnet public prévue au départ (chapitre 19).
 
 ## 10. Limites et questions ouvertes
 
@@ -263,7 +263,7 @@ Ces points sont les plus importants du document : ils disent ce que ce brouillon
 - **Comité bloqué.** Si 1/3 des voix cessent de voter, la chaîne s'arrête et ne repart pas seule (chapitre 4). Procédure écrite le 13 décembre 2026 (`docs/RELANCE.md`) : on essaie d'abord de faire revenir les membres ; si leur perte est définitive, les opérateurs publient une version qui les met à l'écart, sans amende et dépôt intact, à partir du bloc bloqué, et les membres restants relancent la chaîne. Aucune relance automatique : elle pourrait diviser la chaîne en deux.
 - **Graine du tirage.** Avant la règle POLW2, elle vient du hash du dernier bloc de l'époque, que son proposeur peut influencer. Les fonctions aléatoires vérifiables (VRF) post-quantiques ne sont pas encore mûres ; la proposition du 13 décembre 2026 (règle POLW2) n'utilise que des fonctions de hachage, comme le RANDAO d'Ethereum : chaque mineur s'engage une fois sur la fin d'une chaîne de hachages (un « oignon »), puis son ticket de chaque époque en révèle la valeur suivante. Chaque valeur est fixée d'avance : le mineur peut seulement la montrer ou la garder. Les valeurs de l'époque sont combinées dans un ordre indifférent, et aucun hash de bloc n'entre dans la graine : un proposeur ne peut plus l'orienter en changeant son bloc. Reste une influence limitée : un mineur peut taire sa valeur (il perd alors sa part du pool de l'époque), et les proposeurs des derniers blocs d'une époque peuvent laisser de côté un ticket arrivé à la toute fin ; avec k telles possibilités, un attaquant choisit le meilleur de 2^k tirages, rien de plus. Sur le mainnet, elle s'applique à partir du même bloc que le puzzle (523 801).
 - **Shards.** Le chapitre 16 propose leur conception. Elle reste à simuler, à tester sur testnet et à faire auditer avant toute construction.
-- **Contrats intelligents.** La RSVM (chapitre 19) n'est pas active sur le mainnet et ne le sera qu'après les conditions listées dans ce chapitre. Un contrat est du code que personne ne peut corriger une fois déployé : la machine qui l'exécute doit être prouvée stable avant d'y mettre de vraies valeurs.
+- **Contrats intelligents.** La RSVM (chapitre 19) s'active sur le mainnet au bloc 1 247 401, vers le 5 janvier 2027. Toutes les conditions fixées au départ ne sont pas remplies : le chapitre 19 dit lesquelles. Un contrat est du code que personne ne peut corriger une fois déployé : mieux vaut commencer avec de petites valeurs.
 
 ## 11. Correspondance avec le papier de Nakamoto
 
@@ -399,7 +399,7 @@ Le travail de calcul est presque gratuit pour un attaquant : la sécurité contr
 | 5. Un bloc est final avec plus de 2/3 des votes, pas « dès 2/3 » | 2, 4, 5, 7, 11, 13 et 14 | Rien |
 | 6. Deux blocs finals sont possibles avec un peu plus de 1/3 des voix | 4, 7 et 11 | Rien : le double vote coûte déjà le dépôt |
 | 7. Un siège par identité rendait un siège trop bon marché | 4, 7, 10, 11 et 14 | Confirmer la taille de 201 par mesure sur le testnet |
-| 8. Un comité bloqué ne repart pas tout seul | 4 et 10 | La procédure de reprise, avant le mainnet |
+| 8. Un comité bloqué ne repart pas tout seul | 4 et 10 | Rien : procédure écrite le 13 décembre 2026 (`docs/RELANCE.md`) |
 | 9. Le proposeur peut influencer la graine du tirage | 4 et 10 | Décidé le 15 décembre 2026 : graine à oignon de hachage (règle POLW2), sur le mainnet à partir du bloc 523 801 |
 
 ### 1. Vérifier un ticket coûte autant que le résoudre
@@ -495,7 +495,7 @@ Le code applique la nouvelle règle depuis la version 0.7. Cette version change 
 
 La v0.2 parlait du blocage « d'une époque (1 heure) ». Or une époque se compte en blocs : 1 800 blocs. Si 1/3 des voix cessent de voter, plus aucun bloc n'est finalisé, l'époque ne se termine pas et le comité n'est jamais remplacé. La chaîne reste arrêtée jusqu'au retour de ces voix. Un essai local du testnet s'est arrêté de cette façon (point 2).
 
-Changer de comité sans bloc final risquerait de diviser la chaîne. La reprise passe donc par le retour des membres, ou par un redémarrage décidé par les opérateurs de nœuds ; cette procédure reste à écrire. L'exclusion des membres silencieux (point 2) n'y change rien : elle compte les absences en blocs, donc elle n'agit que tant que la chaîne avance. C'est une raison de plus de ne pas tirer le comité au sort tant que tous les validateurs peuvent siéger.
+Changer de comité sans bloc final risquerait de diviser la chaîne. La reprise passe donc par le retour des membres, ou par un redémarrage décidé par les opérateurs de nœuds ; cette procédure est écrite depuis le 13 décembre 2026 (`docs/RELANCE.md`). L'exclusion des membres silencieux (point 2) n'y change rien : elle compte les absences en blocs, donc elle n'agit que tant que la chaîne avance. C'est une raison de plus de ne pas tirer le comité au sort tant que tous les validateurs peuvent siéger.
 
 Reporté aux chapitres 4 et 10.
 
@@ -616,7 +616,7 @@ Décision du 9 décembre 2026, règles confirmées le 10 : REGAM porte des **jet
 
 Les soldes de jetons et les propriétaires de pièces vivent dans l'état de la chaîne, sous la même racine de Merkle que les comptes : un validateur qui tricherait sur un jeton changerait la racine d'état et serait rejeté comme pour un faux solde en RGC.
 
-**Activation.** Règle `TOKENS` du code (0.9.1), à hauteur d'activation : sur le mainnet, **bloc 300 601** (premier bloc de l'époque 167) ; sur un nouveau réseau, dès le premier bloc. Avant ce bloc, ces transactions sont refusées ; après, elles sont valides, sans bifurcation ni nouvelle genèse. Les quatre validateurs et la passerelle publique tournent avec cette version depuis le 11 décembre.
+**Activation.** Règle `TOKENS` du code (0.9.1), à hauteur d'activation : sur le mainnet, **bloc 300 601** (premier bloc de l'époque 167) ; sur un nouveau réseau, dès le premier bloc. Avant ce bloc, ces transactions sont refusées ; après, elles sont valides, sans bifurcation ni nouvelle genèse. Les quatre validateurs d'alors et la passerelle publique sont passés à cette version le 11 décembre ; le mainnet compte cinq validateurs depuis le 13 décembre.
 
 Détails dans `docs/JETONS.md`.
 
@@ -642,22 +642,22 @@ Les frais fixes de REGAM ne changent pas. Un contrat y ajoute le gas qu'il conso
 
 Le barème des prix est **numéroté** (barème n° 1). Un réseau qui a enregistré des contrats ne peut plus changer un prix sur place, son historique cesserait de se rejouer ; tout changement sera un nouveau numéro, sous une règle à hauteur d'activation. Le barème n° 1 a été fixé le 12 décembre 2026 après mesure : les instructions bon marché coûtent huit fois leur prix EVM, parce que l'EVM suppose un interpréteur cinquante à cent fois plus rapide que Python. La version Rust pourra baisser ce facteur, par une règle.
 
-### Ce qui est fait (12 décembre 2026)
+### Ce qui est fait (29 décembre 2026)
 
 - La machine, l'hôte à journal (un appel qui échoue ne laisse aucune trace), les contrats comme transactions, un assembleur, l'API et la ligne de commande : version 0 en Python, l'implémentation de référence.
 - Deux relectures indépendantes par un second modèle d'IA, dix constats chacune, tous vérifiés dans le code et corrigés ; des vecteurs de référence figés (programmes → sorties, gas, reçus, racine d'état) qui serviront d'oracle à la version Rust.
-- Un testnet privé de quatre validateurs sur un serveur, contrats actifs, où le compteur et le coffre d'exemple tournent ; une mesure de charge : un bloc plein de contrats s'exécute en 199 à 331 ms selon le nœud, les quatre nœuds produisant la même racine de reçus.
+- Un testnet privé de quatre validateurs sur un serveur, contrats actifs, où le compteur et le coffre d'exemple tournent ; une mesure de charge (12 décembre 2026) : un bloc plein de contrats s'exécute en 199 à 331 ms selon le nœud, les quatre nœuds produisant la même racine de reçus. Depuis le 13 décembre : la racine des reçus dans l'en-tête de bloc (v0.1), REGAM Script (v0.2) et les jetons natifs joints à un appel (règle `CALL_TOKENS`).
 
-### Ce qui n'est pas fait, et les conditions d'une hauteur sur le mainnet
+### La hauteur sur le mainnet, et ce qui n'est pas fait
 
-La RSVM n'a **pas de hauteur d'activation sur le mainnet** (règle `CONTRACTS` : jamais, tant qu'aucune n'est fixée). Les contrats y sont refusés, comme les jetons l'étaient avant le bloc 300 601. Une hauteur ne sera proposée qu'une fois ces conditions remplies, dans cet ordre :
+Décision d'Aziz Mernissi du 19 décembre 2026 : sur le mainnet, la RSVM s'active au **bloc 1 247 401** (premier bloc de l'époque 693, vers le 5 janvier 2027), avec les règles `CONTRACTS`, `CONTRACT_RECEIPTS` et `CALL_TOKENS` (version 0.9.3.2, `docs/CONTRATS-MAINNET.md`). Avant ce bloc, les contrats y sont refusés. Les pièces uniques dans les contrats (règle `CONTRACT_NFTS`) n'ont pas de hauteur sur le mainnet. Ce document posait cinq conditions avant une hauteur ; voici où en est chacune :
 
-1. **v0.1** : la racine des reçus écrite dans l'en-tête de bloc (aujourd'hui calculée par chaque nœud et comparable par l'API, mais hors en-tête), par une règle à hauteur ;
-2. **v0.2** : un langage simple (REGAM Script) compilé vers la machine, avec vérification des types, pour que d'autres que l'équipe écrivent des contrats autrement qu'en assembleur ;
-3. **testnet public** de plusieurs mois, avec de vrais contrats (jetons sous séquestre, multisignature, votes), les critères de mesure corrigés, et une campagne de recherche de failles ;
-4. **rejeu de l'historique réel du mainnet** sur la version candidate, racine identique à chaque bloc ;
-5. **relecture complète du code** de la machine, ligne à ligne, et décision écrite de l'auteur, avec la hauteur, publiée à l'avance.
+1. **v0.1**, la racine des reçus écrite dans l'en-tête de bloc : **faite** (13 décembre 2026) ;
+2. **v0.2**, un langage simple (REGAM Script) compilé vers la machine, avec vérification des types : **faite** (13 décembre 2026) ;
+3. **testnet public** de plusieurs mois, avec une campagne de recherche de failles : **non remplie**. Les contrats tournent depuis le 12 décembre 2026 sur un réseau de test tenu par l'équipe, soit quelques semaines ;
+4. **rejeu de l'historique réel du mainnet** sur la version candidate : **fait** le 19 décembre 2026 sur une copie du mainnet ;
+5. **relecture complète du code** de la machine et décision écrite de l'auteur, avec la hauteur, publiée à l'avance : **remplie en partie**. La décision est publiée et la version 0.9.3.2 a été relue par un second modèle d'IA, mais aucun audit externe n'a eu lieu.
 
-Un contrat ne se corrige pas une fois déployé, et une machine qui diverge d'un nœud à l'autre casse le consensus : la prudence ici n'est pas de la lenteur, c'est la condition pour que les premiers contrats de REGAM ne soient pas les derniers.
+Un contrat ne se corrige pas une fois déployé, et une machine qui diverge d'un nœud à l'autre casse le consensus. Tant que les conditions 3 et 5 ne sont pas remplies, un contrat sur le mainnet est à considérer comme expérimental : il ne faut y mettre que ce qu'on accepte de perdre.
 
 Spécification complète dans `docs/RSVM.md`.

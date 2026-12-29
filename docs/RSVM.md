@@ -17,7 +17,7 @@ programmes ; la version Python restera son juge.
 | Nom | REGAM Smart Virtual Machine, abrégée RSVM |
 | Version 0 | Python, dans le dépôt (`regam/rsvm/`), avec tests ; sert de référence |
 | Version 1 | Rust, pour les validateurs, quand le design est stable ; mêmes résultats que la v0 |
-| Mainnet | **jamais** avant une longue période sur un réseau de test ; la règle `CONTRACTS` n'a pas de hauteur sur le mainnet (`upgrades.py`) |
+| Mainnet | à partir du bloc 1 247 401, vers le 5 janvier 2027 (décision du 19 décembre 2026, `CONTRATS-MAINNET.md`) ; la première décision était d'attendre une longue période sur un réseau de test public |
 | Post-quantique | l'instruction `PQVERIFY` vérifie une signature ML-DSA-65 (FIPS 204), celle de la chaîne |
 | Réentrance | interdite par construction : un contrat en cours d'exécution ne peut pas être rappelé |
 | Nombres | entiers non signés de 256 bits, jamais de virgule flottante |
@@ -257,7 +257,7 @@ est incluse quoi qu'il fasse.
 ## Jetons joints à un appel (règle `CALL_TOKENS`)
 
 **Ajoutée le 13 décembre 2026 ; ses trois prix en gas ont été décidés le même jour par Aziz
-Mernissi.** Absente du mainnet, comme `CONTRACTS` ; un réseau neuf (un testnet) l'a dès son
+Mernissi.** Sur le mainnet au bloc 1 247 401, avec `CONTRACTS` ; un réseau neuf (un testnet) l'a dès son
 premier bloc.
 
 ### Le problème
@@ -307,7 +307,7 @@ blocs enregistrés : un changement serait un nouveau barème, sous une nouvelle 
 
 ### Sans la règle, rien ne change
 
-Avant la hauteur de la règle (et sur un réseau qui ne la programme pas, donc le mainnet) :
+Avant la hauteur de la règle (sur le mainnet, le bloc 1 247 401) :
 la transaction 17 est une transaction inconnue, et les octets `B4` et `B5` sont des
 instructions invalides, **exactement comme avant que la règle existe**. Vérifié de deux
 façons. Le 13 décembre 2026, un scénario de 41 transactions (les six contrats d'exemple
@@ -334,8 +334,8 @@ recréer (`RSVM_RESET=1`).
 
 ### Ce qui reste à faire
 
-- Relecture extérieure de cette règle. Les prix sont décidés ; la règle n'a de hauteur sur
-  aucun réseau listé dans `upgrades.py`, donc pas sur le mainnet.
+- Relecture extérieure de cette règle. Les prix sont décidés ; sur le mainnet,
+  la règle s'applique à partir du bloc 1 247 401 (`upgrades.py`).
 - Les REGAM qu'un contrat paie (une vente au pool) n'apparaissent pas dans l'historique
   d'une adresse : ce n'est pas une transaction. Le solde est juste, le reçu dit combien.
 - La version Rust (v1) devra reproduire cette règle à l'identique.
@@ -517,8 +517,8 @@ racine vide) et la montre sur `GET /block/<hauteur>` (`receipts_root_rsvm`).
 - avant la hauteur de la règle, l'en-tête n'a pas ce champ et il est codé **octet pour octet
   comme avant** : le hash de chaque ancien bloc est inchangé. Un bloc qui porterait le champ
   avant sa hauteur, ou qui ne le porterait pas après, est refusé avant toute exécution ;
-- un nouveau réseau (testnet) l'applique dès le premier bloc ; **le mainnet ne l'a pas**
-  (comme `CONTRACTS`, aucune hauteur n'y est fixée) ;
+- un nouveau réseau (testnet) l'applique dès le premier bloc ; **le mainnet l'applique
+  à partir du bloc 1 247 401**, avec `CONTRACTS` ;
 - `GET /block/<hauteur>` montre `rsvm_root` (la valeur de l'en-tête, `null` avant la règle),
   à côté de `receipts_root_rsvm` (la valeur calculée par ce nœud) ; `GET /status` dit si le
   prochain bloc doit la porter (`"contract_receipts"`).
@@ -572,7 +572,7 @@ regam rsvm-run --code compteur.rasm --gas 100000
 ```
 
 Sur un réseau où la règle `CONTRACTS` est active (tout réseau créé par `regam init` ; le
-mainnet ne l'est pas) :
+mainnet à partir du bloc 1 247 401) :
 
 ```
 regam contract-deploy --rpc http://127.0.0.1:8545 --key ma-cle.json --runtime compteur.rasm --gas 300000
@@ -734,7 +734,7 @@ verdict tenable. Vu des **quatre nœuds** (`GET /block/<h>` sur chacun) :
 Les quatre nœuds donnent la même racine pour chaque bloc : mêmes reçus, pas seulement même
 état. Le pire temps observé sur un nœud est 331 ms, soit un sixième du temps de bloc. Ces
 chiffres valent pour ce serveur et cette version Python ; ils seront à refaire sur un testnet
-public, sur plusieurs machines, avant toute discussion d'une hauteur sur le mainnet.
+public, sur plusieurs machines (non fait quand la hauteur sur le mainnet a été décidée).
 
 ## Tests
 
@@ -763,16 +763,16 @@ sur un vrai réseau local.
 | Étape | Contenu |
 |---|---|
 | v0 (faite) | machine, hôte, transactions, assembleur, API, ligne de commande, tests |
-| v0.1 | **fait (13 décembre 2026)** : racine des reçus RSVM écrite dans l'en-tête de bloc (`rsvm_root`), vérifiée par chaque validateur, par la règle `CONTRACT_RECEIPTS` (testnet dès le premier bloc, absente du mainnet). **Reste** : événements dans l'explorateur et l'historique ; nouvelle campagne de mesure avec les critères corrigés ; rejeu de l'historique réel du mainnet sur la version candidate ; arithmétique signée si un besoin réel apparaît |
+| v0.1 | **fait (13 décembre 2026)** : racine des reçus RSVM écrite dans l'en-tête de bloc (`rsvm_root`), vérifiée par chaque validateur, par la règle `CONTRACT_RECEIPTS` (testnet dès le premier bloc, mainnet au bloc 1 247 401). **Reste** : événements dans l'explorateur et l'historique ; nouvelle campagne de mesure avec les critères corrigés ; arithmétique signée si un besoin réel apparaît |
 | v0.2 | **fait (13 décembre 2026)** : REGAM Script, un langage simple compilé vers le bytecode RSVM, avec vérification des types, arithmétique protégée contre les dépassements, fonctions `view` et `payable`, événements ; commande `regam script-compile`, déploiement et appel par nom (`docs/REGAM-SCRIPT.md`). **Reste** : outillage portefeuille (appeler un contrat depuis le portefeuille web), appels entre contrats depuis le langage |
 | jetons joints | **fait (13 décembre 2026), prix décidés** : règle `CALL_TOKENS`, transaction `CONTRACT_CALL_TOKEN`, instructions `TOKENID` et `TOKENVALUE`, barème n° 2 ; `token_payable` dans REGAM Script ; vente au pool en une transaction (`docs/POOL.md`). portefeuille web, explorateur, historique et liste des jetons. **Reste** : relecture, machine Rust |
-| réseau de test | ouverture des contrats sur un testnet public pendant plusieurs mois ; aucune hauteur sur le mainnet avant la fin de cette période et une relecture complète du code |
+| réseau de test | ouverture des contrats sur un testnet public pendant plusieurs mois : **non fait**. La hauteur sur le mainnet (bloc 1 247 401) a été décidée avant, le 19 décembre 2026 (`CONTRATS-MAINNET.md`) |
 | v1 | réécriture de la machine en Rust pour les validateurs ; la v0 Python reste l'oracle : mêmes programmes, mêmes résultats, mêmes reçus ; plafonds de gas relevés |
 
 ## Limites de la version 0
 
 - La racine des reçus est engagée dans l'en-tête depuis la v0.1, mais seulement sur un réseau
-  qui a la règle `CONTRACT_RECEIPTS` : un testnet, pas le mainnet.
+  qui a la règle `CONTRACT_RECEIPTS` : un testnet, et le mainnet à partir du bloc 1 247 401.
 - Les plafonds de gas (2 M par transaction, 8 M par bloc) ont été mesurés sur le testnet de
   Paris avec les critères corrigés, sur les quatre nœuds (199 à 331 ms par bloc plein,
   ci-dessus). Ce sont les chiffres d'un serveur et d'une version Python : à refaire sur un
