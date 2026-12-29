@@ -8,9 +8,25 @@ règles du [white paper v0.5](WHITEPAPER.md) :
 comité de validateurs à finalité immédiate, minage léger, récompense divisée par 2 tous les
 2 ans, frais fixes. La chaîne est prête pour les shards, et un simulateur local en fait
 tourner plusieurs ensemble. Voir « Écarts avec le white paper » et « Limites » pour ce qui
-manque avant un mainnet.
+reste à faire.
 
 Auteur : Aziz Mernissi
+
+## État du réseau : phase privée
+
+Au 29 décembre 2026, le mainnet tourne en **phase privée** : le code et l'explorateur sont
+publics, mais les cinq validateurs sont tous tenus par le fondateur. L'**ouverture publique**
+est prévue avec la mise en marche de la RSVM (contrats intelligents) sur le mainnet, au bloc
+1 247 401, vers le 5 janvier 2027. Les jetons et les NFT natifs y sont déjà actifs.
+
+**English.** The mainnet is in its **private phase**: the code and the explorer are public, but
+all five validators are run by the founder. The **public opening** is planned with the launch of
+the RSVM (smart contracts) on the mainnet, at block 1,247,401, around 5 January 2027. Native
+tokens and NFTs are already active.
+
+**العربية.** الشبكة الرئيسية في **مرحلتها الخاصة**: الشفرة والمستكشف متاحان للجميع، لكن المُصادِقين
+الخمسة يديرهم المؤسس. **الافتتاح العام** مقرر مع تشغيل RSVM (العقود الذكية) على الشبكة الرئيسية،
+عند الكتلة 1,247,401، نحو 5 يناير 2027. الرموز وقطع NFT الأصلية مفعَّلة من الآن.
 
 ## Contact et devenir validateur
 
@@ -717,11 +733,13 @@ qu'un réseau réel atteindra.
   faire écarter que s'il propose 300 blocs de suite.
 - **Un comité bloqué ne repart pas seul.** Si un tiers des voix cessent de voter en même
   temps, la chaîne s'arrête jusqu'à leur retour : les absences se comptent en blocs, donc
-  personne n'est écarté tant qu'aucun bloc ne s'écrit.
+  personne n'est écarté tant qu'aucun bloc ne s'écrit. La relance se fait à la main
+  ([docs/RELANCE.md](docs/RELANCE.md)).
 - **Deux blocs finals** sont possibles si un peu plus d'un tiers des voix votent deux fois ;
   ces votes se prouvent et coûtent le dépôt. Jamais reproduit sur le testnet.
-- La graine du tirage du comité est le hash du dernier bloc de l'époque : son proposeur peut
-  l'influencer. Sans effet tant que tous les candidats siègent.
+- La graine du tirage du comité vient, depuis le bloc 523 801 du mainnet, des valeurs révélées
+  par les tickets (règle POLW2) : l'influence d'un mineur ou d'un proposeur est réduite, pas
+  nulle. Sans effet tant que tous les candidats siègent.
 - **Saturation** : débit limité par connexion et par client de l'API, bannissement
   temporaire des adresses abusives (version 0.9). Une attaque venue de milliers d'adresses
   à la fois reste possible : les limites protègent un nœud, pas la bande passante de son
@@ -764,8 +782,8 @@ qu'un réseau réel atteindra.
    Reste : lancer le réseau sur les serveurs loués, puis l'ouvrir à d'autres exploitants
 2. Shards sur le réseau réel : chaîne de coordination, répartition aléatoire des validateurs,
    transport des reçus
-3. Groupes de minage ; puzzle bon marché à vérifier
+3. Groupes de minage
 4. Gouvernance par vote des détenteurs de dépôts
 5. Hidden Mode au niveau transaction
 6. Points de contrôle pour nœuds légers, instantanés et élagage de l'état
-7. Cœur en Rust ou en Go, puis audit externe avant tout mainnet
+7. Cœur en Rust ou en Go, puis audit externe
