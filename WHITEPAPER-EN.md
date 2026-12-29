@@ -63,7 +63,7 @@ The network has four types of participants.
 
 ### Shards (prepared, not yet activated)
 
-The testnet runs with a single shard; the code is ready for several. A shard is a full chain with its own committee; several shards that share the same currency process their transactions at the same time.
+The mainnet and the testnet run with a single shard; the code is ready for several. A shard is a full chain with its own committee; several shards that share the same currency process their transactions at the same time.
 
 - The shard of an account is decided by its address.
 - Every block and every vote carry the number of their shard.
@@ -100,7 +100,7 @@ Without a draw, these thresholds depend on no chance: an attacker that holds les
 ### Light mining (Proof of Light Work, PoLW)
 
 1. **Deposit**: lock at least 1,000 RGC (parameter to be adjusted), returned 21 days after leaving.
-2. **Work**: solve a puzzle with fixed difficulty. Final version proposed on 13 December 2026 (rule POLW2): **Equihash** (n = 96, k = 5), about one second and a few dozen MB on an ordinary PC, a little more on a phone, and **a few microseconds** to verify.
+2. **Work**: solve a puzzle with fixed difficulty. Final version, in service on the mainnet since block 523,801, on 18 December 2026 (rule POLW2): **Equihash** (n = 96, k = 5), about one second and a few dozen MB on an ordinary PC, a little more on a phone, and **a few microseconds** to verify.
 3. **Ticket**: only one ticket per identity and per epoch. More hardware does not give more tickets, so there is no ASIC race.
 4. **Reward**: the epoch's pool is shared by deposit. Each valid ticket counts one share per 1,000 RGC its author still has locked when the epoch is paid: several identities earn nothing more than one with the same deposit (rule `DEPOSIT_SHARES`, `docs/PARTS-SELON-DEPOT.md`). On the mainnet, from block 682,201 (decision of 16 December 2026); before that block, each ticket had an equal share. Validators, who also mine with their validator deposit, receive a larger part of it: with the deposits of December 2026, about 86% of the miners' pool (figures and example in `docs/PARTS-SELON-DEPOT.md`).
 
@@ -159,6 +159,7 @@ REGAM uses an account model: each address has a balance and a counter. It is sim
 | proposer | validator that proposed the block |
 | commit | signatures of more than 2/3 of the committee's votes |
 | ticket\_root | root of the epoch's mining tickets |
+| rsvm\_root | root of the contract receipts, from block 1,247,401 of the mainnet (chapter 19) |
 
 Bitcoin's nonce field disappears: it was used for the computing race.
 
@@ -242,7 +243,7 @@ Each phase has an exit criterion: we only move to the next one when it is met. T
 | 5 | Genesis and mainnet | independent external validators in place |
 | 6 | Shards (chapter 16): coordination chain, then two shards or more | design simulated and audited, at least 201 votes per shard, governance vote |
 
-Phases 0 to 5 are unchanged. Phase 6 places the shards after the mainnet, which starts with a single shard; the simulator and the testnet trials can advance during phases 2 to 4.
+**State on 29 December 2026.** The mainnet was launched on 5 December 2026, before the criteria of phases 4 and 5 were met: no long public testnet, external audit or independent validator yet. It therefore runs in a private phase, with five validators all run by the founder; the public opening is planned with the RSVM, around 5 January 2027. Hidden Mode (phase 3) is not in the chain yet. Phase 6 places the shards after the mainnet, which starts with a single shard; the simulator and the testnet trials can advance during phases 2 to 4.
 
 Two capabilities were added in December 2026 by rules with an activation height, without a fork: native tokens (chapter 18, mainnet at block 300,601) and the RSVM contract machine (chapter 19, mainnet at block 1,247,401, around 5 January 2027). The RSVM follows its own roadmap: v0 Python reference (done), v0.1 (root of the receipts in the header, done), v0.2 (simple language compiled to the machine, done), then v1 in Rust, tried on the test network. The height on the mainnet was decided on 19 December 2026, before the long public testnet period planned at first (chapter 19).
 
@@ -252,8 +253,8 @@ These points are the most important in the document: they say what this draft do
 
 - **Security without energy.** Bitcoin's security comes from the energy spent. REGAM's would come from locked capital and from the committee. It is a different trust model, not a free version of the same one: it must be simulated and audited.
 - **Resistance to fake identities.** The light puzzle alone does not provide it. It rests on the minimum deposit, whose amount is tuned by simulation.
-- **Decentralisation at the start.** At the beginning there will be few validators and they will be known. The network only becomes decentralised when third parties run their own nodes.
-- **Real speed.** A 2-second block depends on the latency between validators spread over several continents. The announced throughput is a target, not a measurement.
+- **Decentralisation at the start.** At the beginning there will be few validators and they will be known. The network only becomes decentralised when third parties run their own nodes. On 29 December 2026, the five validators of the mainnet, at three hosting providers, are all run by the founder.
+- **Real speed.** A 2-second block depends on the latency between validators spread over several continents. On the mainnet, in December 2026, a block arrives about every 2.1 seconds, with five validators and few transactions. The announced throughput remains a target, not a measurement.
 - **No guarantee of zero flaws.** The risk is reduced by audit, tests and bug bounty, without being able to cancel it.
 - **Legal framework.** Creating, distributing or selling a token may be regulated depending on the country. A decentralised network does not exempt its founders (chapter 12). A specialised lawyer must validate this point before any public sale or listing.
 - **Ticker name.** Verified on 13 November 2026: "RGC", the symbol of v0.2, is already used by other projects, including Ringcold and RGCoin (sources at the end of chapter 11). On 1 December 2026, the symbol had become "REGAM". Decision of 11 December 2026, taken with knowledge of these namesakes: the currency follows the Bitcoin model (name Bitcoin, unit "one bitcoin", symbol BTC). The name is **REGAM Coin**, each mined coin is called **one REGAM**, and the symbol for amounts is **RGC** (R and G from REGAM, C from Coin). A three-letter symbol is never unique; what identifies the currency is the name of the chain, REGAM, and its network identifier (7342). Registering the trademark remains to be examined with a lawyer before any public launch.
@@ -320,7 +321,7 @@ REGAM Coin is neither issued nor guaranteed by an authority, but each person who
 ### Commitments of the founding team
 
 - The founding team declares its income, including income received in REGAM, and pays its taxes in its country of residence (for the founder: Morocco), according to the rules in force at that time.
-- It follows the evolution of the laws on crypto-assets in its country. In Morocco, holding and exchanging cryptocurrencies has been prohibited since 2017 and a bill (no. 42.25) is under examination: it is not yet in force.
+- It follows the evolution of the laws on crypto-assets in its country. In Morocco, holding and exchanging cryptocurrencies has been prohibited since 2017 and a bill (no. 42.25) is in preparation: on 29 December 2026 it is neither adopted nor in force.
 - No sale of REGAM, no fundraising and no listing request takes place before a written opinion from a competent lawyer.
 - The providers that handle REGAM Coin (exchange platforms, bridges to other chains) are chosen among those that are licensed in their country.
 - The legitimacy of REGAM Coin does not come from certification by a state, which does not exist for a currency: it comes from licences obtained by the providers, from independent security audits and from transparent governance.
@@ -340,7 +341,7 @@ Few rules are engraved forever; the rest is changed by a vote with a delay. The 
 
 ### The three phases of power
 
-1. **Founding phase** (testnet, until launch): the team can change everything, and each change is documented publicly.
+1. **Founding phase** (testnet, until launch): the team can change everything, and each change is documented publicly. On 29 December 2026 the project is still at this point: the governance vote described in this chapter is not in the code.
 2. **Transition** (at most 24 months after genesis): a 3-of-5 multi-signature, with known members including independent ones, can only propose; it is the vote that validates.
 3. **DAO**: the team's special keys are removed by the code at the planned date.
 
@@ -408,7 +409,7 @@ Chapter 4 plans a memory-hard puzzle of 256 MB, and its energy estimate counts 1
 
 One processor core therefore verifies about 4,500 tickets per hour. For 100,000 tickets per one-hour epoch, each validator would have to devote about 22 cores to it permanently.
 
-For now the testnet uses a lighter puzzle: scrypt (same family as Argon2id) with 16 MB, 2 to 6 seconds to solve it, about 45 milliseconds to verify it. It accepts 8 tickets per block at most, that is 14,400 per epoch.
+At that time the testnet used a lighter puzzle: scrypt (same family as Argon2id) with 16 MB, 2 to 6 seconds to solve it, about 45 milliseconds to verify it. It accepted 8 tickets per block at most, that is 14,400 per epoch.
 
 Carried in v0.3 to chapters 4 and 10. To decide: replace the puzzle with a proof that is costly to produce but quick to verify, or keep a cap on tickets per epoch. The figure of 100,000 identities in chapter 4 depends on this choice. Decision of 1 December 2026: we follow the roadmap, and this choice is made before the public testnet (phase 4). Proposal of 13 December 2026: Equihash, a proof that is quick to verify (rule POLW2, chapters 4 and 10).
 
@@ -501,11 +502,11 @@ Carried to chapters 4 and 10.
 
 ### 9. The proposer can influence the seed of the draw
 
-The committee draw uses as its seed the hash of the last block of the previous epoch. The validator that proposes this block chooses its content: it can try several versions and keep the one whose draw favours it.
+The committee draw used as its seed the hash of the last block of the previous epoch. The validator that proposes this block chooses its content: it can try several versions and keep the one whose draw favours it.
 
-Today this changes nothing, since all candidates sit. But before activating the committee draw or the distribution between shards, the seed must come from a value that nobody can choose, for example a verifiable random function (VRF).
+At that date this changed nothing, since all candidates sit. But before activating the committee draw or the distribution between shards, the seed had to come from a value that nobody can choose, for example a verifiable random function (VRF).
 
-Carried to chapters 4 and 10. Proposal of 13 December 2026: a seed made of the values revealed by the tickets (hash onions, rule POLW2), with no block hash (chapter 10).
+Carried to chapters 4 and 10. Proposal of 13 December 2026: a seed made of the values revealed by the tickets (hash onions, rule POLW2), with no block hash (chapter 10); in service on the mainnet since block 523,801.
 
 ## 16. Shards: proposed design
 

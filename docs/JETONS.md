@@ -148,7 +148,8 @@ transactions y sont refusées exactement comme avant, et la racine d'état est i
 le rejeu des blocs 1 à 208 251 avec ce code (`deploy/verifier-rejeu.sh`, serveur de
 Paris, 10 décembre) retrouve la même pointe et la même racine.
 
-Les quatre validateurs doivent tourner avec cette version **avant** le bloc 300 601.
+Les quatre validateurs d'alors devaient tourner avec cette version avant le bloc 300 601 ;
+la règle est active depuis.
 Un réseau neuf (test) a la règle dès le premier bloc.
 
 ## Suite
