@@ -196,10 +196,11 @@ etat() {
   log_text | grep -E "^(delais|numero|validateur|vote actif|ticket de minage|le fichier de signature|ALERTE|l'état de signature|ÉCHEC|RÉUSSI|arrêt demandé|pointe|vote_actif|finals|votes|tickets|ecartes|signatures)" | tail -n 14 || true
   step "Ce que les validateurs Python en disent (adresse $addr)"
   (cd "$CODE_DIR" && python3 - "$TX_RPC" "$addr" "$FIRST_NODE/chain.db" "$since" "$(units "$DEPOT")" <<'PY'
-import json, sqlite3, sys, urllib.request
+import json, sys, urllib.request
 from regam import UNIT
 from regam.block import Block, Commit
 from regam.crypto import parse_address
+from regam.storage import SqliteStore
 
 rpc, text, db_path, since, deposit = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
 me = parse_address(text)
@@ -225,11 +226,11 @@ print(f"dépôt : {int(acc['deposit']) / UNIT:g} RGC d'essai"
 if acc["exclusions"]:
     print(f"mises à l'écart pour absence : {acc['exclusions']} (sans amende ; attendu seulement quand le nœud Rust est arrêté "
           "et garde son siège)")
-db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+store = SqliteStore(db_path, readonly=True)
 blocks = mine = signed = 0
 proofs = []
-for height, raw_block, raw_commit in db.execute(
-        "SELECT height, block, commit_cert FROM blocks WHERE height >= ? ORDER BY height", (since,)):
+for height in range(max(since, 1), store.height() + 1):
+    raw_block, raw_commit = store.get(height)
     block, commit = Block.decode(raw_block), Commit.decode(raw_commit)
     blocks += 1
     mine += block.header.proposer == me

@@ -13,10 +13,44 @@ A third index keeps the pools with a lock deployed on the chain (pools.py), in t
 order of their deployment: (height, position of the transaction) -> address of the
 contract. It too only says where to look: what a pool is worth is read from the state.
 A store filled before this index existed is completed once, at start-up
-(Blockchain._backfill_pools)."""
+(Blockchain._backfill_pools).
+
+The finality certificate of a block is on disk twice: beside the block, and in the
+next block, which carries the votes that finalized its parent (Block.votes, checked
+one by one, quorum included, before that block is accepted: Blockchain._check_votes).
+With post-quantum signatures the two copies are nearly all of an empty chain. A base
+may keep only the second one ("compact" base, compacte.py, docs/STOCKAGE.md): the
+certificate of a block is then erased when the next block is written, and rebuilt
+from it on demand. Only the last block keeps its own. Nothing changes on the network:
+a rebuilt certificate is checked like any other by who receives it."""
 from __future__ import annotations
 
 import sqlite3
+from urllib.request import pathname2url
+
+from .block import PRECOMMIT, Block, Commit
+from .codec import CodecError
+
+
+def carried_certificate(raw_block: bytes, raw_next: bytes) -> bytes | None:
+    """The certificate of `raw_block` made from the votes the next block carries, or
+    None if they are not votes for this very block, all of one round, one per
+    validator. Signatures and quorum are not checked here: they were when the next
+    block was accepted, and they are again by whoever uses the certificate."""
+    try:
+        head, nxt = Block.decode(raw_block).header, Block.decode(raw_next)
+    except (CodecError, ValueError):
+        return None
+    if nxt.header.height != head.height + 1 or nxt.header.parent_hash != head.hash or not nxt.votes:
+        return None
+    round_ = nxt.votes[0].round
+    for v in nxt.votes:
+        if (v.chain_id, v.shard_id, v.height, v.round, v.kind, v.block_hash) != \
+                (head.chain_id, head.shard_id, head.height, round_, PRECOMMIT, head.hash):
+            return None
+    if len({v.validator for v in nxt.votes}) != len(nxt.votes):
+        return None
+    return Commit(head.height, round_, head.hash, nxt.votes).encode()
 
 
 class MemoryStore:
@@ -111,7 +145,13 @@ class MemoryStore:
 
 
 class SqliteStore:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, compact: bool | None = None, readonly: bool = False) -> None:
+        """`compact` is only given to make a new base (compacte.py): an existing one
+        says itself what it is. `readonly` reads the base of a running node."""
+        if readonly:
+            self.db = sqlite3.connect(f"file:{pathname2url(path)}?mode=ro", uri=True)
+            self._read_marks()
+            return
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA journal_mode=WAL")
         # FULL: a block written is on disk before the node signs the next one, even
@@ -138,7 +178,16 @@ class SqliteStore:
             "idx INTEGER NOT NULL, addr BLOB NOT NULL, PRIMARY KEY (owner, height, idx)) WITHOUT ROWID")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS pool_owner_at ON pool_owner (height, idx)")
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER)")
+        if compact is not None:
+            if self.height():
+                raise ValueError("compact is chosen when a base is created")
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES ('compact', ?)", (int(compact),))
         self.db.commit()
+        self._read_marks()
+
+    def _read_marks(self) -> None:
+        row = self.db.execute("SELECT value FROM meta WHERE key = 'compact'").fetchone()
+        self.compact = bool(row and row[0])
         row = self.db.execute("SELECT value FROM meta WHERE key = 'indexed_to'").fetchone()
         self._indexed = row[0] if row else 0
         row = self.db.execute("SELECT value FROM meta WHERE key = 'pools_to'").fetchone()
@@ -159,7 +208,17 @@ class SqliteStore:
         if height != self.height() + 1:
             raise ValueError("non-contiguous block height")
         with self.db:  # one atomic transaction per block
-            self.db.execute("INSERT INTO blocks VALUES (?, ?, ?)", (height, block, commit))
+            self.write_block(height, block, commit)
+
+    def write_block(self, height: int, block: bytes, commit: bytes) -> None:
+        """Insert one block, inside a transaction opened by the caller. In a compact
+        base the certificate of the block before is erased in the same transaction,
+        and only if this block really gives it back."""
+        self.db.execute("INSERT INTO blocks VALUES (?, ?, ?)", (height, block, commit))
+        if self.compact and height > 1:
+            before = self.db.execute("SELECT block FROM blocks WHERE height = ?", (height - 1,)).fetchone()
+            if before is not None and carried_certificate(bytes(before[0]), block) is not None:
+                self.db.execute("UPDATE blocks SET commit_cert = x'' WHERE height = ?", (height - 1,))
 
     def get(self, height: int) -> tuple[bytes, bytes]:
         row = self.db.execute(
@@ -167,7 +226,13 @@ class SqliteStore:
         ).fetchone()
         if row is None:
             raise KeyError(height)
-        return bytes(row[0]), bytes(row[1])
+        block, commit = bytes(row[0]), bytes(row[1])
+        if not commit:                       # compact base: the next block has the votes
+            after = self.db.execute("SELECT block FROM blocks WHERE height = ?", (height + 1,)).fetchone()
+            commit = carried_certificate(block, bytes(after[0])) if after is not None else None
+            if commit is None:
+                raise ValueError(f"block {height}: its certificate is neither on disk nor in the next block")
+        return block, commit
 
     def index(self, height: int, entries, assets=(), pools=()) -> None:
         """Record the addresses touched by the block at `height`, once and in order,

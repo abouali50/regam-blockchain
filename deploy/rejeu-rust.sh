@@ -47,7 +47,7 @@ if [ -z "${REJEU_TRAVAIL:-}" ]; then
     mkdir -p "$TOOL"
     rm -rf "$TOOL/code"
     mkdir "$TOOL/code"
-    git -C "$CODE" archive FETCH_HEAD rust deploy/rejeu-rust.sh | tar -x -C "$TOOL/code"
+    git -C "$CODE" archive FETCH_HEAD rust regam deploy/rejeu-rust.sh | tar -x -C "$TOOL/code"
     # Le journal est vidé ici, avant le lancement : l'affichage qui suit le trouve toujours,
     # et ne montre jamais la fin d'un essai précédent.
     : > "$LOG"
@@ -120,29 +120,28 @@ fi
 echo "== rejeu de toute la chaîne par Rust (plusieurs minutes ; une ligne toutes les 20 secondes)"
 rm -f "$TOOL/haut" "$TOOL/resultat"
 set +e
-nice -n 15 python3 -I - "$NODE_HOME/chain.db" "$TOOL/haut" <<'PY' | nice -n 15 "$OUTIL" rejoue "$GENESIS" "${REGLES[@]}" | tee "$TOOL/resultat"
-import sqlite3, sys
+nice -n 15 python3 -I - "$NODE_HOME/chain.db" "$TOOL/haut" "$TOOL/code" <<'PY' | nice -n 15 "$OUTIL" rejoue "$GENESIS" "${REGLES[@]}" | tee "$TOOL/resultat"
+import sys
+sys.path.insert(0, sys.argv[3])
+from regam.storage import SqliteStore
 
 # The live database is only read, in small independent queries: the node keeps writing.
-db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-top = db.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0]
+# SqliteStore.get gives the certificate of a block in a compact base too.
+store = SqliteStore(sys.argv[1], readonly=True)
+top = store.height()
 with open(sys.argv[2], "w") as f:
     f.write(str(top))
-out, height = sys.stdout.buffer, 0
+out = sys.stdout.buffer
 try:
-    while height < top:
-        rows = db.execute("SELECT height, block, commit_cert FROM blocks WHERE height > ? AND height <= ? "
-                          "ORDER BY height LIMIT 200", (height, top)).fetchall()
-        if not rows or rows[0][0] != height + 1:
-            sys.exit(f"la base n'a pas le bloc {height + 1}")
-        for h, block, commit in rows:
-            if h != height + 1:
-                sys.exit(f"la base n'a pas le bloc {height + 1}")
-            out.write(len(block).to_bytes(4, "big"))
-            out.write(block)
-            out.write(len(commit).to_bytes(4, "big"))
-            out.write(commit)
-            height = h
+    for height in range(1, top + 1):
+        try:
+            block, commit = store.get(height)
+        except KeyError:
+            sys.exit(f"la base n'a pas le bloc {height}")
+        out.write(len(block).to_bytes(4, "big"))
+        out.write(block)
+        out.write(len(commit).to_bytes(4, "big"))
+        out.write(commit)
     out.flush()
 except BrokenPipeError:
     pass            # Rust s'est arrêté sur un bloc refusé : il a déjà dit lequel

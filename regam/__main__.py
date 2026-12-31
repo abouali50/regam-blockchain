@@ -20,6 +20,7 @@ import secrets
 import signal
 import socket
 import ssl
+import sqlite3
 import sys
 import time
 import urllib.error
@@ -2600,6 +2601,10 @@ def main() -> None:
     rl.add_argument("--rpc", default=DEFAULT_RPC)
     rl.add_argument("--epoques", type=int, default=720, help="mise à l'écart des absents, en époques (720 : 30 jours)")
     rl.add_argument("--absents", default="", help="les membres perdus pour de bon : RG… RG…")
+    cb = sub.add_parser("base-compacte", help="copie la base des blocs sans les signatures en double (docs/STOCKAGE.md)")
+    cb.add_argument("--de", required=True, help="la base du nœud (chain.db) : seulement lue")
+    cb.add_argument("--vers", required=True, help="la nouvelle base ; si elle existe déjà, elle est complétée")
+    cb.add_argument("--complete", action="store_true", help="le chemin inverse : une base avec tous les certificats")
     es = sub.add_parser("rsvm-essais", help="RSVM : séquestre, multisignature, vente et pool avec cadenas, réels, sur un réseau avec contrats")
     es.add_argument("--rpc", default=DEFAULT_RPC)
     es.add_argument("--key", required=True, help="clé qui finance les essais (ex. faucet.json du testnet)")
@@ -2649,6 +2654,12 @@ def main() -> None:
     args = parser.parse_args()
     if args.cmd == "demo":
         demo()
+    elif args.cmd == "base-compacte":
+        from .compacte import copy_base
+        try:
+            copy_base(args.de, args.vers, compact=not args.complete, say=print)
+        except (ValueError, OSError, sqlite3.Error) as e:
+            raise SystemExit(f"ÉCHEC : {e}")
     elif args.cmd == "bench":
         bench(args.txs, args.validators, args.block_size)
     elif args.cmd == "shards":
